@@ -96,3 +96,42 @@ func TestCompilationGroupsScratch(t *testing.T) {
 		t.Fatal("deleted group remains", err)
 	}
 }
+
+func TestWikiModeScratch(t *testing.T) {
+	f, r := templateScratch(t)
+	const base = "/compilation-template-groups"
+	group := compilationResult(t, r, "tenant", "POST", base, `{"name":"Science","templates":[{"id":"wiki","name":"Mars","kind":"wiki","config":{}}]}`, 200).(map[string]any)
+	id := group["id"].(string)
+	child := group["templates"].([]any)[0].(map[string]any)
+	if child["config"].(map[string]any)["mode"] != "entity" {
+		t.Fatal("missing default")
+	}
+	update := func(cfg string, status int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"templates":[{"id":"%s","name":"Mars","kind":"wiki","config":{%s}}]}`, child["id"], cfg)
+		compilationResult(t, r, "tenant", "PUT", base+"/"+id, body, status)
+	}
+	verify := func(want string) {
+		t.Helper()
+		row := compilationResult(t, r, "tenant", "GET", base+"/"+id, "", 200).(map[string]any)
+		if row["templates"].([]any)[0].(map[string]any)["config"].(map[string]any)["mode"] != want {
+			t.Fatal("incorrect mode")
+		}
+		var got string
+		if err := f.Read.QueryRow("SELECT templates->0->'config'->>'mode' FROM t_ai_compilation_template_groups WHERE id=$1", id).Scan(&got); err != nil || got != want {
+			t.Fatal("stored mode", got, err)
+		}
+	}
+	for _, value := range []string{`"mode":null`, `"mode":"   "`, `"mode":"ENTITY"`} {
+		update(value, 200)
+		verify("entity")
+	}
+	update(`"mode":" TOPIC "`, 200)
+	verify("topic")
+	for _, value := range []string{`"mode":[]`, `"mode":true`, `"mode":0`, `"mode":"plan"`, `"plan":true`, `"mode":"entity","plan":null`} {
+		update(value, 422)
+		body := fmt.Sprintf(`{"name":"invalid","templates":[{"name":"Mars","kind":"wiki","config":{%s}}]}`, value)
+		compilationResult(t, r, "tenant", "POST", base, body, 422)
+		verify("topic")
+	}
+}

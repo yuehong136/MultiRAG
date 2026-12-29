@@ -84,6 +84,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
             configs = {item["kind"]: item["config"] for item in templates}
             assert {kind for kind, cfg in configs.items() if cfg.get("rechunk_rules")} == {"knowledge_graph", "timeline", "page_index", "mind_map", "session_graph", "session_essence"}
+            assert configs["wiki"]["mode"] == "entity" and all("mode" not in cfg for kind, cfg in configs.items() if kind != "wiki")
             assert "heading hierarchy" in configs["page_index"]["rechunk_rules"]
             assert not any(cfg.get("rechunk") for cfg in configs.values())
             selected = [{"kind": k, "name": k, "config": {**configs[k], "rechunk": True}} for k in ("knowledge_graph", "timeline")]
@@ -128,6 +129,21 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "wiki", "name": "Mars", "kind": "wiki", "config": config}]})).json()["data"]
             assert group["templates"][0]["config"].items() >= config.items()
             group_id = group["id"]
+            group_url = f"{groups}/{group_id}"
+            saved = group["templates"][0]
+            assert saved["config"]["mode"] == "entity"
+            for value, expected in ((" TOPIC ", "topic"), (None, "entity"), ("  ", "entity"), ("entity", "entity")):
+                child = {**saved, "config": {**config, "mode": value}}
+                response = await client.put(group_url, json={"templates": [child]})
+                assert response.json()["data"]["templates"][0]["config"] == {**saved["config"], "mode": expected}
+                assert (await client.get(group_url)).json()["data"] == response.json()["data"]
+                with Session(env["engine"]) as check:
+                    assert check.get(CompilationTemplateGroup, group_id).templates[0]["config"]["mode"] == expected
+            for invalid in ({"mode": True}, {"mode": 0}, {"mode": []}, {"mode": "plan"}, {"plan": False}, {"plan": None, "mode": "entity"}):
+                child = {**saved, "config": {**config, **invalid}}
+                assert (await client.put(group_url, json={"templates": [child]})).status_code == 422
+                assert (await client.post(groups, json={"name": "Invalid Wiki", "templates": [{**child, "id": "wiki"}]})).status_code == 422
+                assert (await client.get(group_url)).json()["data"]["templates"] == group["templates"]
             edited = (await client.put(f"{groups}/{group_id}", json={"name": "Planets"})).json()["data"]
             assert edited["templates"] == group["templates"] and edited["scope"] == "dataset"
             tree = {"kind": "tree", "name": "Root", "config": {"raptor": {}}}
@@ -360,7 +376,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     with Session(env["engine"]) as db:
         db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="controlled"))
         db.add(UserTenant(id=uuid4().hex, user_id=tenant, tenant_id=tenant, role="owner", invited_by=tenant))
-        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "wiki", "config": {}}]))
+        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "wiki", "config": {"mode": "topic"}}]))
         db.add(Document(id=doc, kb_id=kb, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
         db.commit()
     source = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": "Mars is a planet.", "available_int": 1, "q_2_vec": [1.0, 0.0], "extra": {}}
@@ -403,8 +419,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         old = live
     assert extract.await_count == 2 and chat.async_chat.await_count == 1
 
-    # A second source invalidates the input signature. Neither map may start
-    # the reduction alone, even if the first worker finishes much earlier.
+    # Adding a source reuses the first MAP. A same-ID template change below invalidates both.
     doc2, chunk2 = uuid4().hex, uuid4().hex
     with Session(env["engine"]) as db:
         flow_id = uuid4().hex
@@ -414,16 +429,17 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         db.add(Document(id=doc2, kb_id=kb, name="color.txt", type="txt", parser_id="naive", parser_config={}, pipeline_id=flow_id, created_by=tenant, run="3"))
         db.commit()
     assert not env["store"].insert([{**source, "id": chunk2, "doc_id": doc2, "content_with_weight": "Mars is red."}], env["collection"], kb)
-    mapping = asyncio.Barrier(2)
+    mapping: asyncio.Barrier | None = None
     seen: set[str] = set()
 
     async def parallel_extract(system: str, prompt: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         if system == wiki.WIKI_MAP_SYSTEM:
             text = next(text for text in ("Mars is red.", "Mars is a planet.") if text in prompt)
             seen.add(text)
-            await asyncio.wait_for(mapping.wait(), timeout=10)
+            if mapping is not None:
+                await asyncio.wait_for(mapping.wait(), timeout=10)
             return {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": text}]}
-        assert seen == {"Mars is red.", "Mars is a planet."}
+        assert seen == ({"Mars is red.", "Mars is a planet."} if mapping is not None else {"Mars is red."})
         assert system == wiki.WIKI_PLAN_PLANNING_SYSTEM
         return {"pages": [{"action": "CREATE", "slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "Solar System", "entity_names": ["Mars"]}]}
 
@@ -449,7 +465,17 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
             db.commit()
 
     await rebuild()
-    assert extract.await_count == 5 and chat.async_chat.await_count == 2
+    assert extract.await_count == 4 and chat.async_chat.await_count == 2
+    assert seen == {"Mars is red."}
+    with Session(env["engine"]) as db:
+        active = db.get(CompilationTemplateGroup, group_id)
+        assert active is not None
+        active.templates = [{**active.templates[0], "config": {"mode": "topic", "global_rules": "Retain planet names."}}]
+        db.commit()
+    seen.clear()
+    mapping = asyncio.Barrier(2)
+    await rebuild()
+    assert extract.await_count == 7 and chat.async_chat.await_count == 3
     with Session(env["engine"]) as reader:
         published = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
     (page,) = index.read([row for row in published if row["compile_kwd"] == "wiki_page"])
@@ -1252,6 +1278,15 @@ def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage
         finally:
             event.remove(connection, "before_cursor_execute", capture)
         assert list(bindings(db, kb, docs, user=other)) == [docs[1].id]
+        topic = uuid4().hex
+        db.add(CompilationTemplateGroup(id=topic, tenant_id=tenant, scope="dataset", templates=[{**template, "id": uuid4().hex, "config": {"mode": "topic"}}], name="Topics"))
+        docs[1].parser_config = {"compilation_template_group_id": topic}
+        db.commit()
+        before = set(db.scalars(select(Task.id)))
+        assert tasks.queue_compilation(db, kb, tenant, "wiki") == (False, "All documents in a Wiki must use the same mode")
+        assert kb.wiki_task_id is None and set(db.scalars(select(Task.id))) == before
+        queue.assert_not_called()
+        docs[1].parser_config = {"compilation_template_group_id": group}
         db.commit()
         ok, receipt = tasks.queue_compilation(db, kb, tenant, "wiki")
         assert ok and set(queue.call_args.kwargs["message"]["doc_ids"]) == set(selected)

@@ -16,6 +16,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 )
 
 type CompilationTemplateInput struct {
@@ -47,6 +48,13 @@ func templateText(value any, limit int, required bool) bool {
 
 func validateCompilationTemplate(t CompilationTemplateInput) error {
 	cfg := t.Config
+	if t.Kind == "wiki" && cfg != nil {
+		mode, err := kc.TemplateMode(cfg)
+		if err != nil {
+			return invalidCompilation(err.Error())
+		}
+		cfg["mode"] = mode
+	}
 	raw, err := json.Marshal(cfg)
 	if err != nil || cfg == nil || len(raw) > 65535 || len(t.Name) > 128 || t.Name == "" || utf8.RuneCountInString(t.Description) > 1024 {
 		return invalidCompilation("Invalid template name or configuration")
@@ -258,6 +266,14 @@ func renderCompilationGroup(group entity.CompilationTemplateGroup, model string)
 		}
 		if err := fillCompilationModel(item, model); err != nil {
 			return nil, err
+		}
+		if item["kind"] == "wiki" {
+			cfg := item["config"].(map[string]any)
+			mode, err := kc.TemplateMode(cfg)
+			if err != nil {
+				return nil, invalidCompilation(err.Error())
+			}
+			cfg["mode"] = mode
 		}
 	}
 	return map[string]any{"id": group.ID, "name": group.Name, "description": group.Description, "scope": group.Scope, "create_time": group.CreateTime, "update_time": group.UpdateTime, "templates": group.Templates}, nil

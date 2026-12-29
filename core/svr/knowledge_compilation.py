@@ -16,12 +16,12 @@ from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
 from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
 from api.db.services import wiki_sources
 from api.db.services.compilation_task_service import NavigationConflict, last_shard, publish
-from api.db.services.compilation_template_group_service import resolve_templates
+from api.db.services.compilation_template_group_service import resolve_templates, template_mode
 from api.db.services.task_service import has_canceled
 from common import settings
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
-from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
+from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki, wiki_incremental
 from core.advanced_rag.knowlege_compile._common import bounded_map, encode, stable_row_id
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.advanced_rag.knowlege_compile.runner import StructureInput, run_structure_compile_over_batches
@@ -291,21 +291,32 @@ async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, b
         raise ValueError("No Wiki source documents")
     pool = structure.LLMCallPool(WIKI_MODEL_CONCURRENCY, max_pending=WIKI_MODEL_PENDING)
     first = wiki_template(sources[0])
+    mode = template_mode(first["config"])
+    if any(template_mode(wiki_template(doc)["config"]) != mode for doc in sources):
+        raise ValueError("All documents in a Wiki must use the same mode")
+    active = {doc["id"] for doc in sources}
+    stale = [row["id"] for row in store.rows.values() if row["compile_kwd"] == wiki.WIKI_MAP_COMPILE_KWD and row["doc_id"] not in active]
+    if stale:
+        store.delete({"id": stale}, store.kb_id, store.kb_id)
+    space = wiki_incremental.model_identity(embedding)
 
     async def map_document(doc: Row) -> None:
         check_task(task)
         template = wiki_template(doc)
+        chat = bundles[doc["id"]]
+        stamp = wiki_incremental.fingerprint(template["id"], mode, template.get("pipeline_model"), doc.get("llm_id"), wiki_incremental.model_identity(chat), space)
         # Compare all chunks of a document once. A partial input would cause
         # the resume sweep to drop this document's other batches.
         await wiki.wiki_map_from_chunks(
             doc["chunks"],
-            pool.wrap(bundles[template["id"]], priority=20),
+            pool.wrap(chat, priority=20),
             embedding,
             doc["id"],
             store.tenant_id,
             store.kb_id,
             language=task["language"],
             parser_config=template["config"],
+            template_signature=stamp,
             batch_size_cap=8,
             window_fraction=0.5,
             max_workers=6,
@@ -313,25 +324,38 @@ async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, b
         check_task(task)
 
     await bounded_map(sources, WIKI_MODEL_CONCURRENCY, map_document)
-    args = (pool.wrap(bundles[first["id"]], priority=10), embedding, store.tenant_id, store.kb_id)
+    args = (pool.wrap(bundles[sources[0]["id"]], priority=10), embedding, store.tenant_id, store.kb_id)
     check_task(task)
-    prior_hash = await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id)
     await wiki.wiki_reduce_from_extracts(*args)
-    retained = {}
-    if prior_hash and prior_hash == await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id):
-        retained = {r["slug_kwd"]: r for r in store.rows.values() if r.get("manual_edit") and r["compile_kwd"] == "wiki_page"}
     check_task(task)
-    plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description)
+    plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description, mode=mode)
     check_task(task)
     pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, example=first["config"].get("example"), instruction=first["config"].get("instruction"))
     slugs = {page["slug"] for page in pages}
     if not pages or len(slugs) != len(pages) or len(slugs) != len(plan.get("pages", [])) or slugs != {p.get("slug") for p in plan["pages"]}:
         raise ValueError("Incomplete Wiki compilation")
-    vectors = await encode(embedding, [p["title"] + " " + p.get("summary", "") for p in pages])
+    prior = {r.get("slug_kwd"): r for r in store.rows.values() if r["compile_kwd"] == "wiki_page"}
+    stale = [r["id"] for r in store.rows.values() if r["compile_kwd"] == wiki.WIKI_DRAFT_COMPILE_KWD and r["wiki_slug_kwd"] not in slugs]
+    if stale:
+        store.delete({"id": stale}, store.kb_id, store.kb_id)
+    retained: dict[str, Row] = {}
+    titles = {p["slug"]: p["title"] for p in pages}
+    for page in pages:
+        old = prior.get(page["slug"])
+        if not old or not page.get("_stamp") or old.get("input_hash_kwd") != page["_stamp"]:
+            continue
+        if old.get("manual_edit"):
+            body, links = wiki._wiki_transform_links(old["content_with_weight"], store.kb_id, page_titles=titles, valid_slugs=slugs)
+            page.update(content_md_rendered=body, outlinks=links, summary=wiki._wiki_extract_summary(body), manual_edit=True)
+        if old["content_with_weight"] == page["content_md_rendered"] and old["outlinks_kwd"] == page["outlinks"]:
+            retained[page["slug"]] = old
+    changed = [p for p in pages if p["slug"] not in retained]
+    vectors = await encode(embedding, [p["title"] + " " + p.get("summary", "") for p in changed])
+    check_task(task)
     store.delete({"compile_kwd": "wiki_page"}, store.kb_id, store.kb_id)
     store.delete({"compile_kwd": WIKI_PAGE_TOPIC_COMPILE_KWD}, store.kb_id, store.kb_id)
     topics: set[str] = set()
-    for page, vector in zip(pages, vectors, strict=True):
+    for page, vector in zip(changed, vectors, strict=True):
         slug = page["slug"]
         if not slug or not page["content_md_rendered"] or not len(vector):
             raise ValueError("Missing Wiki page data")
@@ -353,7 +377,13 @@ async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, b
             "source_doc_ids": page.get("source_doc_ids", []),
             f"q_{len(vector)}_vec": [float(x) for x in vector],
         }
-        row = retained.get(slug, row)
+        row["input_hash_kwd"] = page.get("_stamp", "")
+        if page.get("manual_edit"):
+            row["manual_edit"] = True
+        retained[slug] = row
+    for page in pages:
+        slug = page["slug"]
+        row = retained[slug]
         row["topic_kwd"] = _wiki_topic_from_page(page, slug)
         topics.add(row["topic_kwd"])
         store.insert([row], store.kb_id, store.kb_id)
@@ -422,15 +452,21 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         await build_named_bundle_async(tenant, "embedding", embedding_id, lang=task["language"]) if embedding_id else await build_default_bundle_async(tenant, "embedding", lang=task["language"])
     )
     bundles: dict[str, Any] = {}
+    resolved: dict[str, Any] = {}
     for source in sources:
         for template in source["templates"]:
-            if (domain == "wiki") != (template["kind"] == "wiki") or template["id"] in bundles:
+            if (domain == "wiki") != (template["kind"] == "wiki"):
                 continue
             ref = template["config"].get("llm_id") or template.get("pipeline_model") or source["llm_id"]
             options = {"lang": template.get("pipeline_language") or task["language"], **template.get("pipeline_options", {})}
-            bundles[template["id"]] = await build_named_bundle_async(tenant, "chat", ref, **options) if ref else await build_default_bundle_async(tenant, "chat", **options)
+            key = wiki_incremental.fingerprint(template["id"], ref, options)
+            if key not in resolved:
+                resolved[key] = await build_named_bundle_async(tenant, "chat", ref, **options) if ref else await build_default_bundle_async(tenant, "chat", **options)
+            bundles[source["id"] if domain == "wiki" else template["id"]] = resolved[key]
     signature = stable_row_id(json.dumps([task["language"], embedding_id, name, description, [(s["id"], s["llm_id"], s["templates"]) for s in sources]], sort_keys=True))
-    previous = await thread_pool_exec(index.read, [r for r in previous if r.get("input_signature") == signature])
+    if previous:
+        complete = await thread_pool_exec(index.reusable, previous)
+        previous = await thread_pool_exec(index.read, [r for r in previous if r["id"] in complete])
     store = CompilationStore(tenant, kb_id, [chunk for s in sources for chunk in s["chunks"]], previous, index=index)
     with store.activate():
         if domain == "structure":

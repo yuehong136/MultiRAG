@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.advanced_rag.knowlege_compile import _common, wiki
+from core.advanced_rag.knowlege_compile import _common, structure, wiki
 from core.advanced_rag.knowlege_compile.structure import LLMCallPool, PooledChatModel
 from core.svr import knowledge_compilation as worker
 from core.utils.compilation_store import CompilationStore
@@ -74,7 +74,11 @@ async def test_failed_phase_drains_workers_without_success(cancel: bool) -> None
     callback.assert_not_called()
 
 
-async def test_pool_bounds_admission_before_queuing_and_recovers_canceled_slots() -> None:
+@pytest.mark.parametrize("available", [10, 20])
+async def test_pool_bounds_admission_before_queuing_and_recovers_canceled_slots(monkeypatch: pytest.MonkeyPatch, available: int) -> None:
+    # The process-wide model limit may be below this Wiki's local admission limit.
+    gate = asyncio.Semaphore(available)
+    monkeypatch.setattr(structure, "chat_limiter", gate)
     pool = LLMCallPool(20, max_pending=25)
     assert LLMCallPool(2, 1).max_pending == 2
     release = asyncio.Event()
@@ -98,13 +102,18 @@ async def test_pool_bounds_admission_before_queuing_and_recovers_canceled_slots(
             with pytest.raises(asyncio.CancelledError):
                 await tasks[index]
         await asyncio.sleep(0)
-        assert len(started) == 21 and started[-1] == "20"
+        if available == 20:
+            assert len(started) == 21 and started[-1] == "20"
+        else:
+            assert started == [str(i) for i in range(11)]
+        assert gate.locked()
         assert (pool.active_count, pool.pending_count) == (20, 25)
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
     assert started == [str(i) for i in range(30) if i not in (22, 29)]
     assert pool.active_count == pool.pending_count == 0
+    assert not gate.locked()
     assert await proxy.async_chat("reuse", []) == "reuse"
 
 
@@ -162,10 +171,10 @@ async def test_slow_first_document_selects_shared_reduction_and_refinement(monke
     monkeypatch.setattr(wiki, "wiki_refine_from_plan", write)
     with store.activate():
         async with asyncio.timeout(10):
-            await worker.compile_wiki(store, docs, task, models, Embedding(), "Planets", "")
+            await worker.compile_wiki(store, docs, task, {doc["id"]: models[doc["templates"][0]["id"]] for doc in docs}, Embedding(), "Planets", "")
     assert sorted(map(int, order)) == list(range(len(docs)))
     assert peak == 20 and len(pools) == 1
-    assert stage == [{}, {"kb_name": "Planets", "kb_description": ""}, {"max_workers": 20, "example": "Style 0", "instruction": None}]
+    assert stage == [{}, {"kb_name": "Planets", "kb_description": "", "mode": "entity"}, {"max_workers": 20, "example": "Style 0", "instruction": None}]
 
 
 async def test_large_document_is_compared_once_per_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:

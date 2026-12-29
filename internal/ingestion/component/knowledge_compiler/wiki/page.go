@@ -11,6 +11,7 @@ import (
 )
 
 type wikiPageResult struct {
+	Manual         bool
 	Slug           string
 	Title          string
 	PageType       string
@@ -203,7 +204,7 @@ func buildWikiPageProducts(tenantID, docID string, pages []wikiPageResult) []com
 		if len(sourceDocIDs) == 0 && docID != "" {
 			sourceDocIDs = []string{docID}
 		}
-		pageID := common.StableRowID(tenantID, docID, string(common.VariantWiki), "page", slug)
+		pageID := common.StableRowID(tenantID, docID, string(common.VariantWiki), "page", pageType, slug)
 		out = append(out, common.Product{
 			ID:       pageID,
 			DocID:    docID,
@@ -226,6 +227,9 @@ func buildWikiPageProducts(tenantID, docID string, pages []wikiPageResult) []com
 				"content_md_raw":   page.ContentRaw,
 			},
 		})
+		if page.Manual {
+			out[len(out)-1].Meta["manual_edit"] = true
+		}
 		for i, sec := range ParseOutline(content) {
 			if strings.TrimSpace(sec.Title) == "" {
 				continue

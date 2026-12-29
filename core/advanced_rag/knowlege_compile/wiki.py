@@ -47,6 +47,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
 from core.prompts.generator import gen_json, message_fit_in
 
+from . import wiki_incremental as incremental
 from ._common import bounded_map, knowledge_compile_gen_conf
 from ._common import (
     build_chunk_batches as _build_chunk_batches,
@@ -69,7 +70,7 @@ from ._common import (
 # / wiki_page_draft / wiki_page row on the next re-run. Use it
 # when a prompt or extraction schema changes in a way that should
 # invalidate prior caches.
-_WIKI_PIPELINE_REV = "v1"
+_WIKI_PIPELINE_REV = "v2"
 
 
 def _chunk_hash(content: str) -> str:
@@ -600,6 +601,8 @@ def _wiki_resolve_chunk_ids(
     merged = _wiki_empty_extract()
     merged["topics"] = list(extract.get("topics") or [])
 
+    for item in per_chunk.values():
+        item["topics"] = list(merged["topics"])
     dropped = 0
     dropped_identifier = 0
     for key in _EXTRACT_LIST_KEYS:
@@ -858,7 +861,12 @@ async def _wiki_extract_one_batch(
     except Exception:
         logging.exception("wiki_map: batch extraction failed (%d chunks)", len(packed))
         raise
-    _ = language  # reserved for future localization
+    if (
+        not isinstance(res, dict)
+        or not any(k in res for k in _EXTRACT_LIST_KEYS)
+        or any(not isinstance(res.get(k, []), list) or not all(isinstance(item, dict) for item in res[k]) for k in _EXTRACT_LIST_KEYS if k in res)
+    ):
+        raise ValueError("Wiki MAP returned an invalid extraction")
     return _wiki_unwrap_extract(res)
 
 
@@ -900,6 +908,8 @@ async def _wiki_process_batch(
             parser_config=parser_config,
         )
         merged, per_chunk = _wiki_resolve_chunk_ids(raw_extract, label_to_id)
+        if any(raw_extract.get(k) for k in _EXTRACT_LIST_KEYS) and not any(merged.get(k) for k in _EXTRACT_LIST_KEYS):
+            raise ValueError("Wiki MAP returned no valid source references")
         await _wiki_persist_extracts(
             per_chunk,
             doc_id,
@@ -943,6 +953,7 @@ async def wiki_map_from_chunks(
     parser_config: dict | None = None,
     batch_size_cap: int | None = None,
     window_fraction: float | None = None,
+    template_signature: str = "",
 ) -> dict:
     """Phase 1 (MAP) of the Wiki compilation pipeline.
 
@@ -1026,7 +1037,7 @@ async def wiki_map_from_chunks(
         if not isinstance(cid, str) or not cid:
             continue
         text = _wiki_pick_chunk_text(chunk) or ""
-        current_chunk_hashes[cid] = _chunk_hash(text)
+        current_chunk_hashes[cid] = _chunk_hash(incremental.fingerprint(tenant_id, kb_id, doc_id, cid, template_signature, language, parser_config, text))
 
     prior_resume_map = await _wiki_load_resume_map(doc_id, tenant_id, kb_id)
     unchanged_ids: set[str] = set()
@@ -1182,12 +1193,12 @@ async def _wiki_load_all_map_extracts(tenant_id: str, kb_id: str) -> dict:
     store = current_store()
     index = kb_id
     condition = {"compile_kwd": [WIKI_MAP_COMPILE_KWD]}
-    select_fields = ["id", "content_with_weight"]
-
+    select_fields = ["id", "content_with_weight", "source_chunk_ids"]
     PAGE_SIZE = 1000
     offset = 0
     merged = _wiki_empty_extract()
     seen_topics: set[str] = set()
+    merged["topic_chunks"] = {}
 
     while True:
         try:
@@ -1229,9 +1240,11 @@ async def _wiki_load_all_map_extracts(tenant_id: str, kb_id: str) -> dict:
             topics = payload.get("topics")
             if isinstance(topics, list):
                 for t in topics:
-                    if isinstance(t, str) and t and t not in seen_topics:
-                        seen_topics.add(t)
-                        merged["topics"].append(t)
+                    if isinstance(t, str) and (topic := t.strip()):
+                        merged["topic_chunks"].setdefault(topic, []).extend(row.get("source_chunk_ids", []))
+                        if topic not in seen_topics:
+                            seen_topics.add(topic)
+                            merged["topics"].append(topic)
 
         if len(field_map) < PAGE_SIZE:
             break
@@ -1244,7 +1257,7 @@ async def _wiki_compute_map_input_hash(tenant_id: str, kb_id: str) -> str:
     """xxh64 fingerprint of the **current** ``wiki_map_extract`` rows for
     this KB — used by REDUCE / PLAN to cache-bust when MAP changed.
 
-    Built from ``sorted((chunk_id, chunk_hash))`` so:
+    Includes the owning document, chunk, input and extraction result so:
       * adding a new chunk → new pair appears → hash flips.
       * editing a chunk → MAP row deleted + re-inserted with new hash → flips.
       * deleting a chunk → MAP row gone → its pair drops → flips.
@@ -1265,11 +1278,10 @@ async def _wiki_compute_map_input_hash(tenant_id: str, kb_id: str) -> str:
     store = current_store()
     index = kb_id
     condition = {"compile_kwd": [WIKI_MAP_COMPILE_KWD]}
-    select_fields = ["id", "source_chunk_ids", "chunk_hash_kwd"]
-
+    select_fields = ["id", "doc_id", "source_chunk_ids", "chunk_hash_kwd", "content_with_weight"]
     PAGE_SIZE = 128
     offset = 0
-    pairs: list[tuple[str, str]] = []
+    pairs: list[tuple[str, str, str, str]] = []
     while True:
         try:
             res = await thread_pool_exec(
@@ -1305,13 +1317,13 @@ async def _wiki_compute_map_input_hash(tenant_id: str, kb_id: str) -> str:
             if isinstance(src, list):
                 for cid in src:
                     if isinstance(cid, str) and cid:
-                        pairs.append((cid, hh))
+                        pairs.append((row["doc_id"], cid, hh, _chunk_hash(row["content_with_weight"])))
         if len(field_map) < PAGE_SIZE:
             break
         offset += PAGE_SIZE
 
     pairs.sort()
-    body = "|".join(f"{cid}:{hh}" for cid, hh in pairs) + "|" + _WIKI_PIPELINE_REV
+    body = incremental.fingerprint(pairs, _WIKI_PIPELINE_REV)
     return _xxhash.xxh64(body.encode("utf-8", "surrogatepass")).hexdigest()
 
 
@@ -1491,8 +1503,8 @@ async def wiki_reduce_from_extracts(
             pass
 
     raw = await _wiki_load_all_map_extracts(tenant_id, kb_id)
-    raw_entities = raw.get("entities") or []
-    raw_concepts = raw.get("concepts") or []
+    raw_entities = incremental.canonical_names(raw.get("entities", []), "name")
+    raw_concepts = incremental.canonical_names(raw.get("concepts", []), "term")
     logging.info(
         "wiki_reduce: kb=%s loaded raw entities=%d concepts=%d claims=%d relations=%d",
         kb_id,
@@ -1554,9 +1566,10 @@ async def wiki_reduce_from_extracts(
     reduced = {
         "entities": canonical_entities,
         "concepts": canonical_concepts,
-        "claims": list(raw.get("claims") or []),
-        "relations": list(raw.get("relations") or []),
+        "claims": incremental.merge_facts(raw.get("claims", []), ("subject", "statement")),
+        "relations": incremental.merge_facts(raw.get("relations", []), ("from", "to", "type")),
         "topics": list(raw.get("topics") or []),
+        "topic_chunks": raw.get("topic_chunks", {}),
     }
 
     if callback:
@@ -1927,7 +1940,7 @@ async def _wiki_resolve_maybe_items(
             reconciliation[name]["action"] = "UPDATE" if verdict else "CREATE"
 
 
-def _wiki_checked_pages(pages: Any, reconciliation: dict[str, dict]) -> list[dict]:
+def _wiki_checked_pages(pages: Any, reconciliation: dict[str, dict], *, compiled: bool = False) -> list[dict]:
     """Accept only complete pages and updates backed by an approved match."""
     if not isinstance(pages, list):
         return []
@@ -1937,7 +1950,8 @@ def _wiki_checked_pages(pages: Any, reconciliation: dict[str, dict]) -> list[dic
         if not isinstance(page, dict) or page.get("action") not in ("CREATE", "UPDATE"):
             continue
         slug = page.get("slug")
-        if not isinstance(slug, str) or not re.fullmatch(r"(?:entity|concept|topic)/[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+        pattern = r"(?:entity/(?:[\w-]+/)?|concept/|topic/)[\w-]+" if compiled else r"(?:entity|concept|topic)/[a-z0-9]+(?:-[a-z0-9]+)*"
+        if not isinstance(slug, str) or not re.fullmatch(pattern, slug):
             continue
         if page.get("page_type") != slug.partition("/")[0] or (page["action"] == "UPDATE" and slug not in updates):
             continue
@@ -2111,7 +2125,7 @@ async def _wiki_load_plan_resume(
     matches = cached.get("_reconciliation", {})
     if not isinstance(matches, dict):
         return None
-    pages = _wiki_checked_pages(cached.get("pages"), matches)
+    pages = _wiki_checked_pages(cached.get("pages"), matches, compiled="_mode" in cached)
     count = len(cached.get("_entities") or []) + len(cached.get("_concepts") or [])
     if not pages or pages != cached.get("pages") or (count > _PLAN_BATCH_SIZE and cached.get("_batch_size") != _PLAN_BATCH_SIZE):
         return None
@@ -2179,6 +2193,8 @@ async def wiki_plan_from_reduction(
     llm_timeout: int = DEFAULT_WIKI_PLAN_TIMEOUT,
     force_rerun: bool = False,
     callback: Callable | None = None,
+    *,
+    mode: str | None = None,
 ) -> dict:
     """Phase 3 (PLAN) — KB-scoped.
 
@@ -2221,11 +2237,13 @@ async def wiki_plan_from_reduction(
     # plan was stamped with the same hash REDUCE is currently exposing,
     # nothing upstream has changed and the plan is still valid.
     current_reduce_hash = await _wiki_load_reduce_input_hash(tenant_id, kb_id)
+    if mode is not None:
+        current_reduce_hash = incremental.fingerprint(current_reduce_hash, mode, kb_name, kb_description)
     if not force_rerun:
         cached_pair = await _wiki_load_plan_resume(tenant_id, kb_id)
         if cached_pair is not None:
             cached, stored_hash = cached_pair
-            if stored_hash and stored_hash == current_reduce_hash:
+            if stored_hash and stored_hash == current_reduce_hash and cached.get("_mode") == mode:
                 if callback:
                     try:
                         callback(1.0, "wiki PLAN: cache hit (REDUCE unchanged)")
@@ -2287,6 +2305,51 @@ async def wiki_plan_from_reduction(
         }
         await _wiki_persist_plan(empty, tenant_id, kb_id, input_hash=current_reduce_hash)
         return empty
+
+    # Graph synthesis has its own KB reconciliation. Published Wiki pages
+    # instead derive identity and edit eligibility from current evidence.
+    if mode is not None:
+        from core.utils.compilation_store import current_store
+
+        records = incremental.identities(reduced)
+        if mode == "entity":
+            planned = incremental.assign_members(records, [])
+        elif mode == "topic":
+            communities = await incremental.topic_communities(records, raw_relations, embd_mdl)
+
+            async def propose(group: list[dict]) -> list[tuple[dict, list[dict]]]:
+                proposal = await _wiki_planning_call(
+                    [r["record"] for r in group if r["kind"] == "entity"],
+                    [r["record"] for r in group if r["kind"] == "concept"],
+                    raw_topics,
+                    {},
+                    chat_mdl,
+                    kb_name,
+                    kb_description,
+                    _wiki_target_page_count(len(group)),
+                    llm_timeout,
+                )
+                return incremental.assign_members(group, proposal["pages"])
+
+            planned = [page for group in await bounded_map(communities, _PLAN_CONCURRENCY, propose) for page in group]
+        else:
+            raise ValueError("Unknown Wiki mode")
+        stamps = {cid: row["chunk_hash_kwd"] for row in current_store().rows.values() if row["compile_kwd"] == WIKI_MAP_COMPILE_KWD for cid in row["source_chunk_ids"]}
+        pages = incremental.evidence_plan(reduced, planned, stamps, mode)
+        plan = {
+            "_mode": mode,
+            "_status": "approved",
+            "_batch_size": _PLAN_BATCH_SIZE,
+            "_entities": canonical_entities,
+            "_concepts": canonical_concepts,
+            "_claims": raw_claims,
+            "_relations": raw_relations,
+            "_topics": raw_topics,
+            "pages": pages,
+            "estimated_page_count": len(pages),
+        }
+        await _wiki_persist_plan(plan, tenant_id, kb_id, input_hash=current_reduce_hash)
+        return plan
 
     if callback:
         try:
@@ -3334,10 +3397,9 @@ async def wiki_refine_from_plan(
         logging.warning("wiki_refine: no wiki_compilation_plan found for kb=%s", kb_id)
         return []
     plan, plan_input_hash = plan_pair
-    # A template edit can change the writing instructions while leaving
-    # the extraction and plan unchanged. Never resume a draft for another layout.
+    writer = _build_refine_writer_system(example, instruction)
     if plan_input_hash:
-        plan_input_hash = _chunk_hash(plan_input_hash + "\0" + _build_refine_writer_system(example, instruction))
+        plan_input_hash = _chunk_hash(plan_input_hash + "\0" + writer)
     if not isinstance(plan, dict):
         logging.warning("wiki_refine: cached plan is not a dict for kb=%s", kb_id)
         return []
@@ -3412,12 +3474,13 @@ async def wiki_refine_from_plan(
     # matches the current plan's. Mismatch (or missing on legacy rows)
     # forces that slug to be rewritten. ``force_rerun`` still nukes
     # everything for the admin "rebuild from scratch" path.
+    draft_hashes = {p["slug"]: incremental.fingerprint(p["_stamp"], writer) if p.get("_stamp") else plan_input_hash for p in pages_spec}
     cached: dict[str, dict] = {}
     stale_drafts = 0
     if not force_rerun:
         all_drafts = await _wiki_load_refine_resume(tenant_id, kb_id)
         for slug, (page, stored_hash) in all_drafts.items():
-            if plan_input_hash and stored_hash and stored_hash == plan_input_hash:
+            if stored_hash and stored_hash == draft_hashes.get(slug):
                 cached[slug] = page
             else:
                 stale_drafts += 1
@@ -3447,12 +3510,10 @@ async def wiki_refine_from_plan(
         action = (plan_item.get("action") or "CREATE").upper()
         title = plan_item.get("title") or slug
         page_type = plan_item.get("page_type") or "concept"
-        evidence = _wiki_assemble_evidence(
-            plan_item,
-            all_claims,
-            entity_by_name=entity_by_name,
-            concept_by_term=concept_by_term,
-        )
+        if plan_item.get("_sources"):
+            evidence = [*plan_item["_facts"], {"_synthetic": True, "chunk_ids": plan_item["_sources"]}]
+        else:
+            evidence = _wiki_assemble_evidence(plan_item, all_claims, entity_by_name=entity_by_name, concept_by_term=concept_by_term)
         source_chunk_ids = _wiki_collect_evidence_chunk_ids(evidence)
         source_context = await _wiki_build_source_context(
             evidence,
@@ -3465,7 +3526,7 @@ async def wiki_refine_from_plan(
         # LLM sees a stable, well-known artifactlink notation; we render
         # to clickable links once at persist time.
         existing_md_raw: str | None = None
-        if action == "UPDATE":
+        if action == "UPDATE" and "_mode" not in plan:
             existing = await _wiki_get_existing_page(slug, tenant_id, kb_id)
             if existing:
                 existing_md_raw = existing.get("content_md_raw") or existing.get("content_md")
@@ -3481,8 +3542,8 @@ async def wiki_refine_from_plan(
             example=example,
             instruction=instruction,
         )
-        if not content_md_raw or not content_md_raw.strip():
-            raise ValueError("Page generation produced no content")
+        if not content_md_raw or not content_md_raw.strip() or content_md_raw.strip().casefold().startswith(("**error**", "error:", "[error]")):
+            raise ValueError("Page generation produced no content or returned a model error")
 
         if existing_md_raw:
             content_md_raw = await _wiki_merge_page_content(
@@ -3523,7 +3584,9 @@ async def wiki_refine_from_plan(
             "kb_id": str(kb_id),
         }
 
-        await _wiki_persist_draft(page, tenant_id, kb_id, plan_input_hash=plan_input_hash)
+        if "_mode" in plan:
+            page["_stamp"] = draft_hashes[slug]
+        await _wiki_persist_draft(page, tenant_id, kb_id, plan_input_hash=draft_hashes[slug])
         if callback:
             completed += 1
             progress = 0.1 + 0.85 * (completed / total)
@@ -3544,6 +3607,11 @@ async def wiki_refine_from_plan(
     for page in results:
         raw = page.get("content_md_raw") or page.get("content_md") or page.get("content_md_rendered") or ""
         rendered, links = _wiki_transform_links(raw, kb_id, page_titles=actual_titles, valid_slugs=actual_slugs)
+        missing = [slug for slug in page.get("related_kb_pages", []) if slug in actual_slugs and slug != page["slug"] and slug not in links]
+        if missing:
+            appendix, extra = _wiki_transform_links("\n".join("- [[" + s + "]]" for s in missing), kb_id, page_titles=actual_titles, valid_slugs=actual_slugs)
+            rendered += "\n\n## See also\n\n" + appendix
+            links.extend(extra)
         fields = {
             "content_md": rendered,
             "content_md_rendered": rendered,
@@ -3552,7 +3620,7 @@ async def wiki_refine_from_plan(
         }
         if any(page.get(field) != value for field, value in fields.items()):
             page.update(fields)
-            await _wiki_persist_draft(page, tenant_id, kb_id, plan_input_hash=plan_input_hash)
+            await _wiki_persist_draft(page, tenant_id, kb_id, plan_input_hash=draft_hashes[page["slug"]])
 
     logging.info(
         "wiki_refine: kb=%s done — pages written=%d (cached=%d new=%d)",

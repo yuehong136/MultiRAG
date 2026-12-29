@@ -118,6 +118,15 @@ func (mockChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatRes
 type proseChat struct{}
 
 func (proseChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	if req.JSONMode && strings.Contains(req.UserPrompt, "Extract all knowledge") {
+		chunks := regexp.MustCompile(`\[CHUNK_ID ([^\]]+)\]\n`).FindAllStringSubmatch(req.UserPrompt, -1)
+		var ids []string
+		for _, m := range chunks {
+			ids = append(ids, m[1])
+		}
+		body, _ := json.Marshal(map[string]any{"concepts": []any{map[string]any{"term": "Corpus", "source_chunk_ids": ids}}})
+		return &common.ChatResponse{Content: string(body)}, nil
+	}
 	if req.JSONMode {
 		return &common.ChatResponse{Content: `{"ok":true}`}, nil
 	}

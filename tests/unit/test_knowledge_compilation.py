@@ -255,7 +255,7 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
     doc = source("wiki")
     config = doc["templates"][0]["config"]
-    config.update(instruction="Lead with evidence.\n\nName the mission.", example="## Mars\n\n{latitude}")
+    config.update(mode="topic", instruction="Lead with evidence.\n\nName the mission.", example="## Mars\n\n{latitude}")
     store = CompilationStore("tenant", "kb", doc["chunks"], [])
     extractor = AsyncMock(
         side_effect=[
@@ -267,10 +267,10 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet. [[concept/space]] [mars](artifact/kb/concept/mars)"))
     with store.activate():
         for _ in range(2):
-            await worker.compile_wiki(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
+            await worker.compile_wiki(store, [doc], {"id": "task", "language": "en"}, {doc["id"]: chat}, Embedding(), "test", "")
         page = next(r for r in store.rows.values() if r["compile_kwd"] == "wiki_page")
         page.update(manual_edit=True, content_with_weight=page["content_with_weight"] + " edited")
-        await worker.compile_wiki(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
+        await worker.compile_wiki(store, [doc], {"id": "task", "language": "en"}, {doc["id"]: chat}, Embedding(), "test", "")
     assert extractor.await_count == 2
     assert chat.async_chat.await_count == 1
     prompt = chat.async_chat.await_args.args[0]

@@ -13,7 +13,7 @@ from sqlalchemy import Table, bindparam, delete, select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase, UserCanvas
-from api.db.services.compilation_template_group_service import compilation_group_ids, selected_templates
+from api.db.services.compilation_template_group_service import compilation_group_ids, selected_templates, template_mode
 from api.utils.compiler_selector import GROUP_FIELD, CompilerSelection, compiler_parameters, compiler_selection
 from api.utils.document_parser_mode import resolve_pipeline_id
 from common.constants import TaskStatus
@@ -53,7 +53,10 @@ def _compilers(dsl: Any) -> dict[str, Data]:
 def bindings(db: Session, kb: Knowledgebase, documents: Iterable[Document], *, user: str | None = None, lock: bool = False) -> dict[str, Binding]:
     """The first eligible Wiki binding wins, with document settings first."""
     selected = template_bindings(db, kb, documents, {"wiki"}, user=user, lock=lock)
-    return {key: matches[0] for key, matches in selected.items()}
+    chosen = {key: matches[0] for key, matches in selected.items()}
+    if len({template_mode(source.template["config"]) for source in chosen.values()}) > 1:
+        raise ValueError("All documents in a Wiki must use the same mode")
+    return chosen
 
 
 def template_bindings(db: Session, kb: Knowledgebase, documents: Iterable[Document], kinds: set[str], *, user: str | None = None, lock: bool = False) -> dict[str, list[Binding]]:

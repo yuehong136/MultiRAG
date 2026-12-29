@@ -158,9 +158,14 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 			tpl.ParserConfig = maps.Clone(tpl.ParserConfig)
 			tpl.ParserConfig["rechunk"] = false
 		}
-		if c.documentGroups && tpl.Variant == common.VariantWiki {
-			continue
-		} // published separately at KB scope
+		if tpl.Variant == common.VariantWiki {
+			if _, err := common.TemplateMode(tpl.ParserConfig); err != nil {
+				return nil, err
+			}
+			if c.documentGroups {
+				continue
+			} // Published separately at dataset scope.
+		}
 		if _, ok := variantCompileKWD[tpl.Variant]; !ok {
 			return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, tpl.Variant)
 		}

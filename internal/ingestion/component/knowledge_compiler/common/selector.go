@@ -176,6 +176,13 @@ func SavedTemplates(rows []map[string]any) ([]Template, error) {
 			return nil, errors.New("compilation template kind mismatch")
 		}
 		cfg["kind"] = internalKind
+		if variant == VariantWiki {
+			mode, err := TemplateMode(cfg)
+			if err != nil {
+				return nil, err
+			}
+			cfg["mode"] = mode
+		}
 		if err := validateSemanticRechunk(kind, cfg); err != nil {
 			return nil, err
 		}
