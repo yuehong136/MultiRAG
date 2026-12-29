@@ -35,18 +35,22 @@ func (b binding) identity() [32]byte {
 	id := ""
 	switch b.Provider {
 	case "dingtalk":
-		id = firstString(b.Credential, "client_id")
+		id = firstString(b.Credential, "client_id", "clientId")
 	case "discord":
-		id = strings.TrimSpace(strings.TrimPrefix(firstString(b.Credential, "token"), "Bot "))
+		id = discordBotToken(firstString(b.Credential, "token", "bot_token"))
 	case "telegram":
 		id, _, _ = strings.Cut(firstString(b.Credential, "token"), ":")
-	case "qqbot", "feishu":
+	case "feishu":
+		id = firstString(b.Credential, "app_id", "appId")
+	case "qqbot":
 		id = firstString(b.Credential, "app_id")
 	case "wecom":
-		if mode := firstString(b.Credential, "connection_type"); mode == "websocket" {
+		if mode := strings.ToLower(firstString(b.Credential, "connection_type")); mode == "websocket" {
 			id = firstString(b.Credential, "bot_id")
 		} else if mode == "webhook" && firstString(b.Credential, "corp_id") != "" {
-			id = fmt.Sprintf("%s:%v", b.Credential["corp_id"], b.Credential["agent_id"])
+			if agent, err := parseWeComInt(b.Credential["agent_id"], "agent_id"); err == nil && agent > 0 {
+				id = fmt.Sprintf("%s:%d", firstString(b.Credential, "corp_id"), agent)
+			}
 		}
 	}
 	if id == "" {

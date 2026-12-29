@@ -484,7 +484,7 @@ def update_agent(
         if current is None:
             return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
         if not updates:
-            return get_json_result(data=True)
+            return get_json_result(data={"update_time": current.update_time})
 
         title = updates.get("title", current.title) or ""
         category = updates.get("canvas_category", current.canvas_category)
@@ -507,6 +507,10 @@ def update_agent(
             setattr(current, key, value)
         current.update_time = UserCanvasService.current_timestamp()
         current.update_date = UserCanvasService.current_datetime()
+        # before_update may set the final timestamp during flush. Capture it
+        # before commit releases the lock and expires the ORM instance.
+        db.flush()
+        saved_at = current.update_time
         db.commit()
     except Exception as error:
         db.rollback()
@@ -526,7 +530,7 @@ def update_agent(
         ):
             return get_data_error_result(retmsg="agent saved, but replica sync failed.")
 
-    return get_json_result(data=True)
+    return get_json_result(data={"update_time": saved_at})
 
 
 def get(canvas_id: str, db: Session = Depends(get_db), user: Any = Depends(manager)) -> JSONResponse:

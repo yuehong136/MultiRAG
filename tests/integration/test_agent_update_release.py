@@ -135,10 +135,12 @@ def test_http_agent_publish_draft_and_readback(release_api: dict[str, Any], monk
     response = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "Release contract", "dsl": message_dsl("published-v1")}, timeout=30)
     assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
     agent_id = response.json()["data"]["id"]
-    update(env, agent_id, {"dsl": json.dumps(message_dsl("published-v1")), "release": True})
+    saved_at = update(env, agent_id, {"dsl": json.dumps(message_dsl("published-v1")), "release": True})
+    assert update(env, agent_id, {}) == saved_at
     published = read_state(env, agent_id)
     detail = env["client"].get(f"{env['base']}/api/v1/agents/{agent_id}", timeout=30).json()
     assert detail["retcode"] == 0 and detail["data"]["release"] is True and detail["data"]["last_publish_time"] is not None
+    assert detail["data"]["update_time"] == saved_at
     assert published["release"] is True and published["versions"][0]["release"] is True
     update(env, agent_id, {"dsl": message_dsl("published-v1"), "release": True})
     assert read_state(env, agent_id) == published
@@ -225,7 +227,7 @@ def test_http_agent_write_failure_rolls_back(release_api: dict[str, Any], table:
     try:
         response = env["client"].put(f"{env['base']}/api/v1/agents/{agent_id}", json={"title": "must roll back", "dsl": message_dsl("must roll back"), "release": True}, timeout=30)
         assert response.status_code == 200 and response.json()["retcode"] != 0, response.text
-        assert response.json().get("data") is not True
+        assert not response.json().get("data")
         assert read_state(env, agent_id) == before
         assert REDIS_CONN.get(replica_key) == replica
     finally:

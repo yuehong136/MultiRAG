@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -38,12 +39,24 @@ type provider interface {
 
 func buildChannel(b binding) (provider, error) {
 	// Private config still cannot redirect provider credentials to another host.
-	for _, key := range []string{"api_base_url", "base_url", "ws_url", "webhook_host"} {
+	for _, key := range []string{"api_url", "gateway_url", "api_base_url", "base_url", "ws_url", "webhook_host"} {
 		if _, set := b.Credential[key]; set {
 			return nil, errCredentials
 		}
 	}
 	switch b.Provider {
+	case "feishu":
+		return newFeishuChannelFromConfig(b.ChannelID, b.Credential)
+	case "qqbot":
+		return newQQBotChannelFromConfig(b.ChannelID, b.Credential)
+	case "wecom":
+		return newWeComChannelFromConfig(b.ChannelID, b.Credential)
+	case "telegram":
+		return newTelegramChannelFromConfig(b.ChannelID, b.Credential)
+	case "discord":
+		return newDiscordChannelFromConfig(b.ChannelID, b.Credential)
+	case "dingtalk":
+		return newDingTalkChannelFromConfig(b.ChannelID, b.Credential)
 	default:
 		return nil, errCredentials
 	}
@@ -99,4 +112,37 @@ func runBot(ctx context.Context, db *gorm.DB, a core.Account, ch provider, publi
 		return err
 	}
 	return errors.New("standalone transport stopped")
+}
+
+// Provider responses can carry one-use credentials. Never follow a redirect
+// or forward them to an arbitrary endpoint from a message.
+func trustedURL(raw, scheme, domain, base string) bool {
+	u, e := url.Parse(raw)
+	if e != nil || u.User != nil || u.Fragment != "" || u.Host == "" {
+		return false
+	}
+	if u.Scheme == scheme && u.Port() == "" && (u.Hostname() == domain || strings.HasSuffix(u.Hostname(), "."+domain)) {
+		return true
+	}
+	// Only an explicitly injected loopback provider in a controlled test can
+	// return insecure URLs. Operator credentials cannot set the origin.
+	test, err := url.Parse(base)
+	return err == nil && test.Hostname() == "127.0.0.1" && test.Host == u.Host && u.Scheme == strings.TrimSuffix(scheme, "s")
+}
+
+func splitReply(text string, limit int, measure func(rune) int) []string {
+	var result []string
+	start, n := 0, 0
+	for i, r := range text {
+		size := measure(r)
+		if n+size > limit {
+			result = append(result, text[start:i])
+			start, n = i, 0
+		}
+		n += size
+	}
+	if start < len(text) {
+		result = append(result, text[start:])
+	}
+	return result
 }

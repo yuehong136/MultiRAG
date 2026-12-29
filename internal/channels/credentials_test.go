@@ -69,3 +69,21 @@ func TestStandaloneTransportsDisabledByDefault(t *testing.T) {
 		t.Fatal("unexpected startup")
 	}
 }
+
+func TestBindingsCanonicalizeProviderIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		p    string
+		a, b map[string]any
+	}{
+		{"dingtalk", map[string]any{"clientId": " id "}, map[string]any{"client_id": "id"}},
+		{"discord", map[string]any{"bot_token": "Bot token"}, map[string]any{"token": "token"}},
+		{"feishu", map[string]any{"appId": "cli"}, map[string]any{"app_id": "cli"}},
+		{"wecom", map[string]any{"connection_type": "WEBHOOK", "agent_id": "0007", "corp_id": " corp "}, map[string]any{"connection_type": "webhook", "agent_id": 7, "corp_id": "corp"}},
+	} {
+		l := (binding{Provider: tc.p, Credential: tc.a}).identity()
+		r := (binding{Provider: tc.p, Credential: tc.b}).identity()
+		if l == ([32]byte{}) || l != r {
+			t.Error("identity drift", tc.p)
+		}
+	}
+}

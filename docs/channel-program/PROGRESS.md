@@ -152,13 +152,13 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P17 | MR+WEB | 企业微信智能机器人长连接与条件凭证；飞书 SDK 断线交给 worker 监控，表单保留域名选择 | ✅ 本地候选 | CHN-P15 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_wecom_channel.py`、`test_feishu_channel.py` |
 | CHN-P18 | MR+WEB | 钉钉 Stream 回调确认、消息身份、群聊和会话回复 | ✅ 本地验收 | CHN-P10、CHN-P13 | `test_dingtalk_channel.py`、`test_dingtalk_stream_admission_delivery_and_reconnect` |
 | CHN-P19 | MR+WEB | WhatsApp Web 托管配对、按代次隔离的网关、Dialog 与已发布 Canvas 文本会话 | ✅ Python 与独立 Go Dialog 本机受控验收，未部署 | CHN-P15、CHN-X13 | [配对合同](CONTRACT.md)、`test_channel_whatsapp.py`、`test_whatsapp_pairing_requires_current_authorized_binding`、[独立 Go 运行说明](../../internal/channels/README.md) |
-| CHN-P20 | MR | 独立 Go 渠道的账号边界、代次与消息分流 | 🔵 进行中 | CHN-P19 | [独立运行说明](../../internal/channels/README.md) |
-| CHN-P21 | MR | 独立 Go 钉钉 Stream 文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
-| CHN-P22 | MR | 独立 Go Discord 文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
-| CHN-P23 | MR | Telegram 频道、编辑、媒体说明与独立 Go 长轮询 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
-| CHN-P24 | MR | 独立 Go 企业微信回调和机器人 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
-| CHN-P25 | MR | 独立 Go QQ Bot 文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
-| CHN-P26 | MR | 独立 Go 飞书文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P20 | MR | 独立 Go 渠道的账号边界、代次与消息分流 | ✅ 本机受控验收，未部署 | CHN-P19 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P21 | MR | 独立 Go 钉钉 Stream 文本对话 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P22 | MR | 独立 Go Discord 文本对话 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P23 | MR | Telegram 频道、编辑、媒体说明与独立 Go 长轮询 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P24 | MR | 独立 Go 企业微信回调和机器人 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P25 | MR | 独立 Go QQ Bot 文本对话 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P26 | MR | 独立 Go 飞书文本对话 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：
@@ -1059,3 +1059,6 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 | 2026-12-06 | CHN-P18。受控网关经实际 worker 核对票据、回调确认、队列满后再次投递、执行中和完成后重复消息、回复拒绝、心跳与重连。独立 Redis 连接核对 processing、replied、executed 和停机释放租约。浏览器在中英文表单保存并重开，独立 SQL 读回配置与密钥版本。真实钉钉租户和生产发布待验。 | 本次提交 | Codex |
 | 2026-12-12 | **CHN-P19 本机受控验收。** Python 与 Node 接入按代次隔离的 WhatsApp Web 网关。管理面测试 `test_managed_crud_dialog_unbind_and_rollback`、`test_whatsapp_pairing_requires_current_authorized_binding` 覆盖 HTTP 权限、SQL 事务和取码撤权。隔离 PostgreSQL、Redis、API、独立 supervisor / worker 与真实 HTTP/WS 网关用合成设备和模型验证 Dialog 空知识、重复消息、发送失败、重启、登出换码、重绑已发布 Canvas 与停机。Web `2d099d0c`（ARCH-6）配合 `094da406`、`ef6d1dcb` 在浏览器验证首次配对、重连、登出换码和停用。真实服务商及生产发布待验。 | Python `42d641b2`、`094da406`、`f818b25e`，Node `ef6d1dcb`，Web `2d099d0c` | Codex |
 | 2026-12-28 | CHN-P19。`93638fcf3` 增加独立 PostgreSQL 上的 Go WhatsApp 文本对话。共享管理表仍由 Python 负责，公开生产合同不变。`TestWhatsAppGatewayPairingDeliveryAndShutdown` 用受控 Baileys、真实 Node 子进程及 WebSocket 验证扫码、群组过滤、引用回复和回收。`TestChatChannelServiceOnPythonSchema/StandaloneWhatsApp` 用独立 SQL 连接读回八路重送、两段聊天与撤权结果。现有 Python 配对鉴权、Node 网关及 Web 渠道面板回归通过。未连接真实账号。 |
+| 2026-12-29 | CHN-P20。独立 Go 服务按个人所有者、目标对话、渠道实例和代次匹配私有凭据。独立 PostgreSQL 的 `TestChatChannelServiceOnPythonSchema/StandaloneWhatsApp` 核对七种渠道的入库、重复消息、撤权、部分托管表、回环监听和进程锁释放。受控 Node 网关配对与退出通过。默认关闭，未部署。 | c5d0cad03、a8abaf02e、b4e9a4486 | Codex |
+| 2026-12-29 | CHN-P21 至 P23。钉钉 Stream 受控回调与原会话回复，Discord Gateway 心跳、引用和限流重试，Telegram 拒绝占用已有 webhook，长轮询按实际接纳推进。生产 Python 同步支持 Telegram 编辑消息、频道和媒体说明，按原消息去重。受控 Go 竞态、Python 渠道单测 460 项、集成 15 项及现役 Web 渠道表单和 API 44 项通过。真实供应商与部署待验。 | 181c99b19、89e8fbc68、97ca2e421、6e86304c4 | Codex |
+| 2026-12-29 | CHN-P24 至 P26。企业微信验签解密、应用回调和机器人收发确认，QQ Bot 网关认证、恢复及四类会话，飞书 SDK 事件、心跳、分片和两种回复均通过本机受控 HTTP 或 WebSocket 竞态测试。见[独立运行说明](../../internal/channels/README.md)。未接真实供应商，不影响 Python 持有的托管账号。 | fec584394、83f019cd4、a71c5fd9e | Codex |
