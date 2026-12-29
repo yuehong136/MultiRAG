@@ -12,6 +12,8 @@ from core.llm.chat_model.base import Base
 
 
 class QWenChat(Base):
+    native_qwen = True
+
     def __init__(self, key, model_name=Generation.Models.qwen_turbo, base_url=None, **kwargs):
         if not base_url:
             base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"

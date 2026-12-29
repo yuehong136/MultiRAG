@@ -47,7 +47,7 @@ from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
-from core.llm.model_policies import apply_claude_sampling_policy, uses_modern_openai_parameters, without_tool_options
+from core.llm.model_policies import apply_claude_sampling_policy, chat_template_request_options, qwen3_requires_thinking, uses_modern_openai_parameters, without_tool_options
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 from core.llm.tool_decorator import resolve_tool_binding
@@ -145,22 +145,18 @@ def _apply_model_family_policies(
     thinking_type = thinking_type_from_config(sanitized_gen_conf)
     if "qwen3" in model_name_lower and provider != SupportedLiteLLMProvider.SILICONFLOW:
         _pop_thinking_controls()
-        enabled = thinking_type == "enabled"
+        enabled = qwen3_requires_thinking(model_name) or thinking_type == "enabled"
         if backend == "litellm" and provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
             sanitized_gen_conf["enable_thinking"] = enabled
         else:
             target = sanitized_gen_conf if backend == "litellm" else sanitized_kwargs
-            body = dict(target.get("extra_body") or {})
-            # vLLM and compatible endpoints read this switch from the
-            # template arguments. A top-level flag is silently ignored.
-            template = dict(body.get("chat_template_kwargs") or {})
-            previous = body.pop("enable_thinking", False)
+            body = sanitized_gen_conf.pop("extra_body", None) or {}
+            if backend == "base":
+                body = {**body, **(sanitized_kwargs.get("extra_body") or {})}
+            options = {"extra_body": body}
             if thinking_type:
-                template["enable_thinking"] = enabled
-            else:
-                template.setdefault("enable_thinking", previous)
-            body["chat_template_kwargs"] = template
-            target["extra_body"] = body
+                options["chat_template_kwargs"] = {"enable_thinking": enabled}
+            target.update(chat_template_request_options(model_name, options))
 
     if backend == "base":
         return sanitized_gen_conf, sanitized_kwargs
@@ -252,19 +248,6 @@ def _parse_tool_arguments(name: str, raw: str) -> dict[str, Any]:
     if not isinstance(arguments, dict):
         raise ToolError(f"Tool arguments for {name} must be a JSON object, got {type(arguments).__name__}", code="invalid_arguments")
     return arguments
-
-
-def _chat_template_request_options(options: dict[str, Any]) -> dict[str, Any]:
-    """Encode template overrides in the OpenAI-compatible extension body."""
-    result = dict(options)
-    value = result.pop("chat_template_kwargs", None)
-    if value is not None:
-        if not isinstance(value, dict):
-            raise ValueError("chat_template_kwargs must be a JSON object or null.")
-        body = deepcopy(result.get("extra_body") or {})
-        body["chat_template_kwargs"] = {**(body.get("chat_template_kwargs") or {}), **deepcopy(value)}
-        result["extra_body"] = body
-    return result
 
 
 def _response_tokens(response: Any) -> int:
@@ -799,7 +782,7 @@ class Base(_AsyncToolChat):
         if stop:
             request_kwargs["stop"] = stop
 
-        request_kwargs = _chat_template_request_options({**request_kwargs, "chat_template_kwargs": kwargs.get("chat_template_kwargs")})
+        request_kwargs = chat_template_request_options(self.model_name, {**request_kwargs, "chat_template_kwargs": kwargs.get("chat_template_kwargs")})
         self._set_stream_usage(request_kwargs)
         response = await self.async_client.chat.completions.create(**request_kwargs)
 
@@ -884,7 +867,7 @@ class Base(_AsyncToolChat):
 
     @asynccontextmanager
     async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
-        options = _chat_template_request_options({**conf, "chat_template_kwargs": chat_template_kwargs})
+        options = chat_template_request_options(self.model_name, {**conf, "chat_template_kwargs": chat_template_kwargs})
         if stream:
             options["stream"] = True
             self._set_stream_usage(options)
@@ -918,7 +901,7 @@ class Base(_AsyncToolChat):
 
         if "extra_body" in gen_conf and "extra_body" in kwargs:
             kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
-        request_options = _chat_template_request_options({**gen_conf, **kwargs})
+        request_options = chat_template_request_options(self.model_name, {**gen_conf, **kwargs})
         response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **request_options)
 
         tokens = _response_tokens(response)
@@ -2303,7 +2286,9 @@ class LiteLLMBase(_AsyncToolChat):
                 completion_args["extra_query"] = query
         if extra_headers:
             completion_args["extra_headers"] = extra_headers
-        return _chat_template_request_options(completion_args)
+        return chat_template_request_options(
+            self.model_name, completion_args, native_qwen=self.provider in {SupportedLiteLLMProvider.Dashscope, SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.SILICONFLOW}
+        )
 
 
 class RAGconChat(Base):

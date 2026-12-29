@@ -1,10 +1,57 @@
 """Provider-independent model generation constraints."""
 
 import re
+from copy import deepcopy
 from typing import Any
 
 _CLAUDE_VERSION_RE = re.compile(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)")
 _CLAUDE_LEGACY_VERSION_RE = re.compile(r"claude-(\d)(?:-(\d))?-(?:opus|sonnet|haiku)")
+
+
+def qwen3_requires_thinking(model_name: str) -> bool:
+    """These variants reject requests with reasoning turned off."""
+    name = model_name.casefold()
+    return "qwen3" in name and ("-preview" in name or "2.4t-a95b" in name)
+
+
+def chat_template_request_options(model_name: str, options: dict[str, Any], *, native_qwen: bool = False) -> dict[str, Any]:
+    """Encode template overrides in the OpenAI-compatible extension body."""
+    result = dict(options)
+    value = result.pop("chat_template_kwargs", None)
+    if value is not None:
+        if not isinstance(value, dict):
+            raise ValueError("chat_template_kwargs must be a JSON object or null.")
+        body = deepcopy(result.get("extra_body") or {})
+        body["chat_template_kwargs"] = {**(body.get("chat_template_kwargs") or {}), **deepcopy(value)}
+        result["extra_body"] = body
+    if "qwen3" not in model_name.lower():
+        return result
+
+    # The caller may pass template options after the generation config has
+    # already been cleaned. Enforce the wire shape at the last merge, too.
+    body = dict(result.get("extra_body") or {})
+    required = qwen3_requires_thinking(model_name)
+    mode = result.pop("thinking", None)
+    body.pop("thinking", None)
+    flag = result.pop("enable_thinking", body.pop("enable_thinking", None))
+    if mode in ("enabled", "disabled"):
+        flag = mode == "enabled"
+    template = dict(body.get("chat_template_kwargs") or {})
+    if native_qwen:
+        body["enable_thinking"] = required or flag is True
+        # Preserve the caller's native template, even an empty one, unless
+        # an explicit override would disable mandatory reasoning.
+        if required and "enable_thinking" in template:
+            del template["enable_thinking"]
+            if template:
+                body["chat_template_kwargs"] = template
+            else:
+                del body["chat_template_kwargs"]
+    else:
+        template["enable_thinking"] = required or template.get("enable_thinking", flag) is True
+        body["chat_template_kwargs"] = template
+    result["extra_body"] = body
+    return result
 
 
 def uses_modern_openai_parameters(model_name: str) -> bool:

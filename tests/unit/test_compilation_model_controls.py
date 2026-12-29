@@ -18,6 +18,7 @@ from core.llm.chat import LiteLLMBase, SupportedLiteLLMProvider
         ("deepseek-v4-flash", {"max_completion_tokens": 32768, "extra_body": {"cache": True, "thinking": {"type": "disabled"}}}),
         ("Qwen3-Max", {"enable_thinking": False}),
         ("qwen3.8-max-preview", {"enable_thinking": True}),
+        ("QWEN3.8-2.4T-A95B", {"enable_thinking": True}),
         ("gpt-6-sol", {"reasoning_effort": "none"}),
         ("gpt-6.2-sol", {}),
         ("gpt-6.3-astra", {}),
@@ -33,7 +34,7 @@ def test_model_controls_are_per_request(model: str, expected: dict[str, Any]) ->
     assert knowledge_compile_gen_conf(model_ref, result) == result
 
 
-@pytest.mark.parametrize(("name", "expected"), [("qwen3-32b", False), ("qwen3-max-preview", True)])
+@pytest.mark.parametrize(("name", "expected"), [("qwen3-32b", False), ("qwen3-max-preview", True), ("Qwen3.8-2.4T-A95B", True)])
 async def test_compilation_switch_reaches_real_dashscope_cleanup(name: str, expected: bool) -> None:
     calls = []
     driver = LiteLLMBase.__new__(LiteLLMBase)
