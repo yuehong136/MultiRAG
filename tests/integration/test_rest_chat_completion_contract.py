@@ -413,7 +413,6 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
                 "chat_id": chat["id"],
                 "llm_id": ids[model],
                 "store_history_messages": False,
-                "pass_all_history_messages": True,
                 "stream": stream,
                 "temperature": temperature,
                 "thinking": thinking,
@@ -715,7 +714,6 @@ def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_
         "chat_id": chat["id"],
         "messages": messages,
         "llm_id": ctx.model_id("chat", credential=credential),
-        "pass_all_history_messages": True,
         "store_history_messages": False,
         "thinking": False,
         "reasoning": 0,
@@ -723,7 +721,21 @@ def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_
         "temperature": 0,
         "stream": False,
     }
-    for update in ({"session_id": original["id"]}, {"conversation_id": original["id"]}, {"store_history_messages": 0}, {"pass_all_history_messages": False}):
+    assert ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": chat["id"], "store_history_messages": False, "question": "no messages"}).status_code == 422
+    for update in (
+        {"session_id": original["id"]},
+        {"conversation_id": original["id"]},
+        {"store_history_messages": 0},
+        {"store_history_messages": True},
+        {"store_history_messages": None},
+        {"store_history_messages": "false"},
+        {"pass_all_history_messages": False},
+        {"pass_all_history_messages": True},
+        {"pass_all_history": True},
+        {"store_history": False},
+        {"messages": []},
+        {"messages": [{"role": "assistant", "content": "not a question"}]},
+    ):
         response = ctx.request("POST", "/chat/completions", credential=credential, json={**request, **update})
         assert response.status_code == 422, response.text
     assert ctx.request("POST", "/chat/completions", credential=other, json=request).json()["code"] != 0
@@ -744,7 +756,7 @@ def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_
         assert ctx.snapshot() == before
         call = ctx.provider["calls"][-1]
         assert call["gen_conf"]["temperature"] == 0 and call["gen_conf"]["thinking"] == "disabled"
-        assert "store_history_messages" not in call["gen_conf"]
+        assert not {"store_history_messages", "pass_all_history_messages", "store_history", "pass_all_history"}.intersection(call["gen_conf"])
         assert [msg["content"] for msg in call["history"]] == [msg["content"] for msg in messages]
     ctx.provider["failure"] = True
     failed = ctx.request("POST", "/chat/completions", credential=credential, json=request)
@@ -954,7 +966,7 @@ def test_comparison_uses_the_selected_instance_of_a_shared_model_name(rest_chat_
         db.commit()
     assert original != alternate
     before = ctx.snapshot()
-    body = {"chat_id": chat["id"], "pass_all_history_messages": True, "store_history_messages": False, "messages": [{"role": "user", "content": "Which instance?"}]}
+    body = {"chat_id": chat["id"], "store_history_messages": False, "messages": [{"role": "user", "content": "Which instance?"}]}
     for stream, reference, expected in [(True, alternate, "other"), (False, original, "first"), (False, alternate, "other"), (True, original, "first")]:
         response = ctx.request("POST", "/chat/completions", credential=credential, json={**body, "stream": stream, "llm_id": reference})
         if stream:

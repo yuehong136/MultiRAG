@@ -111,7 +111,6 @@ type ChatCompletionsRequest struct {
 	LLMID                  string                   `json:"llm_id,omitempty"`
 	StoreHistoryMessages   *bool                    `json:"store_history_messages,omitempty"`
 	PassAllHistoryMessages *bool                    `json:"pass_all_history_messages,omitempty"`
-	PassAllHistory         *bool                    `json:"pass_all_history,omitempty"`
 	Legacy                 bool                     `json:"legacy,omitempty"`
 	Stream                 *bool                    `json:"stream"`
 	Temperature            *float64                 `json:"temperature,omitempty"`
@@ -205,13 +204,10 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		}
 		config["max_tokens"] = *req.MaxTokens
 	}
-	passAll := req.PassAllHistory != nil && *req.PassAllHistory
-	if req.PassAllHistoryMessages != nil {
-		passAll = *req.PassAllHistoryMessages
-	}
-	storeHistory := req.StoreHistoryMessages == nil || *req.StoreHistoryMessages
-	if !storeHistory && (!passAll || req.SessionID != "") {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Temporary chats require full history and no session ID.")
+	passAll := req.PassAllHistoryMessages != nil && *req.PassAllHistoryMessages
+	storeHistory := req.StoreHistoryMessages == nil
+	if !storeHistory && (*req.StoreHistoryMessages || req.PassAllHistoryMessages != nil || req.SessionID != "" || len(req.Messages) == 0) {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Use store_history_messages=false with messages and no session or history override.")
 		return
 	}
 	var sender func(string) error

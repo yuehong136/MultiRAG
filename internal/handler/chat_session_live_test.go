@@ -203,6 +203,8 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal("unauthorized completion reached provider")
 	}
 	for _, flags := range []map[string]any{
+		{"pass_all_history": true}, {"store_history": false}, {"store_history_messages": true},
+		{"store_history_messages": false}, // The ordinary branch payload includes pass_all_history_messages.
 		{"reasoning": -1}, {"reasoning": 1.5}, {"reasoning": 5}, {"reasoning": "1"}, {"audio_output": "typo"}, {"filter_condition": "unsupported"},
 	} {
 		_, body := send("", "q", flags, true)

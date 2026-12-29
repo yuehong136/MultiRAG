@@ -116,7 +116,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	if sessionID != "" && chatID == "" {
 		return nil, ErrCompletionChatRequired
 	}
-	if !storeHistory && (!passAllHistory || sessionID != "") {
+	if !storeHistory && (len(messages) == 0 || sessionID != "") {
 		return nil, ErrRetrievalArgument
 	}
 	var session *entity.ChatSession
@@ -153,7 +153,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 		if err != nil {
 			return nil, err
 		}
-		if passAllHistory {
+		if !storeHistory || passAllHistory {
 			stored, err := parseMessages(session.Message)
 			if err != nil {
 				return nil, err

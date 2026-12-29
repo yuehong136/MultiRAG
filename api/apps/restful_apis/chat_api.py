@@ -210,7 +210,7 @@ class SessionCompletionRequest(GenerationParameters):
     session_id: str | None = None
     conversation_id: str | None = None
     pass_all_history_messages: StrictBool = False
-    store_history_messages: StrictBool = Field(True, description="Set false for temporary comparisons with complete client history and no saved session.")
+    store_history_messages: StrictBool = Field(True, description="Omit to save history. Temporary comparisons require false and a complete messages array.")
     thinking: StrictBool | None = None
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
@@ -244,8 +244,9 @@ class SessionCompletionRequest(GenerationParameters):
             raise ValueError("Use `pass_all_history_messages`.")
         if "store_history" in (self.model_extra or {}):
             raise ValueError("Use `store_history_messages`.")
-        if not self.store_history_messages and (self.session_id or self.conversation_id or not self.pass_all_history_messages):
-            raise ValueError("Temporary chats require full history and no session ID.")
+        if "store_history_messages" in self.model_fields_set:
+            if self.store_history_messages or "pass_all_history_messages" in self.model_fields_set or self.session_id or self.conversation_id or not self.messages:
+                raise ValueError("Use store_history_messages=false with messages and no session or history override.")
         for message in self.messages or []:
             if not isinstance(message.get("role"), str) or message["role"] not in {"system", "user", "assistant"} or not isinstance(message.get("content"), str):
                 raise ValueError("Every message must have a supported role and string content.")
@@ -1560,7 +1561,7 @@ async def session_completion(
     - 有 chat_id 无 session_id:默认自动创建会话。临时对比需完整传入历史及 store_history_messages=false，不写入会话;
     - 两者齐全:在既有会话上补全;
     - 仅有 session_id:参数错误。
-    - 默认追加最新 user 消息;显式 pass_all_history_messages 使用提交的分支历史。
+    - 普通会话默认追加最新 user 消息，显式 pass_all_history_messages 使用提交的分支历史。临时对比不传此字段。
     - doc_ids 只限定本次提问的检索范围，随该条 user 消息保存。
     """
     req = request.model_dump(exclude_unset=True)
@@ -1633,7 +1634,7 @@ async def session_completion(
             for message in raw_messages:
                 if message.get("files"):
                     message["files"] = await FileService.resolve_runtime_uploads(tenant_id, [file["id"] for file in message["files"]])
-            if pass_all_history_messages:
+            if not store_history or pass_all_history_messages:
                 old_answers = [message for message in _model_messages(conv.message or []) if message["role"] == "assistant"]
                 known_references = {message["id"]: reference for message, reference in zip(old_answers, conv.reference or [], strict=False) if message.get("id")}
                 conv.reference = [deepcopy(known_references.get(message.get("id"), {"chunks": [], "doc_aggs": []})) for message in messages if message["role"] == "assistant"]

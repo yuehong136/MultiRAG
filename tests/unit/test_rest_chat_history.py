@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.constants import RetCode
+
 
 @pytest.fixture
 def history_route(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Any, dict[str, Any]]:
@@ -112,10 +114,18 @@ def test_conversation_id_fallback_with_question(history_route: tuple[TestClient,
     assert "conversation_id" not in history_route[2]["calls"][0]["kwargs"]
 
 
+def test_missing_completion_input_returns_argument_error_without_writes(history_route: tuple[TestClient, Any, dict[str, Any]]) -> None:
+    response = _send(history_route)
+    assert response.status_code == 200
+    assert response.json()["code"] == RetCode.ARGUMENT_ERROR
+    state = history_route[2]
+    assert not state["writes"] and not state["saved"] and not state["calls"]
+    assert state["object"].message == state["row"]["message"]
+
+
 @pytest.mark.parametrize(
     "extra",
     [
-        {},
         {"messages": None, "question": "fallback"},
         {"messages": []},
         {"messages": ["bad"]},
@@ -129,6 +139,9 @@ def test_conversation_id_fallback_with_question(history_route: tuple[TestClient,
         {"question": "x", "session_id": "other", "conversation_id": "session"},
         *({"question": "x", "pass_all_history_messages": value} for value in ("false", "true", 0, 1, None, [], {})),
         {"question": "x", "pass_all_history": True},
+        {"question": "x", "store_history": False},
+        {"question": "x", "session_id": None, "store_history_messages": False},
+        {"messages": [{"role": "user", "content": "x"}], "store_history_messages": True},
         {"question": "x", "stream": "true"},
         *({"question": "x", "files": value} for value in (None, "bad", {}, ["id"], [{"id": "bad"}], [{"id": 3}])),
         {"messages": [{"role": "user", "content": "x", "files": None}]},

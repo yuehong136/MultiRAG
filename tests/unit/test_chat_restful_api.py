@@ -738,12 +738,17 @@ def test_comparison_requires_own_history_and_no_saved_session() -> None:
     request = chat_api.SessionCompletionRequest
     request.model_rebuild(_types_namespace=vars(chat_api))
     assert request(**data).store_history_messages is True
-    ephemeral = {**data, "store_history_messages": False, "pass_all_history_messages": True}
+    ephemeral = {"chat_id": "app", "messages": [{"role": "user", "content": "Compare"}], "store_history_messages": False}
     assert request(**ephemeral).store_history_messages is False
+    with pytest.raises(ValidationError):
+        request(**data, store_history_messages=False)
     for updates in (
         {"session_id": "stored"},
         {"conversation_id": "stored"},
         {"pass_all_history_messages": False},
+        {"pass_all_history_messages": True},
+        {"store_history_messages": True},
+        {"pass_all_history": True},
         {"store_history": False},
         {"store_history_messages": "false"},
         {"store_history_messages": None},
