@@ -4,7 +4,8 @@ from typing import Any
 
 import pytest
 
-from common import app_config, settings
+from common import app_config, resources, settings
+from core.utils import serenedb_conn
 
 
 @pytest.fixture
@@ -48,3 +49,43 @@ def test_serenedb_invalid_config(sections: dict[str, Any], monkeypatch: pytest.M
         app_config.load_app_config()
     assert "private-" not in str(exc.value)
     assert exc.value.__context__ is None
+
+
+def test_pool_rebuild_failure_and_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Pool(serenedb_conn.SereneDBConnection):
+        def __init__(self) -> None:
+            self.closed = 0
+            pools.append(self)
+
+        def close(self) -> None:
+            self.closed += 1
+
+    pools: list[Pool] = []
+
+    def broken() -> Any:
+        raise RuntimeError("storage unavailable")
+
+    monkeypatch.setattr(resources, "_state", {})
+    monkeypatch.setattr(resources, "_media_storage", None)
+    monkeypatch.setattr(resources, "_create_secret_key", lambda: "test")
+    monkeypatch.setattr(resources, "_create_storage", object)
+    monkeypatch.setattr(serenedb_conn, "SereneDBConnection", Pool)
+    monkeypatch.setenv("DOC_ENGINE", "serenedb")
+    monkeypatch.setenv("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
+    resources.init_resources()
+    resources.init_resources()
+    assert resources.doc_store() is pools[0] and resources.msg_store() is None
+    assert resources.retriever().dataStore is pools[0]
+    assert len(pools) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(resources, "_create_storage", broken)
+        with pytest.raises(RuntimeError, match="storage unavailable"):
+            resources.init_resources(force=True)
+    assert resources.doc_store() is pools[0]
+    assert [pool.closed for pool in pools] == [0, 1]
+    resources.init_resources(force=True)
+    assert resources.doc_store() is pools[2]
+    assert [pool.closed for pool in pools] == [1, 1, 0]
+    resources.reset_resources()
+    resources.reset_resources()
+    assert [pool.closed for pool in pools] == [1, 1, 1]

@@ -17,6 +17,7 @@ import logging
 import os
 import secrets
 import threading
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any, Protocol
 
 from common.app_config import get_app_config
@@ -127,6 +128,10 @@ def _create_doc_store(engine: str) -> Any:
         import core.utils.ob_conn
 
         return core.utils.ob_conn.OBConnection()
+    elif engine == "serenedb":
+        from core.utils.serenedb_conn import SereneDBConnection
+
+        return SereneDBConnection()
     elif engine == "vastbase":
         import core.utils.vastbase_conn
 
@@ -175,7 +180,7 @@ def _create_storage(*, require_crypto: bool = False) -> Any:
 
 def init_resources(force: bool = False) -> None:
     """创建全部进程级资源。幂等；force=True 强制重建（旧 init_settings 语义）。"""
-    with _lock:
+    with _lock, ExitStack() as pending:
         if _state and not force:
             return
 
@@ -183,6 +188,10 @@ def init_resources(force: bool = False) -> None:
 
         engine = _doc_engine()
         doc_store = _create_doc_store(engine)
+        # SereneDB owns one pool per instance. Keep the current one usable
+        # until every replacement resource has initialized successfully.
+        if engine == "serenedb":
+            pending.callback(doc_store.close)
         msg_store = _create_msg_store(engine)
         storage = _create_storage()
 
@@ -192,7 +201,9 @@ def init_resources(force: bool = False) -> None:
         retriever = search.Dealer(doc_store)
         kg_retriever = kg_search.KGSearch(doc_store)
 
+        previous = _state.get("owned")
         _state.update(
+            owned=pending.pop_all(),
             secret_key=secret_key,
             doc_store=doc_store,
             msg_store=msg_store,
@@ -201,6 +212,8 @@ def init_resources(force: bool = False) -> None:
             kg_retriever=kg_retriever,
         )
         os.environ["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"
+        if previous is not None:
+            previous.close()
 
 
 def reset_resources() -> None:
@@ -208,7 +221,10 @@ def reset_resources() -> None:
     global _media_storage
     with _lock:
         _media_storage = None
+        owned = _state.get("owned")
         _state.clear()
+        if owned is not None:
+            owned.close()
 
 
 def is_initialized() -> bool:
@@ -227,7 +243,7 @@ def doc_store() -> "DocStoreConnection":
 
 
 def msg_store() -> Any:
-    """注意：opensearch/vastbase 引擎下合法为 None（历史行为），因此不做未初始化 fail-fast。"""
+    """注意：opensearch/vastbase/serenedb 引擎下合法为 None（历史行为），因此不做未初始化 fail-fast。"""
     return _state.get("msg_store")
 
 

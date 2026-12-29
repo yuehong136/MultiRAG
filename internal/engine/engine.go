@@ -29,6 +29,7 @@ type EngineType string
 const (
 	EngineElasticsearch EngineType = "elasticsearch"
 	EngineInfinity      EngineType = "infinity"
+	EngineSereneDB      EngineType = "serenedb"
 	EngineMilvus        EngineType = "milvus"
 )
 
