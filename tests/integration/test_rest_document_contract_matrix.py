@@ -410,6 +410,8 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
         )
         db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["datasets"][1]).values(status="0"))
     expected = set(ids) | {env["datasets"][0]}
+    with env["engine"].connect() as db:
+        by_created = list(db.scalars(sa.select(Knowledgebase.id).where(Knowledgebase.id.in_(expected)).order_by(Knowledgebase.create_time, Knowledgebase.id)))
     before = snapshot(env)
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location("rest_consumer_mcp_server", root / "mcp/server/server.py")
@@ -420,10 +422,12 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
 
     async def inspect_pages() -> None:
         key = env["keys"][0]
-        result = await connector.list_datasets_structured(key, page_size=-1, orderby="name", desc=False)
+        result = await connector.list_datasets_structured(key, page_size=-1, orderby="create_time", desc=False)
         assert len(result) == 106 and {row["id"] for row in result} == expected
-        assert [row["name"] for row in result] == sorted(row["name"] for row in result)
-        assert await connector.list_datasets_structured(key, page=2, page_size=1000, orderby="name", desc=False) == result[100:]
+        assert [row["id"] for row in result] == by_created
+        with pytest.raises(module.ToolError, match="Invalid dataset ordering field"):
+            await connector.list_datasets_structured(key, orderby="name", desc=False)
+        assert await connector.list_datasets_structured(key, page=2, page_size=1000, orderby="create_time", desc=False) == result[100:]
         assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[0]["name"]) == result[:1]
         assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[1]["name"]) == []
 
@@ -445,12 +449,12 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
             return reply
 
         monkeypatch.setattr(connector, "_fetch_datasets_page", altered_page)
-        assert await connector.list_datasets_structured(key, orderby="name", desc=False) == result
+        assert await connector.list_datasets_structured(key, orderby="create_time", desc=False) == result
         assert observed_pages == [(1, 50), (2, 51), (3, 6), (4, 0)]
         observed_pages.clear()
         stalled = True
         with pytest.raises(module.ToolError, match="progress"):
-            await connector.list_datasets_structured(key, orderby="name", desc=False)
+            await connector.list_datasets_structured(key, orderby="create_time", desc=False)
         assert observed_pages == [(1, 50), (2, 1)]
         await connector.close()
 
