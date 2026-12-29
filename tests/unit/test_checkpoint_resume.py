@@ -24,6 +24,7 @@ import pytest
 import core.graphrag.general.index as kg_index
 from common import settings
 from common.doc_store import document_history
+from common.raptor_config import ParserRaptorSettings
 from core.advanced_rag.knowlege_compile import raptor as raptor_module
 from core.svr import task_executor
 
@@ -152,9 +153,15 @@ async def test_raptor_store_error_fails_closed(monkeypatch: pytest.MonkeyPatch) 
 
 async def test_run_raptor_for_kb_skips_docs_with_existing_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Read the complete snapshot, reuse matching trees, generate only missing trees."""
+    options = ParserRaptorSettings(prompt="controlled", clustering_threshold=0.5)
+    sources = {"doc-hit": [("a", np.array([1.0, 0.0]), "hit-0"), ("b", np.array([0.0, 1.0]), "hit-1")]}
+    signature = task_executor._raptor_signature(options, None, None, 2, sources)
+    complete = {"raptor_sources": signature, "raptor_method": "raptor", "raptor_clustering_method": "watershed", "raptor_summary_index": 0, "raptor_summary_count": 1}
     store = _FakeDocStore(
         rows={
-            "summary": {"doc_id": "doc-hit", "raptor_kwd": "raptor", "content_with_weight": "existing summary", "q_2_vec": [1.0, 0.0]},
+            "hit-0": {"doc_id": "doc-hit", "content_with_weight": "a", "q_2_vec": [1.0, 0.0]},
+            "hit-1": {"doc_id": "doc-hit", "content_with_weight": "b", "q_2_vec": [0.0, 1.0]},
+            "summary": {"doc_id": "doc-hit", "raptor_kwd": "raptor", "content_with_weight": "existing summary", "q_2_vec": [1.0, 0.0], "extra": complete},
             "first": {"doc_id": "doc-miss", "content_with_weight": "first source", "q_2_vec": [1.0, 0.0], "chunk_order_int": 0},
             "second": {"doc_id": "doc-miss", "content_with_weight": "second source", "q_2_vec": [0.0, 1.0], "chunk_order_int": 1},
         }
@@ -165,9 +172,9 @@ async def test_run_raptor_for_kb_skips_docs_with_existing_chunks(monkeypatch: py
 
     class Raptor:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            assert kwargs["tree_builder"] == "raptor" and kwargs["clustering_method"] == "gmm"
+            assert kwargs["clustering_threshold"] == 0.5 and kwargs["clustering_ratio"] == 0.5
 
-        async def __call__(self, inputs: list[tuple[str, np.ndarray, str]], seed: int, callback: Any, task_id: str) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]]:
+        async def __call__(self, inputs: list[tuple[str, np.ndarray, str]], callback: Any, task_id: str) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]]:
             assert task_id == "task-1"
             generated.append([content for content, _vector, _source in inputs])
             return [*inputs, ("new summary", np.array([0.5, 0.5]), [source for _content, _vector, source in inputs])], [(0, 2), (2, 3)]
@@ -179,7 +186,7 @@ async def test_run_raptor_for_kb_skips_docs_with_existing_chunks(monkeypatch: py
     row = {"tenant_id": "t1", "kb_id": "kb1", "id": "task-1", "name": "kb", "pagerank": 0}
     chunks, tokens, previous = await task_executor.run_raptor_for_kb(
         row,
-        {"raptor": {"scope": "file", "prompt": "controlled", "max_token": 64, "threshold": 0.5}},
+        {"raptor": options.model_dump()},
         None,
         None,
         2,

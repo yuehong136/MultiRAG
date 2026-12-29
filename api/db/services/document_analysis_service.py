@@ -19,6 +19,7 @@ from api.db.services.llm_service import LLMBundle
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, LLMType
 from common.misc_utils import thread_pool_exec
+from common.raptor_config import RaptorSettings
 from common.token_utils import truncate
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.graphrag.utils import get_embed_cache, get_llm_cache, set_embed_cache, set_llm_cache
@@ -133,10 +134,9 @@ class DocumentAnalysisService:
             summary_type: 摘要类型 (short/long)
             raptor_config: RAPTOR配置（完整参数）
                 {
-                    "max_cluster": 64,
+                    "clustering_threshold": 0.3,
+                    "clustering_ratio": 0.5,
                     "max_token": 512,
-                    "threshold": 0.1,
-                    "random_seed": 42,
                     "prompt": "..."  # 可选
                 }
             use_cache: 是否使用缓存
@@ -157,8 +157,7 @@ class DocumentAnalysisService:
             raise ValueError("kb_id is required when using doc_id")
 
         # 默认RAPTOR配置
-        if raptor_config is None:
-            raptor_config = {"max_cluster": 64, "max_token": 512, "threshold": 0.1, "random_seed": 42}
+        raptor_config = RaptorSettings.model_validate({} if raptor_config is None else raptor_config).model_dump()
 
         # 1. 获取文档信息
         if doc_id:
@@ -458,16 +457,6 @@ class DocumentAnalysisService:
 
             raptor_chunks.append((content, np.array(embd)))
 
-        # 2. 设置默认prompt (如果未提供或为None)
-        if not raptor_config.get("prompt"):
-            raptor_config["prompt"] = """Please provide a comprehensive yet concise summary of the following text cluster:
-
-{cluster_content}
-
-Focus on the main ideas and key points. Keep the summary coherent and readable."""
-
-        # 3. 运行RAPTOR（已改造为 asyncio）
-        logging.info(f"Running RAPTOR with config: {raptor_config}")
         original_length = len(raptor_chunks)
 
         with db_connection() as db:
@@ -476,21 +465,11 @@ Focus on the main ideas and key points. Keep the summary coherent and readable."
         llm_model = LLMBundle(None, self.tenant_id, llm_config)
         embd_model_raptor = LLMBundle(None, self.tenant_id, embd_config)
 
-        raptor = Raptor(
-            max_cluster=raptor_config.get("max_cluster", 64),
-            llm_model=llm_model,
-            embd_model=embd_model_raptor,
-            prompt=raptor_config["prompt"],
-            max_token=raptor_config.get("max_token", 512),
-            threshold=raptor_config.get("threshold", 0.1),
-        )
-
-        # 运行 RAPTOR（直接 await，RAPTOR 已改造为 asyncio）
-        raptor_result, _ = await raptor(raptor_chunks, raptor_config.get("random_seed", 42), lambda msg: logging.info(f"RAPTOR: {msg}"))
+        raptor = Raptor(llm_model, embd_model_raptor, **raptor_config)
+        raptor_result, _ = await raptor(raptor_chunks, callback=lambda msg: logging.info(f"RAPTOR: {msg}"))
 
         # 5. 提取聚类摘要
         logging.info(f"RAPTOR result: original_length={original_length}, result_length={len(raptor_result)}")
-        logging.info(f"RAPTOR config: max_cluster={raptor_config.get('max_cluster')}, threshold={raptor_config.get('threshold')}")
 
         cluster_summaries = [raptor_result[i][0] for i in range(original_length, len(raptor_result))]
 

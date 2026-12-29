@@ -79,6 +79,7 @@ from common.log_ctx import bind_log_context, clear_log_context
 from common.log_utils import init_root_logger
 from common.metadata_utils import build_metadata_config, turn2jsonschema, update_metadata_to
 from common.misc_utils import thread_pool_exec
+from common.raptor_config import ParserRaptorSettings, RaptorSettings
 from common.signal_utils import start_tracemalloc_and_snapshot, stop_tracemalloc
 from common.string_utils import split_and_sanitize_terms, truncate_utf8_bytes
 from common.token_utils import embedding_token_count, num_tokens_from_string, truncate_for_embedding
@@ -95,10 +96,9 @@ from core.utils.base64_image import image2id
 from core.utils.raptor_migration import replace_raptor_summaries, summary_rows
 from core.utils.raptor_utils import (
     RAPTOR_TREE_BUILDER,
+    WATERSHED_METHOD,
     _as_extra_dict,
     collect_raptor_methods,
-    get_raptor_clustering_method,
-    get_raptor_tree_builder,
     get_skip_reason,
     make_raptor_summary_chunk_id,
     should_skip_raptor,
@@ -1636,8 +1636,29 @@ async def get_raptor_chunk_field_map(doc_id: str, tenant_id: str, kb_id: str) ->
     return summary_rows(await _raptor_history(doc_id, tenant_id, kb_id))
 
 
-async def has_raptor_chunks(doc_id: str, tenant_id: str, kb_id: str, tree_builder: str = RAPTOR_TREE_BUILDER) -> bool:
-    return tree_builder in collect_raptor_methods(await get_raptor_chunk_field_map(doc_id, tenant_id, kb_id))
+async def has_raptor_chunks(doc_id: str, tenant_id: str, kb_id: str) -> bool:
+    return RAPTOR_TREE_BUILDER in collect_raptor_methods(await get_raptor_chunk_field_map(doc_id, tenant_id, kb_id))
+
+
+def _raptor_signature(config: ParserRaptorSettings, chat: Any, embedding: Any, dimension: int, sources: dict[str, list[tuple[str, np.ndarray, str]]]) -> str:
+    """Bind a checkpoint to the actual model registrations and ordered source snapshot."""
+
+    def identity(model: Any) -> tuple[str, str]:
+        info = getattr(model, "model_config", None)
+        cfg = info if isinstance(info, dict) else {}
+        return str(cfg.get("id") or ""), str(cfg.get("llm_name") or getattr(model, "llm_name", ""))
+
+    digest = xxhash.xxh128()
+    header = (WATERSHED_METHOD, config.model_dump(), identity(chat), identity(embedding), dimension)
+    digest.update(json.dumps(header, sort_keys=True))
+    for doc, items in sources.items():
+        digest.update(json.dumps((doc, len(items))))
+        for text, vector, key in items:
+            if vector.shape != (dimension,) or not np.isfinite(vector).all():
+                raise ValueError("Invalid RAPTOR source vector")
+            digest.update(json.dumps((key, text), ensure_ascii=False))
+            digest.update(np.asarray(vector, dtype="<f8").tobytes())
+    return digest.hexdigest()
 
 
 @timeout(3600)
@@ -1656,9 +1677,8 @@ async def run_raptor_for_kb(
 ) -> tuple[list[dict[str, Any]], int, dict[str, dict[str, dict[str, Any]]]]:
     from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
-    config = kb_parser_config.get("raptor", {})
-    builder = get_raptor_tree_builder(config)
-    clustering = get_raptor_clustering_method(config)
+    controls = ParserRaptorSettings.from_stored(kb_parser_config.get("raptor", {}))
+    config = controls.model_dump()
     vector_field = "vector" if vector_size == 768 and not settings.DOC_ENGINE_INFINITY else f"q_{vector_size}_vec"
     doc_ids = list(dict.fromkeys(doc_ids or []))
     info = {}
@@ -1689,17 +1709,23 @@ async def run_raptor_for_kb(
         fields = summaries[doc]
         if not fields:
             return False
+        positions = set()
         for value in fields.values():
+            vector = source_vector(value)
+            if value.get("available_int", 1) == 0 or vector is None or np.shape(vector) != (vector_size,) or not np.isfinite(vector).all():
+                return False
             if dual_vectors and (value.get("q_768_vec") is None or not np.array_equal(value["q_768_vec"], value.get("vector"))):
                 return False
             extra = _as_extra_dict(value.get("extra"))
-            if automatic and doc == GRAPH_RAPTOR_FAKE_DOC_ID and extra.get("raptor_sources") != signature:
+            if extra.get("raptor_method") != RAPTOR_TREE_BUILDER or extra.get("raptor_clustering_method") != WATERSHED_METHOD:
                 return False
-            if extra.get("raptor_method", "raptor") != builder:
+            if extra.get("raptor_sources") != signatures[doc] or extra.get("raptor_summary_count") != len(fields):
                 return False
-            if builder == "raptor" and extra.get("raptor_clustering_method", "gmm") != clustering:
+            ordinal = extra.get("raptor_summary_index")
+            if type(ordinal) is not int or ordinal < 0 or ordinal >= len(fields):
                 return False
-        return True
+            positions.add(ordinal)
+        return len(positions) == len(fields)
 
     sources: dict[str, list[tuple[str, np.ndarray, str]]] = {}
     for doc in doc_ids:
@@ -1709,7 +1735,7 @@ async def run_raptor_for_kb(
             continue
         # Manually added chunks may have a nullable order even when the
         # field exists. Keep those sources usable beside ordinary worker rows.
-        rows = sorted(snapshots[doc], key=lambda value: value.get("chunk_order_int") or 0)
+        rows = sorted(snapshots[doc], key=lambda value: (value.get("chunk_order_int") or 0, str(value.get("id") or value.get("pk") or "")))
         sources[doc] = [
             (value.get("content_with_weight", value.get("content")), np.asarray(source_vector(value)), str(value.get("id") or value.get("pk") or ""))
             for value in rows
@@ -1720,27 +1746,25 @@ async def run_raptor_for_kb(
             and not any(value.get(key) for key in ("knowledge_graph_kwd", "compile_kwd", "toc_kwd"))
         ]
 
-    # Dataset checkpoints also depend on which sources are currently eligible.
-    signature = xxhash.xxh128(json.dumps([(key, sorted(r[2] for r in rows)) for key, rows in sorted(sources.items())])).hexdigest()
+    if controls.scope == "dataset":
+        signatures = {GRAPH_RAPTOR_FAKE_DOC_ID: _raptor_signature(controls, chat_mdl, embd_mdl, vector_size, sources)}
+    else:
+        signatures = {doc: _raptor_signature(controls, chat_mdl, embd_mdl, vector_size, {doc: items}) for doc, items in sources.items()}
 
     async def generate(inputs: list[tuple[str, np.ndarray, str]], doc: str) -> bool:
         nonlocal tokens
         if len(inputs) <= 1:
             return False
         raptor = Raptor(
-            config.get("max_cluster", 64),
             chat_mdl,
             embd_mdl,
-            config["prompt"],
-            config["max_token"],
-            config["threshold"],
+            controls.prompt,
+            controls.max_token,
+            clustering_threshold=controls.clustering_threshold,
+            clustering_ratio=controls.clustering_ratio,
             max_errors=int(os.environ.get("RAPTOR_MAX_ERRORS", 3)),
-            tree_builder=builder,
-            clustering_method=clustering,
-            psi_exact_max_leaves=config.get("psi_exact_max_leaves", 4096),
-            psi_bucket_size=config.get("psi_bucket_size", 1024),
         )
-        built, layers = await raptor(inputs, config.get("random_seed", 0), callback, row["id"])
+        built, layers = await raptor(inputs, callback=callback, task_id=row["id"])
         generated = built[len(inputs) :]
         if not generated:
             return False
@@ -1748,6 +1772,8 @@ async def run_raptor_for_kb(
         name = row["name"] if doc == GRAPH_RAPTOR_FAKE_DOC_ID else info.get(doc, {}).get("name") or row["name"]
         layer_map = {idx: level for level, (start, end) in enumerate(layers) for idx in range(start, end)}
         for idx, (content, vector, *metadata) in enumerate(generated, start=len(inputs)):
+            if np.shape(vector) != (vector_size,) or not np.isfinite(vector).all():
+                raise ValueError("Invalid RAPTOR summary vector")
             chunk = {
                 "doc_id": doc,
                 "kb_id": [str(row["kb_id"])],
@@ -1755,12 +1781,14 @@ async def run_raptor_for_kb(
                 "title_tks": rag_tokenizer.for_language(row.get("language")).tokenize(name),
                 "raptor_kwd": "raptor",
                 "extra": {
-                    "raptor_method": builder,
-                    "raptor_clustering_method": clustering,
+                    "raptor_method": RAPTOR_TREE_BUILDER,
+                    "raptor_clustering_method": WATERSHED_METHOD,
                     "source_chunk_ids": metadata[0] if metadata else [],
-                    **({"raptor_sources": signature} if doc == GRAPH_RAPTOR_FAKE_DOC_ID else {}),
+                    "raptor_sources": signatures[doc],
+                    "raptor_summary_index": idx - len(inputs),
+                    "raptor_summary_count": len(generated),
                 },
-                "pk": make_raptor_summary_chunk_id(content, f"{doc}:{builder}:{clustering}:{row['id']}"),
+                "pk": make_raptor_summary_chunk_id(content, f"{doc}:{signatures[doc]}:{idx}:{row['id']}"),
                 "create_time": str(datetime.now())[:19],
                 "create_timestamp_flt": datetime.now().timestamp(),
                 vector_field: vector.tolist(),
@@ -2308,9 +2336,9 @@ async def run_analyze_v2_task(
                 - levels: 标题正则表达式列表
                 - hierarchy: 层级（0=章节，1=章+节）
             config.raptor_config: RAPTOR 配置
-                - max_cluster: 最大聚类数
-                - max_token: 摘要长度
-                - threshold: 聚类阈值
+                - clustering_threshold: 相邻余弦相似度分位数
+                - clustering_ratio: 分组比例上限
+                - max_token: 摘要目标长度
             config.metadata_fields: 元数据字段列表
                 - field_name: 字段名
                 - prompt: LLM 提示词
@@ -2365,7 +2393,8 @@ async def run_analyze_v2_task(
         callback = lambda prog, msg: None
 
     try:
-        # ⭐ 参考 PipelineAnalysisService 的算法，在 asyncio 环境中实现
+        raw_raptor = config.get("raptor_config")
+        raptor_config = RaptorSettings.model_validate({} if raw_raptor is None else raw_raptor)
 
         # 1. 获取文档 chunks
         callback(prog=0.05, msg="读取文档内容...")
@@ -2622,7 +2651,6 @@ async def run_analyze_v2_task(
         # 2. 根据策略处理（参考 PipelineAnalysisService._process_with_strategy）
         strategy = config.get("processing_strategy", "auto")
         title_chunker_config = config.get("hierarchical_config")
-        raptor_config = config.get("raptor_config") or {}
 
         # 2.1 自动选择策略（参考 PipelineAnalysisService._auto_select_strategy）
         if strategy == "auto":
@@ -2725,26 +2753,20 @@ async def run_analyze_v2_task(
                         embd_result, _ = await thread_pool_exec(raptor_embd_mdl.encode, [text])
                         embd = embd_result[0] if len(embd_result) > 0 else np.array([])
                         if len(embd) > 0:
-                            chapter_raptor_inputs.append((text, embd))
+                            chapter_raptor_inputs.append((text, embd, [str(len(chunk_metadata))]))
                             # ✨ 保存元数据
                             positions = _get_chunk_positions(chunk)
                             chunk_metadata.append({"positions": positions, "image": chunk.get("image"), "page_nums": sorted({p[0] for p in positions}) if positions else []})
 
-                    raptor_prompt = raptor_config.get("prompt") or "Please summarize the following content:\n{cluster_content}"
                     from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
                     raptor = Raptor(
-                        max_cluster=raptor_config.get("max_cluster", 64),
-                        llm_model=raptor_chat_mdl,
-                        embd_model=raptor_embd_mdl,
-                        prompt=raptor_prompt,
-                        max_token=raptor_config.get("max_token", 512),
-                        threshold=raptor_config.get("threshold", 0.1),
+                        raptor_chat_mdl,
+                        raptor_embd_mdl,
+                        **raptor_config.model_dump(),
                         max_errors=int(os.environ.get("RAPTOR_MAX_ERRORS", 3)),
                     )
-                    chapter_results, _ = await raptor(
-                        chapter_raptor_inputs, random_state=raptor_config.get("random_seed", 42), callback=lambda msg: callback(prog=0.5, msg=f"RAPTOR ({chapter['title'][:20]}): {msg}")
-                    )
+                    chapter_results, _ = await raptor(chapter_raptor_inputs, callback=lambda msg: callback(prog=0.5, msg=f"RAPTOR ({chapter['title'][:20]}): {msg}"))
 
                     # ✨ 提取聚类摘要（RAPTOR 生成的新节点）
                     original_len = len(chapter_raptor_inputs)
@@ -2753,14 +2775,8 @@ async def run_analyze_v2_task(
                         for i in range(original_len, len(chapter_results)):
                             summary_text = chapter_results[i][0]
 
-                            # ✨ 聚类摘要继承成员的位置信息
-                            # RAPTOR 返回格式: [(text, embd, parent_ids), ...]
-                            # 找到这个摘要节点的所有子节点
-                            child_indices = []
-                            if len(chapter_results[i]) > 2:
-                                # 有 parent_ids 信息
-                                parent_ids = chapter_results[i][2] if isinstance(chapter_results[i], tuple) and len(chapter_results[i]) > 2 else []
-                                child_indices = [j for j in parent_ids if j < len(chunk_metadata)]
+                            # The hierarchy carries original source IDs through every summary layer.
+                            child_indices = [int(source) for source in chapter_results[i][2]]
 
                             # 合并子节点的位置
                             merged_positions = []
@@ -2821,20 +2837,16 @@ async def run_analyze_v2_task(
                     if len(embd) > 0:
                         raptor_inputs.append((text, embd))
 
-                raptor_prompt = raptor_config.get("prompt") or "Please summarize the following content:\n{cluster_content}"
                 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
                 raptor = Raptor(
-                    max_cluster=raptor_config.get("max_cluster", 64),
-                    llm_model=raptor_chat_mdl,
-                    embd_model=raptor_embd_mdl,
-                    prompt=raptor_prompt,
-                    max_token=raptor_config.get("max_token", 512),
-                    threshold=raptor_config.get("threshold", 0.1),
+                    raptor_chat_mdl,
+                    raptor_embd_mdl,
+                    **raptor_config.model_dump(),
                     max_errors=int(os.environ.get("RAPTOR_MAX_ERRORS", 3)),
                 )
 
-                cluster_results, _ = await raptor(raptor_inputs, random_state=raptor_config.get("random_seed", 42), callback=lambda msg: callback(prog=0.5, msg=f"RAPTOR: {msg}"))
+                cluster_results, _ = await raptor(raptor_inputs, callback=lambda msg: callback(prog=0.5, msg=f"RAPTOR: {msg}"))
 
                 original_length = len(raptor_inputs)
                 if len(cluster_results) > original_length:

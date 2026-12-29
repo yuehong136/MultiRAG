@@ -24,6 +24,7 @@ from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services.provider_model_resolution import model_records
 from api.utils.compiler_selector import BUILTIN_FIELD, TEMPLATE_FIELD, CompilerSelection, compiler_selection
 from api.utils.compiler_selector import GROUP_FIELD as GROUP_FIELD
+from common.raptor_config import TreeRaptorSettings
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 TEMPLATES_DIR = Path(__file__).parents[1] / "init_data" / "compilation_templates"
@@ -79,14 +80,8 @@ class Template(BaseModel):
         if not isinstance(cfg.get("raptor", {}), dict):
             raise ValueError("Invalid RAPTOR configuration")
         if kind == "tree":
-            settings = dict(cfg.get("raptor", {}))
-            order = settings.setdefault("tree_order", 4)
-            if type(order) is not int or not 2 <= order <= 16:
-                raise ValueError("Tree order must be an integer between 2 and 16")
-            if type(settings.get("max_token", 512)) is not int or settings.get("max_token", 512) < 1:
-                raise ValueError("Invalid tree summary length")
-            settings.pop("threshold", None)
-            self.config = {**cfg, "raptor": settings}
+            settings = TreeRaptorSettings.model_validate(cfg.get("raptor", {}))
+            self.config = {**cfg, "raptor": settings.model_dump()}
         for section, keys in (("entity", ("type", "description")), ("relation", ("type", "description")), ("claim", ("statement", "subject")), ("concept", ("term", "definition_excerpt"))):
             block = cfg.get(section, {})
             if not isinstance(block, dict) or not isinstance(block.get("fields", []), list):

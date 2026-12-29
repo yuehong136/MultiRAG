@@ -14,6 +14,7 @@ from api.db.services.metadata_extractor import BatchMetadataExtractor
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, LLMType
 from common.misc_utils import thread_pool_exec
+from common.raptor_config import RaptorSettings
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.nlp.term_weight import Dealer as TermWeightDealer
 
@@ -198,6 +199,7 @@ class PipelineAnalysisService:
         metadata_fields: list[dict] | None = None,
         dedup_strategy: str = "smart",
         use_cache: bool = True,
+        parser_config: dict[str, Any] | None = None,
     ) -> dict:
         """
         文档分析主入口（使用 core/flow 逻辑）
@@ -218,11 +220,14 @@ class PipelineAnalysisService:
             use_cache: 是否使用缓存
         """
         start_time = time.time()
+        raptor_config = RaptorSettings.model_validate({} if raptor_config is None else raptor_config).model_dump()
         title_chunker_config = hierarchical_config
         token_chunker_config = splitter_config
 
         # 1. 获取文档 chunks（使用 core/flow 逻辑）
-        chunks = await self._get_document_chunks(doc_id, file, filename, kb_id, token_chunker_config=token_chunker_config, parse_method=parse_method)
+        chunks = await self._get_document_chunks(
+            doc_id, file, filename, kb_id, token_chunker_config=token_chunker_config, parse_method=parse_method, output_format=output_format, parser_config=parser_config
+        )
 
         if not chunks:
             raise ValueError("No chunks found")
@@ -274,7 +279,15 @@ class PipelineAnalysisService:
         return result
 
     async def _get_document_chunks(
-        self, doc_id: str | None, file=None, filename: str | None = None, kb_id: str | None = None, token_chunker_config: dict | None = None, parse_method: str = "auto"
+        self,
+        doc_id: str | None,
+        file=None,
+        filename: str | None = None,
+        kb_id: str | None = None,
+        token_chunker_config: dict | None = None,
+        parse_method: str = "auto",
+        output_format: str = "json",
+        parser_config: dict[str, Any] | None = None,
     ) -> list[dict]:
         """获取文档 chunks"""
         # 参数验证
@@ -289,7 +302,7 @@ class PipelineAnalysisService:
 
         # 场景1: 直传文件（使用 core/flow 逻辑）
         if file:
-            return await self._parse_uploaded_file(file, filename, parse_method=parse_method, output_format="json", token_chunker_config=token_chunker_config)
+            return await self._parse_uploaded_file(file, filename, parse_method=parse_method, output_format=output_format, token_chunker_config=token_chunker_config, parser_config=parser_config)
 
         # 场景2: 已上传文档
         if doc_id:
@@ -334,7 +347,9 @@ class PipelineAnalysisService:
 
         return []
 
-    async def _parse_uploaded_file(self, file: Any, filename: str | None, parse_method: str = "auto", output_format: str = "json", token_chunker_config: dict | None = None) -> list[dict]:
+    async def _parse_uploaded_file(
+        self, file: Any, filename: str | None, parse_method: str = "auto", output_format: str = "json", token_chunker_config: dict | None = None, parser_config: dict[str, Any] | None = None
+    ) -> list[dict]:
         """
         使用 core/flow 逻辑解析上传文件（保留位置信息）
 
@@ -398,16 +413,18 @@ class PipelineAnalysisService:
                 "remove_toc": False,
             }
 
+            options = parser_config or {}
             parsed_result = await parse_file(
+                parser_config=parser_config,
                 filename=fname,
                 binary=file_content,
                 tenant_id=self.tenant_id,
-                pdf_config=pdf_config,
-                image_config=image_config,
-                word_config=word_config,
-                markdown_config=markdown_config,
-                code_config=code_config,
-                html_config=html_config,
+                pdf_config={**pdf_config, **options.get("pdf", {})},
+                image_config={**image_config, **options.get("image", {})},
+                word_config={**word_config, **options.get("word", {})},
+                markdown_config={**markdown_config, **options.get("markdown", {})},
+                code_config={**code_config, **options.get("code", {})},
+                html_config={**html_config, **options.get("html", {})},
             )
 
             logger.info(f"Parsed with flow: format={parsed_result.get('output_format')}")
@@ -779,20 +796,9 @@ class PipelineAnalysisService:
 
     async def _raptor_cluster(self, chunks: list[dict], config: dict | None) -> dict:
         """
-        RAPTOR 聚类和摘要 - 复用 core/raptor.py
-
-        Args:
-            chunks: 文档切片
-            config: {
-                "max_cluster": 64,
-                "max_token": 512,
-                "threshold": 0.1,
-                "random_seed": 42
-            }
+        按相邻片段的相似度分组并提取摘要。保留原文顺序。
         """
-        # 默认配置
-        if not config:
-            config = {"max_cluster": 64, "max_token": 512, "threshold": 0.1, "random_seed": 42}
+        options = RaptorSettings.model_validate({} if config is None else config)
 
         # 获取 LLM 和 Embedding 模型
         chat_config = get_tenant_default_model_by_type(self.db, self.tenant_id, LLMType.CHAT)
@@ -801,14 +807,7 @@ class PipelineAnalysisService:
         embd_model = LLMBundle(self.db, self.tenant_id, embd_config)
 
         # 创建 RAPTOR 实例
-        raptor = Raptor(
-            max_cluster=config.get("max_cluster", 64),
-            llm_model=llm_model,
-            embd_model=embd_model,
-            prompt=config.get("prompt") or "Please summarize the following content:\n{cluster_content}",
-            max_token=config.get("max_token", 512),
-            threshold=config.get("threshold", 0.1),
-        )
+        raptor = Raptor(llm_model, embd_model, **options.model_dump())
 
         # 准备数据：需要 (text, embedding) 对
         raptor_inputs = []
@@ -818,25 +817,23 @@ class PipelineAnalysisService:
                 continue
 
             # 如果已有 embedding，直接使用
-            if chunk.get("embeddings"):
+            if chunk.get("embeddings") is not None and len(chunk["embeddings"]):
                 embd = chunk["embeddings"]
             else:
                 # 生成 embedding
                 embd, _ = await thread_pool_exec(lambda: embd_model.encode([text]))
-                embd = embd[0] if embd else []
+                embd = embd[0] if len(embd) else []
 
             raptor_inputs.append((text, embd))
 
         logger.info(f"Running RAPTOR on {len(raptor_inputs)} chunks")
 
-        cluster_results, _ = await raptor(raptor_inputs, random_state=config.get("random_seed", 42))
+        cluster_results, _ = await raptor(raptor_inputs)
 
         # 提取聚类摘要
-        summaries = [text for text, _ in cluster_results]
-
+        summaries = [text for text, _ in cluster_results[len(raptor_inputs) :]]
         logger.info(f"RAPTOR generated {len(summaries)} cluster summaries")
-
-        return {"summaries": summaries, "cluster_count": len(summaries)}
+        return {"summaries": summaries or [text for text, _ in raptor_inputs], "cluster_count": len(summaries)}
 
     async def _extract_metadata(self, processed_data: dict, metadata_configs: list[dict], dedup_strategy: str) -> dict:
         """

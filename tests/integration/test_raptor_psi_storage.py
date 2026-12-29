@@ -28,7 +28,7 @@ def _read(env: dict[str, Any], dataset: str | None = None, doc: str | None = Non
     return sorted((row for row in rows if not row.get("compile_kwd")), key=lambda row: row["pk"])
 
 
-async def _generate(env: dict[str, Any], builder: str, scope: str = "file") -> tuple[str, list[dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
+async def _generate(env: dict[str, Any], ratio: float, scope: str = "file") -> tuple[str, list[dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
     task = uuid4().hex
     with Session(env["engine"]) as db:
         kb = db.get(Knowledgebase, env["dataset"])
@@ -37,7 +37,7 @@ async def _generate(env: dict[str, Any], builder: str, scope: str = "file") -> t
         db.commit()
         chunks, _, previous = await task_executor.run_raptor_for_kb(
             {"id": task, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "owned KB", "pagerank": 0},
-            {"raptor": {"scope": scope, "prompt": "{cluster_content}", "max_token": 32, "threshold": 0.1, "random_seed": 0, "tree_builder": builder}},
+            {"raptor": {"scope": scope, "prompt": "{cluster_content}", "max_token": 512, "clustering_threshold": 0.3, "clustering_ratio": ratio}},
             SimpleNamespace(max_length=4096),
             None,
             2,
@@ -59,8 +59,8 @@ async def test_legacy_psi_raptor_and_scope_migration(migration: dict[str, Any]) 
     env = migration
     normal = [row for row in _read(env) if not row["raptor_kwd"]]
     other = _read(env, env["other"])
-    for builder, scope in [("psi", "file"), ("raptor", "file"), ("psi", "dataset"), ("raptor", "file")]:
-        task, chunks, previous = await _generate(env, builder, scope)
+    for ratio, scope in [(0.0, "file"), (1.0, "file"), (0.0, "dataset"), (1.0, "file")]:
+        task, chunks, previous = await _generate(env, ratio, scope)
         assert len(chunks) == 1
         _commit(env, task, chunks, previous)
         source = _read(env)
@@ -69,13 +69,18 @@ async def test_legacy_psi_raptor_and_scope_migration(migration: dict[str, Any]) 
         location = env["doc"] if scope == "file" else "graph_raptor_x"
         target = _read(env, doc=location)
         summaries = [row for row in target if row["raptor_kwd"]]
-        assert len(summaries) == 1 and summaries[0]["extra"]["raptor_method"] == builder
+        assert (
+            len(summaries) == 1
+            and summaries[0]["extra"]["raptor_method"] == "raptor"
+            and summaries[0]["extra"]["raptor_clustering_method"] == "watershed"
+            and len(summaries[0]["extra"]["raptor_sources"]) == 32
+        )
         assert len(summary_rows(document_history(env["store"], env["collection"], env["dataset"], "graph_raptor_x"))) == (scope == "dataset")
-        env["record"]["readbacks"].append({"builder": builder, "scope": scope, "rows": target, "calls": dict(env["calls"])})
+        env["record"]["readbacks"].append({"ratio": ratio, "scope": scope, "rows": target, "calls": dict(env["calls"])})
         env["save"]()
     assert env["calls"] == {"llm": 4, "embedding": 4}
-    # Same method checkpoint makes no additional paid calls.
-    _, chunks, previous = await _generate(env, "raptor")
+    # Reusing the same ordered sources and parameters makes no additional paid calls.
+    _, chunks, previous = await _generate(env, 1.0)
     assert chunks == [] and previous == {} and env["calls"]["llm"] == 4
 
 
@@ -84,7 +89,7 @@ async def test_failed_replacement_preserves_history(migration: dict[str, Any], m
     env = migration
     before = copy.deepcopy(_read(env))
     other = copy.deepcopy(_read(env, env["other"]))
-    task, chunks, previous = await _generate(env, "psi")
+    task, chunks, previous = await _generate(env, 0.0)
     native = env["store"].get_client()
     assert env["store"].get_client() is native
     original_insert, original_delete = env["store"].insert, native.delete
@@ -124,7 +129,7 @@ async def test_failed_replacement_preserves_history(migration: dict[str, Any], m
 async def test_sql_commit_failure_restores_previous_tree(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = migration
     before = copy.deepcopy(_read(env))
-    task, chunks, previous = await _generate(env, "psi")
+    task, chunks, previous = await _generate(env, 0.0)
     commit = Session.commit
     injected = False
 
@@ -147,7 +152,7 @@ async def test_async_cancel_drains_native_replacement(migration: dict[str, Any],
 
     env = migration
     before = copy.deepcopy(_read(env))
-    task, chunks, previous = await _generate(env, "psi")
+    task, chunks, previous = await _generate(env, 0.0)
     entered, release = threading.Event(), threading.Event()
     original = env["store"].insert
 
@@ -173,7 +178,7 @@ async def test_sql_recovery_conflict_preserves_same_id_winner(migration: dict[st
     env = migration
     ordinary = [row for row in _read(env) if not row["raptor_kwd"]]
     foreign = _read(env, env["other"])
-    task, chunks, previous = await _generate(env, "psi")
+    task, chunks, previous = await _generate(env, 0.0)
     commit = Session.commit
     injected = False
     winner = {**copy.deepcopy(chunks[0]), "content_with_weight": "later native winner", "q_2_vec": [0.3, 0.4], "extra": {"raptor_method": "psi", "winner": True}}
@@ -216,7 +221,7 @@ async def test_clear_waits_for_canceled_writer_without_resurrection(migration: d
         db.commit()
     ordinary = [row for row in _read(env) if not row["raptor_kwd"]]
     foreign = _read(env, env["other"])
-    task, chunks, previous = await _generate(env, "psi")
+    task, chunks, previous = await _generate(env, 0.0)
     entered, release, cancel_signal = threading.Event(), threading.Event(), threading.Event()
     original = env["store"].insert
 
@@ -266,7 +271,7 @@ async def test_clear_invalid_receipt_keeps_task_binding(migration: dict[str, Any
     from api.apps.services import dataset_api_service
 
     env = migration
-    task, _, _ = await _generate(env, "psi")
+    task, _, _ = await _generate(env, 0.0)
     with Session(env["engine"]) as db:
         db.add(UserTenant(id=uuid4().hex, tenant_id=env["tenant"], user_id=env["tenant"], role="owner", invited_by=env["tenant"], status="1"))
         db.commit()
@@ -306,11 +311,11 @@ async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration
     before = _read(env)
     other = _read(env, env["other"])
     schema = env["reader"].describe_collection(env["collection"])
-    cfg = {"use_raptor": True, "scope": "dataset", "tree_builder": "raptor"}
+    cfg = {"use_raptor": True, "scope": "dataset", "clustering_ratio": 1.0}
     task = {"doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "source.txt", "parser_config": {"raptor": cfg, "llm_id": "document-chat"}}
     first, last = uuid4().hex, uuid4().hex
     with Session(env["engine"]) as db:
-        db.get(Knowledgebase, env["dataset"]).parser_config = {"llm_id": "dataset-chat", "raptor": {"use_raptor": True, "tree_builder": "psi", "scope": "file"}}
+        db.get(Knowledgebase, env["dataset"]).parser_config = {"llm_id": "dataset-chat", "raptor": {"use_raptor": True, "clustering_ratio": 0.0, "scope": "file"}}
         for i, key in enumerate((first, last)):
             db.add(Task(id=key, doc_id=doc, progress=0.5, chunk_ids=f"{doc}-{i}"))
         db.commit()
@@ -332,7 +337,7 @@ async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration
         assert factory.await_count == 2
     after = _read(env)
     summaries = [row for row in after if row["raptor_kwd"]]
-    assert len(summaries) == 1 and summaries[0]["extra"]["raptor_method"] == "psi"
+    assert len(summaries) == 1 and summaries[0]["extra"]["raptor_clustering_method"] == "watershed"
     assert set(summaries[0]["extra"]["source_chunk_ids"]) == {f"{doc}-0", f"{doc}-1"}
     assert [row for row in after if not row["raptor_kwd"]] == [row for row in before if not row["raptor_kwd"]]
     assert _read(env, doc="graph_raptor_x") == dataset_tree and _read(env, env["other"]) == other
@@ -350,7 +355,7 @@ async def test_automatic_dataset_raptor_reads_all_ready_docs_and_preserves_forei
     schema = env["reader"].describe_collection(env["collection"])
     insert_raptor_source(env, {"id": "other-source", "doc_id": other, "kb_id": env["dataset"], "content_with_weight": "second document", "q_2_vec": [0.5, 0.5]})
     with Session(env["engine"]) as db:
-        db.get(Knowledgebase, env["dataset"]).parser_config = {"raptor": {"use_raptor": True, "scope": "dataset", "tree_builder": "psi"}}
+        db.get(Knowledgebase, env["dataset"]).parser_config = {"raptor": {"use_raptor": True, "scope": "dataset", "clustering_ratio": 0.0}}
         db.add(Document(id=other, kb_id=env["dataset"], name="second.txt", parser_id="naive", type="txt", created_by=env["tenant"], run="3"))
         db.add(Task(id=job, doc_id=doc, chunk_ids=f"{doc}-0 {doc}-1"))
         db.commit()
@@ -406,19 +411,19 @@ async def test_automatic_raptor_initialization_failure_retry_and_cancellation(mi
         config = db.get(Knowledgebase, env["dataset"]).parser_config
         assert config["keep"] == 42
         defaults = config["raptor"]
-        assert defaults["use_raptor"] and defaults["scope"] == "file" and defaults["clustering_method"] == "gmm" and defaults["tree_builder"] == "raptor"
-        assert defaults["max_token"] == 256 and "{cluster_content}" in defaults["prompt"]
+        assert defaults["use_raptor"] and defaults["scope"] == "file" and defaults["clustering_threshold"] == 0.3 and defaults["clustering_ratio"] == 0.5
+        assert defaults["max_token"] == 512 and "{cluster_content}" in defaults["prompt"]
         factory.side_effect = TaskCanceledException("cancelled")
         with pytest.raises(TaskCanceledException):
             await task_executor._compile_document(db, task, env["collection"], schema, 2)
         assert _read(env) == before
         factory.side_effect = None
-        # Force a new file tree after a failed attempt. The fixture has a legacy GMM tree.
-        db.get(Knowledgebase, env["dataset"]).parser_config = {**config, "raptor": {**defaults, "tree_builder": "psi"}}
+        # A legacy PSI tree must be replaced only after the new summaries are durable.
+        db.get(Knowledgebase, env["dataset"]).parser_config = {**config, "raptor": {**defaults, "clustering_ratio": 0.0}}
         db.commit()
         await task_executor._compile_document(db, task, env["collection"], schema, 2)
         rows = _read(env)
-        assert any(row["raptor_kwd"] and row["extra"]["raptor_method"] == "psi" for row in rows)
+        assert any(row["raptor_kwd"] and row["extra"]["raptor_clustering_method"] == "watershed" for row in rows)
         assert [row for row in rows if not row["raptor_kwd"]] == [row for row in before if not row["raptor_kwd"]]
 
 

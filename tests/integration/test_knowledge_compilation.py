@@ -24,6 +24,7 @@ from api.identity.principal import AuthenticatedActor, AuthenticationContext, Au
 from api.utils.api_utils import async_current_tenant_id, async_current_user
 from common import settings
 from common.exceptions import TaskCanceledException
+from common.raptor_config import TreeRaptorSettings
 from core.nlp import search
 from tests.support.raptor_storage import raptor_storage as raptor_storage
 
@@ -152,15 +153,16 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             new = (await client.post(groups, json={"name": "Trees", "templates": [tree]})).json()["data"]
             path = f"{groups}/{new['id']}"
             key = new["templates"][0]["id"]
-            assert new["templates"][0]["config"]["raptor"]["tree_order"] == 4
-            for order in (True, 1, 17, 4.5, "2"):
-                body = [{**tree, "id": key, "config": {"raptor": {"tree_order": order}}}]
+            assert new["templates"][0]["config"]["raptor"] == TreeRaptorSettings().model_dump()
+            for invalid in ({"tree_order": 4}, {"threshold": 0.1}, {"random_seed": 0}, {"max_token": 511}, {"clustering_threshold": "0.3"}, {"clustering_ratio": 1.1}, {"clustering_threshold": False}):
+                body = [{**tree, "id": key, "config": {"raptor": invalid}}]
                 rejected = await client.put(path, json={"templates": body})
-                assert rejected.status_code == 422 and "Tree order must be an integer" in rejected.text
+                assert rejected.status_code == 422 and next(iter(invalid)) in rejected.text
                 assert (await client.get(path)).json()["data"]["templates"] == new["templates"]
-            changed = [{**tree, "id": key, "config": {"raptor": {"tree_order": 10, "threshold": 0.1}}}]
+            controls = {"clustering_threshold": 0, "clustering_ratio": 1, "max_token": 2048}
+            changed = [{**tree, "id": key, "config": {"raptor": controls}}]
             assert (await client.put(path, json={"templates": changed})).json()["code"] == 0
-            assert (await client.get(path)).json()["data"]["templates"][0]["config"]["raptor"] == {"tree_order": 10}
+            assert (await client.get(path)).json()["data"]["templates"][0]["config"]["raptor"] == {**TreeRaptorSettings().model_dump(), **controls}
             legacy = (await client.put(path, json={"templates": [{**tree, "name": "Renamed"}]})).json()["data"]
             assert legacy["templates"][0]["id"] == key
             mixed = [tree, {**tree, "name": "Moved", "id": key}]
@@ -655,7 +657,7 @@ def test_pipeline_template_identity_catalogue_and_schema(raptor_storage: dict[st
     assert str(columns["templates"]["type"]) == "JSONB" and not columns["templates"]["nullable"] and columns["templates"]["default"] is None
     tenant, other, group, first, second = (uuid4().hex for _ in range(5))
     templates = [
-        {"id": first, "kind": "tree", "name": "Outline", "config": {"raptor": {"tree_order": 4, "rechunk": True}}},
+        {"id": first, "kind": "tree", "name": "Outline", "config": {"raptor": {"clustering_threshold": 0.0, "clustering_ratio": 1.0, "rechunk": True}}},
         {"id": second, "kind": "list", "name": "Items", "config": {}},
     ]
     with Session(engine) as db:
@@ -735,7 +737,15 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
     monkeypatch.setattr(worker, "build_named_bundle_async", bundle)
     with Session(env["engine"]) as db:
         db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="dataset-vector"))
-        db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name="Trees", scope="file", templates=[{"name": "Tree", "id": template, "kind": "tree", "config": {}}]))
+        db.add(
+            CompilationTemplateGroup(
+                id=group,
+                tenant_id=tenant,
+                name="Trees",
+                scope="file",
+                templates=[{"name": "Tree", "id": template, "kind": "tree", "config": {} if use_default else {"raptor": {"clustering_threshold": 0, "clustering_ratio": 1}}}],
+            )
+        )
         for doc in docs:
             db.add(Document(id=doc, kb_id=kb, name=doc + ".txt", type="txt", parser_id="naive", parser_config={}, created_by=tenant))
         db.commit()
@@ -767,8 +777,9 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
             db.commit()
 
     await compile_doc(docs[0], "apple")
-    assert algorithm.call_args.kwargs["clustering_method"] == "ahc"
-    assert algorithm.call_args.kwargs["tree_order"] == 4
+    assert "clustering_method" not in algorithm.call_args.kwargs
+    assert algorithm.call_args.kwargs["clustering_threshold"] == (0.3 if use_default else 0.0)
+    assert algorithm.call_args.kwargs["clustering_ratio"] == (0.5 if use_default else 1.0)
     if use_default:
         default_bundle.assert_awaited_once()
         assert default_bundle.await_args.args == (tenant, "chat")

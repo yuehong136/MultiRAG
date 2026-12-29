@@ -22,6 +22,7 @@ from api.utils.compiler_selector import CompilerSelection, compiler_selection
 from common import settings
 from common.constants import TaskStatus
 from common.exceptions import TaskCanceledException
+from common.raptor_config import ParserRaptorSettings
 from core.utils.redis_conn import REDIS_CONN
 
 Row = dict[str, Any]
@@ -110,19 +111,13 @@ def claim_finalizer(db: Session, task: Row) -> Iterator[None]:
 
 def raptor_settings(config: Row) -> Row:
     """Use identical dataset defaults for explicit jobs and document finalizers."""
-    defaults = {
-        "use_raptor": True,
-        "prompt": "Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize.",
-        "max_token": 256,
-        "threshold": 0.1,
-        "max_cluster": 64,
-        "random_seed": 0,
-        "scope": "file",
-        "clustering_method": "gmm",
-        "tree_builder": "raptor",
-    }
-    current = config.get("raptor") or {}
-    return {**config, "raptor": {**defaults, **current} if current.get("use_raptor") else defaults}
+    current = config.get("raptor", {})
+    settings = ParserRaptorSettings.from_stored(current)
+    # First activation uses file scope. A dormant dataset-wide selection must
+    # not silently turn a document finalizer into a dataset-wide model call.
+    if not settings.use_raptor:
+        settings = ParserRaptorSettings(use_raptor=True)
+    return {**config, "raptor": {**current, **settings.model_dump()}}
 
 
 def prepare_document_raptor(db: Session, task: Row) -> tuple[Row, list[str], str, str | None]:

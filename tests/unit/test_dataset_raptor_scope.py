@@ -10,21 +10,24 @@ from api.utils.validation_utils import RaptorConfig
 
 
 @pytest.mark.parametrize("scope", ["file", "dataset"])
-def test_create_dataset_retains_raptor_scope_and_psi_options(scope: str) -> None:
+def test_create_dataset_retains_raptor_scope_and_zero_limits(scope: str) -> None:
     request = CreateDatasetRequest(
         name="scope",
-        parser_config={"raptor": {"scope": scope, "tree_builder": "psi", "psi_bucket_size": 7, "auto_disable_for_structured_data": False}, "auto_questions": 7},
+        parser_config={"raptor": {"scope": scope, "clustering_threshold": 0, "clustering_ratio": 1, "auto_disable_for_structured_data": False}, "auto_questions": 7},
     )
     config = request.model_dump()["parser_config"]
     assert config["raptor"]["scope"] == scope
-    assert config["raptor"]["tree_builder"] == "psi" and config["raptor"]["psi_bucket_size"] == 7
+    assert config["raptor"]["clustering_threshold"] == 0 and config["raptor"]["clustering_ratio"] == 1
     assert config["raptor"]["auto_disable_for_structured_data"] is False
     assert config["auto_questions"] == 7
     assert "ext" not in config and "ext" not in config["raptor"]
 
 
 def test_create_scope_default_is_file() -> None:
-    assert RaptorConfig().scope == "file"
+    config = RaptorConfig()
+    assert config.scope == "file"
+    assert (config.max_token, config.clustering_threshold, config.clustering_ratio) == (512, 0.3, 0.5)
+    assert "{cluster_content}" in config.prompt and "title" in config.prompt.lower()
 
 
 @pytest.mark.parametrize("scope", ["file", "dataset"])
@@ -78,3 +81,17 @@ def test_dataset_rejects_envelopes_and_invalid_psi_fields(request_type: type[Cre
     kwargs = {"name": "scope", "parse_type": 2, "pipeline_id": "a" * 32} if request_type is CreateDatasetRequest else {}
     with pytest.raises(ValidationError):
         request_type.model_validate({**kwargs, **payload})
+
+
+@pytest.mark.parametrize("key", ["threshold", "cluster_percentile", "tree_order", "max_cluster", "random_seed", "clustering_method", "tree_builder", "psi_exact_max_leaves", "psi_bucket_size", "ext"])
+@pytest.mark.parametrize("request_type", [CreateDatasetRequest, UpdateDatasetRequest])
+def test_old_raptor_fields_fail_before_partial_filter(key: str, request_type: type[CreateDatasetRequest] | type[UpdateDatasetRequest]) -> None:
+    with pytest.raises(ValidationError):
+        request_type(name="old-raptor", parser_config={"raptor": {"clustering_ratio": 0.5, key: None}})
+
+
+@pytest.mark.parametrize("key", ["clustering_threshold", "clustering_ratio"])
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), -0.01, 1.01, False, "0", None])
+def test_invalid_partial_clustering_number(key: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        UpdateDatasetRequest(parser_config={"raptor": {key: value}})
