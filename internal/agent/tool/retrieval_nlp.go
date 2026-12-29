@@ -61,13 +61,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 
+	"multirag/internal/agenticrag"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/service/nlp"
 )
 
@@ -77,7 +81,8 @@ import (
 // beyond its docEngine + documentDAO handles, both of which the
 // nlp package treats as concurrent-safe.
 type NLPRetrievalAdapter struct {
-	svc *nlp.RetrievalService
+	bind func(context.Context, *gorm.DB, *entity.Knowledgebase) (*models.EmbeddingModel, error)
+	svc  *nlp.RetrievalService
 }
 
 // NewNLPRetrievalAdapter wraps an already-constructed
@@ -130,6 +135,9 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 	}
 	if len(req.DatasetIDs) == 0 || len(req.DatasetIDs) > 100 {
 		return nil, fmt.Errorf("retrieval: between 1 and 100 dataset IDs are required")
+	}
+	if req.Method != "" {
+		return a.searchSources(ctx, db, req)
 	}
 	if db == nil || nlp.GetQueryBuilder() == nil {
 		return nil, ErrRetrievalServiceMissing
@@ -266,6 +274,7 @@ func boolPtr(b bool) *bool { return &b }
 
 func nlpRequestFromRetrieval(req RetrievalRequest, tenantIDs []string, topN int) *nlp.RetrievalRequest {
 	nlpReq := &nlp.RetrievalRequest{
+		DocIDs:    slices.Clone(req.DocScope),
 		Question:  req.Query,
 		TenantIDs: append([]string(nil), tenantIDs...),
 		KbIDs:     append([]string(nil), req.DatasetIDs...),
@@ -273,6 +282,14 @@ func nlpRequestFromRetrieval(req RetrievalRequest, tenantIDs []string, topN int)
 		PageSize:  topN,
 		Aggs:      boolPtr(false),
 		Highlight: boolPtr(false),
+	}
+	switch req.Method {
+	case agenticrag.Sparse:
+		nlpReq.SourceMode = nlp.SourceSparse
+	case agenticrag.Dense:
+		nlpReq.SourceMode = nlp.SourceDense
+	case agenticrag.Hybrid:
+		nlpReq.SourceMode = nlp.SourceHybrid
 	}
 	if req.TopK > 0 {
 		nlpReq.Top = &req.TopK
@@ -311,4 +328,65 @@ func firstValueFromMap(raw map[string]any, keys ...string) any {
 func scoreValueFromMap(raw map[string]any, key string) float64 {
 	value, _ := numberFromMap(raw, key)
 	return value
+}
+
+// WithEmbeddingResolver binds each source model on the caller's connection.
+// The supplied adapter is not mutated or shared across tenants.
+func (a *NLPRetrievalAdapter) WithEmbeddingResolver(fn func(context.Context, *gorm.DB, *entity.Knowledgebase) (*models.EmbeddingModel, error)) *NLPRetrievalAdapter {
+	scoped := *a
+	scoped.bind = fn
+	return &scoped
+}
+
+func (a *NLPRetrievalAdapter) searchSources(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error) {
+	reader, err := authenticatedReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if reader.db != db || reader.tenant != req.TenantID || len(req.DatasetIDs) != 1 || req.TopN < 1 || req.TopN > 8 {
+		return nil, agenticrag.ErrAccess
+	}
+	scopes, err := agenticrag.Authorize(ctx, db, reader.actor, req.DatasetIDs, req.DocScope)
+	if err != nil {
+		return nil, err
+	}
+	scope := scopes[0]
+	if scope.Documents != nil && len(scope.Documents) == 0 {
+		return []RetrievalChunk{}, nil
+	}
+	req.DocScope = scope.Documents
+	search := nlpRequestFromRetrieval(req, []string{scope.KB.TenantID}, req.TopN)
+	if search.SourceMode == "" || nlp.GetQueryBuilder() == nil {
+		return nil, ErrRetrievalServiceMissing
+	}
+	if search.SourceMode != nlp.SourceSparse {
+		if a.bind == nil {
+			return nil, ErrRetrievalServiceMissing
+		}
+		search.EmbeddingModel, err = a.bind(ctx, db, scope.KB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	response, err := a.svc.WithDB(db).Retrieval(ctx, search)
+	if err != nil {
+		return nil, err
+	}
+	if response == nil {
+		return nil, ErrRetrievalServiceMissing
+	}
+	out := make([]RetrievalChunk, 0, len(response.Chunks))
+	ids := []string{}
+	for _, raw := range response.Chunks {
+		chunk := translateChunk(raw)
+		if chunk.DatasetID != scope.KB.ID || chunk.DocumentID == "" || chunk.ID == "" {
+			return nil, agenticrag.ErrAccess
+		}
+		out = append(out, chunk)
+		ids = append(ids, chunk.DocumentID)
+	}
+	if err := scope.Recheck(ctx, db, reader.actor, ids); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

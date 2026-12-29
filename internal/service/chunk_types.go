@@ -70,6 +70,7 @@ func NewChunkServiceWithModels(provider *ModelProviderService, documentEngines .
 
 // RetrievalTestRequest retrieval test request
 type RetrievalTestRequest struct {
+	sourceMode             nlp.SourceMode
 	answer                 *answerRetrievalOptions
 	DatasetIDs             []string               `json:"dataset_ids" binding:"required"`
 	Question               string                 `json:"question" binding:"required"`
@@ -263,9 +264,12 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		return nil, err
 	}
 
-	embdID, err := ValidateDatasetEmbeddingModels(ctx, kbRecords, modelProvider, true)
-	if err != nil {
-		return nil, err
+	var embdID string
+	if req.sourceMode != nlp.SourceSparse {
+		embdID, err = ValidateDatasetEmbeddingModels(ctx, kbRecords, modelProvider, true)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	graphChats := make(map[string]*models.ChatModel)
@@ -398,6 +402,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 	}
 
 	retrievalReq := &nlp.RetrievalRequest{
+		SourceMode:             req.sourceMode,
 		TenantIDs:              tenantIDs,
 		Question:               modifiedQuestion,
 		KbIDs:                  kbIDs,

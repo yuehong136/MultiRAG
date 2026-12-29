@@ -46,6 +46,9 @@ type RetrievalChunk struct {
 
 // RetrievalRequest is the input to RetrievalService.Search.
 type RetrievalRequest struct {
+	DocScope []string
+	Method   string
+
 	Query                    string
 	DatasetIDs               []string
 	TopN                     int
