@@ -203,6 +203,9 @@ def test_all_connector_routes_use_live_membership_before_side_effects(connector_
         ("PATCH", rest, {"reschedule": True}),
         ("POST", f"{rest}/rebuild", {"kb_id": env["kb"]}),
         ("POST", f"{rest}/test", None),
+    ]
+    retired = [
+        ("GET", "/v1/connector/list", None),
         ("GET", legacy, None),
         ("GET", f"{legacy}/logs", None),
         ("PUT", f"{legacy}/rebuild", {"kb_id": env["kb"]}),
@@ -212,6 +215,11 @@ def test_all_connector_routes_use_live_membership_before_side_effects(connector_
     touched = _fence_side_effects(monkeypatch)
     cases = [("foreign", None, "1"), ("inactive", "normal", "0"), ("pending", "invite", "1"), ("unknown-role", "unknown", "1")]
     evidence: list[dict[str, Any]] = []
+    before = _snapshot(env)
+    for method, path, body in retired:
+        for headers in ({}, {"Authorization": f"Bearer {env['jwt']}"}):
+            assert requests.request(method, env["base"] + path, json=body, headers=headers, timeout=30).status_code == 404
+    assert _snapshot(env) == before and touched == []
     for name, role, status in cases:
         _set_membership(env, role, status)
         before = _snapshot(env)
@@ -243,8 +251,7 @@ def test_rebuild_checks_kb_visibility_and_binding_before_deletion(connector_auth
     cases.append(("inactive", env["kb"]))
     for name, kb_id in cases:
         before = _snapshot(env)
-        for method, path in [("POST", f"/api/v1/connectors/{env['auth_connector']}/rebuild"), ("PUT", f"/v1/connector/{env['auth_connector']}/rebuild")]:
-            _assert_denied(requests.request(method, env["base"] + path, json={"kb_id": kb_id}, headers=headers, timeout=30))
+        _assert_denied(requests.post(f"{env['base']}/api/v1/connectors/{env['auth_connector']}/rebuild", json={"kb_id": kb_id}, headers=headers, timeout=30))
         assert _snapshot(env) == before and touched == []
     with Session(env["engine"]) as db:
         kb = db.get(Knowledgebase, env["kb"])
@@ -267,8 +274,7 @@ def test_rebuild_checks_kb_visibility_and_binding_before_deletion(connector_auth
 
 
 @pytest.mark.parametrize("role", ["owner", "normal", "admin"])
-@pytest.mark.parametrize("gateway", ["rest", "legacy"])
-def test_authorized_bound_rebuild_commits_scoped_cleanup_and_schedule(connector_authorization_api: dict[str, Any], role: str, gateway: str) -> None:
+def test_authorized_bound_rebuild_commits_scoped_cleanup_and_schedule(connector_authorization_api: dict[str, Any], role: str) -> None:
     env = connector_authorization_api
     if role != "owner":
         _set_membership(env, role)
@@ -277,11 +283,10 @@ def test_authorized_bound_rebuild_commits_scoped_cleanup_and_schedule(connector_
             db.get(Knowledgebase, env["kb"]).permission = "me"
             db.commit()
     token = env["jwt"] if role == "owner" else env["auth_guest_jwt"]
-    method, path = ("POST", f"/api/v1/connectors/{env['auth_connector']}/rebuild") if gateway == "rest" else ("PUT", f"/v1/connector/{env['auth_connector']}/rebuild")
-    response = requests.request(method, env["base"] + path, json={"kb_id": env["kb"]}, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    response = requests.post(f"{env['base']}/api/v1/connectors/{env['auth_connector']}/rebuild", json={"kb_id": env["kb"]}, headers={"Authorization": f"Bearer {token}"}, timeout=30)
     assert response.status_code == 200
     assert response.json() == {"retcode": RetCode.SUCCESS, "retmsg": "success", "data": True}, response.text
-    _assert_rebuild_readback(env, f"{gateway} {role}")
+    _assert_rebuild_readback(env, f"rest {role}")
 
 
 def _assert_rebuild_readback(env: dict[str, Any], role: str) -> None:
@@ -405,18 +410,16 @@ def test_personal_connector_lists_are_narrower_than_authorized_detail(connector_
     owner, member = env["owners"]
     own = _seed_personal_connectors(env)
     before = _snapshot(env)
-    routes = ["/api/v1/connectors", "/v1/connector/list"]
-    for route in routes:
-        assert requests.get(env["base"] + route, timeout=30).status_code == 401
+    route = "/api/v1/connectors"
+    assert requests.get(env["base"] + route, timeout=30).status_code == 401
     for role, status in [("invite", "1"), ("normal", "0"), ("normal", "1")]:
         _set_membership(env, role, status)
         for user, token in [(owner, env["jwt"]), (member, env["auth_guest_jwt"])]:
-            for route in routes:
-                response = requests.get(env["base"] + route, headers={"Authorization": f"Bearer {token}"}, params={"tenant_id": owner}, timeout=30)
-                assert response.status_code == 200 and response.json()["retcode"] == RetCode.SUCCESS
-                rows = response.json()["data"]
-                assert sorted(row["id"] for row in rows) == own[user]
-                assert all(set(row) == {"id", "name", "source", "status"} for row in rows)
+            response = requests.get(env["base"] + route, headers={"Authorization": f"Bearer {token}"}, params={"tenant_id": owner}, timeout=30)
+            assert response.status_code == 200 and response.json()["retcode"] == RetCode.SUCCESS
+            rows = response.json()["data"]
+            assert sorted(row["id"] for row in rows) == own[user]
+            assert all(set(row) == {"id", "name", "source", "status"} for row in rows)
         assert _snapshot(env) == before
 
 

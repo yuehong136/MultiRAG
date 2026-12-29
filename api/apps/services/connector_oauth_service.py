@@ -3,14 +3,9 @@
 @file: connector_oauth_service.py
 @desc: 数据源 Web OAuth 流程逻辑（Google Drive / Gmail / Box）。
 
-从 ``api/apps/connector_app.py`` 抽出，供 ``restful_apis/connector_api.py`` 与
-``connector_app.py`` 两个网关共用——两个路由模块各自被 ``spec_from_file_location``
-加载，互相 import 会拿到第二份模块对象。
-
-**回调路径必须两套都活**：``common/data_source/config.py`` 里
-``*_WEB_OAUTH_REDIRECT_URI`` 的默认值指向旧的 ``/v1/connector/...``，且这些 URI 已注册
-在 Google/Box 的应用后台里，改路径等于让存量授权流当场 404。新增 RESTful 路径只是并列
-入口，旧路径继续可用。
+Web 通过 /api/v1/connectors 启动和领取结果。connector_app 只注册仍由
+Google 或 Box 使用的外部回调。提供方与服务配置都切换到 REST 回调后，
+重启应用即停止注册相应旧地址。
 
 本层不返回 HTTP 响应对象：弹窗页只回 HTML 字符串，由网关层包成 ``HTMLResponse``。
 """

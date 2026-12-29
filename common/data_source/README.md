@@ -42,7 +42,7 @@ S3、R2、Google Cloud Storage、OCI Storage、Airtable、Google Drive、Bitbuck
 `status="5"`（恢复）及 `reschedule=true`（保存后取消旧任务并重排）。状态操作不等待配置
 写入的 settle 时间。显式启动、恢复、首次关联及重建立即排队，周期完成只排同一类型的
 下一轮；重复启动不重复创建活动任务。全部 KB 都被处理。旧 resume 端点已随 Web 调用迁移
-退出，OAuth 回调保持原路径兼容。
+退出。Web 的连接器列表、详情、日志、删除、重建和授权均直接调用正式接口，失败不重试旧路由。
 
 停止同时取消 sync/prune；关闭删除开关或把 prune 频率设为 0 会取消活动 prune。任务失败
 保留失败状态，停止后续周期调度；恢复重试 sync 的原始窗口。sync 的完成、检查点、RDBMS
@@ -216,10 +216,12 @@ Milvus 确认索引不存在时跳过索引依赖的图片、chunk 与图谱操�
 
 ## Google Web OAuth
 
-Gmail 和 Google Drive 的 `/api/v1/connectors/...` 与 `/v1/connector/...` OAuth
-入口共用同一服务。启动和结果领取需要登录；回调使用发起流程的随机 state，并按来源
-读取缓存。结果仅允许发起用户领取，领取后清除。state 与结果的缓存有效期均为 15 分钟。
-现有 scope、离线访问、强制 consent 和已注册的旧回调路径继续使用。
+Gmail、Google Drive 和 Box 的授权启动和结果领取仅使用登录后的 `/api/v1/connectors`。
+Google 和 Box 应用已登记的回调地址是外部合同。只有对应的 `*_WEB_OAUTH_REDIRECT_URI`
+指向 `/v1/connector/{source}/oauth/web/callback` 时，应用才注册该来源的 GET 回调。
+迁移时先在提供方登记 `/api/v1/connectors/{source}/oauth/web/callback`，
+等在途流程过期后更新对应设置并重启，确认新回调可用后撤掉提供方的旧地址。
+回调通过随机 state 关联登录用户和来源。结果只能由发起用户领取一次，state 和结果均在 15 分钟后过期。
 
 启动流程显式生成 PKCE verifier，在授权 URL 中发送 S256 challenge，将 verifier
 保存在服务端 state 缓存。回调重建 Flow 后将同一个 verifier 传入 token exchange；

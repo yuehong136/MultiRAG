@@ -100,7 +100,7 @@ def test_real_http_google_pkce_state_and_credentials(oauth_api: dict[str, Any], 
         assert smoke.returncode == 0, smoke.stdout + smoke.stderr
     headers = {"Authorization": f"Bearer {env['jwt']}"}
     credentials = {"web": {"client_id": "scratch-client", "client_secret": "scratch-secret", "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": env["token_uri"]}}
-    start_url = f"{base}{prefix}/google/oauth/web/start"
+    start_url = f"{base}/api/v1/connectors/google/oauth/web/start"
     redirect = f"{base}{prefix}/{source}/oauth/web/callback"
     assert requests.post(start_url, params={"source": source}, json={"credentials": credentials}, timeout=10).status_code == 401
     started = requests.post(start_url, headers=headers, params={"source": source}, json={"credentials": credentials, "redirect_uri": redirect}, timeout=10)
@@ -121,7 +121,7 @@ def test_real_http_google_pkce_state_and_credentials(oauth_api: dict[str, Any], 
     scopes = GOOGLE_SCOPES[DocumentSource.GMAIL if source == "gmail" else DocumentSource.GOOGLE_DRIVE]
     assert query["scope"][0].split() == scopes
     env["expected"].update(challenge=query["code_challenge"][0], redirect=redirect, scope=" ".join(scopes))
-    result_url = f"{base}{prefix}/google/oauth/web/result"
+    result_url = f"{base}/api/v1/connectors/google/oauth/web/result"
     pending = requests.post(result_url, headers=headers, params={"source": source}, json={"flow_id": state}, timeout=10)
     assert pending.json()["retcode"] == RetCode.RUNNING
     unregistered = requests.get(f"{base}/connectors/{source}/oauth/web/callback", params={"state": state, "code": "scratch-code"}, timeout=10)
@@ -180,7 +180,8 @@ def test_box_oauth_http_replay_and_owner(oauth_api: dict[str, Any], prefix: str,
     from api import apps
 
     env = oauth_api
-    base = env["base"] + prefix + "/box/oauth/web"
+    base = env["base"] + "/api/v1/connectors/box/oauth/web"
+    callback_url = env["base"] + prefix + "/box/oauth/web/callback"
     headers = {"Authorization": "Bearer " + env["jwt"]}
     client = {"client_id": "scratch-client", "client_secret": "scratch-secret"}
     cache = oauth.REDIS_CONN.REDIS
@@ -193,7 +194,7 @@ def test_box_oauth_http_replay_and_owner(oauth_api: dict[str, Any], prefix: str,
         return SimpleNamespace(access_token="scratch-access", refresh_token="scratch-refresh")
 
     monkeypatch.setattr(oauth.BoxOAuth, "get_tokens_authorization_code_grant", exchange)
-    monkeypatch.setattr(oauth, "BOX_WEB_OAUTH_REDIRECT_URI", base + "/callback")
+    monkeypatch.setattr(oauth, "BOX_WEB_OAUTH_REDIRECT_URI", callback_url)
     assert requests.post(base + "/start", json=client, timeout=10).status_code == 401
     assert requests.post(base + "/result", json={"flow_id": "not-logged-in"}, timeout=10).status_code == 401
     for bad in ({"client_id": " "}, {"client_secret": " "}, {"redirect_uri": "https://other.invalid"}):
@@ -210,12 +211,12 @@ def test_box_oauth_http_replay_and_owner(oauth_api: dict[str, Any], prefix: str,
         assert 0 < cache.ttl(state_key) <= oauth.WEB_FLOW_TTL_SECS
         url = urlsplit(data["authorization_url"])
         assert (url.scheme, url.netloc, url.path) == ("https", "account.box.com", "/api/oauth2/authorize")
-        assert parse_qs(url.query) == {"state": [state], "client_id": [client["client_id"]], "response_type": ["code"], "redirect_uri": [base + "/callback"]}
+        assert parse_qs(url.query) == {"state": [state], "client_id": [client["client_id"]], "response_type": ["code"], "redirect_uri": [callback_url]}
         return state, state_key, result_key
 
     for denied in ({"error": "declined", "error_description": "scratch-private-failure"}, {"code": "refused"}):
         state, state_key, result_key = start()
-        failed = requests.get(base + "/callback", params={"state": state} | denied, timeout=10)
+        failed = requests.get(callback_url, params={"state": state} | denied, timeout=10)
         assert '"status": "error"' in failed.text and "scratch-private-failure" not in failed.text
         assert not cache.exists(state_key, result_key)
     assert exchanges == ["refused"]
@@ -227,7 +228,7 @@ def test_box_oauth_http_replay_and_owner(oauth_api: dict[str, Any], prefix: str,
     assert exchanges == ["refused"]
 
     def callback() -> str:
-        result = requests.get(base + "/callback", params={"state": state, "code": "scratch-code"}, timeout=10)
+        result = requests.get(callback_url, params={"state": state, "code": "scratch-code"}, timeout=10)
         assert result.headers["Cache-Control"] == "no-store" and result.headers["Referrer-Policy"] == "no-referrer"
         assert "Box Authorization" in result.text and "multirag-box-oauth" in result.text and "scratch-" not in result.text
         return result.text
@@ -292,7 +293,7 @@ def test_google_connector_private_settings(oauth_api: dict[str, Any], source: st
     try:
         assert public(created)["config"] == {"sync_deleted_files": False}
         assert public(requests.get(detail, headers=headers, timeout=10))["id"] == identifier
-        assert public(requests.get(f"{env['base']}/v1/connector/{identifier}", headers=headers, timeout=10))["id"] == identifier
+        assert requests.get(f"{env['base']}/v1/connector/{identifier}", headers=headers, timeout=10).status_code == 404
         listing = requests.get(url, headers=headers, timeout=10)
         assert listing.json()["retcode"] == 0 and "private-" not in listing.text
         assert any(row["id"] == identifier and "config" not in row for row in listing.json()["data"])
