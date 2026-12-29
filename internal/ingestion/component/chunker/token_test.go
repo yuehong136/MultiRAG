@@ -488,7 +488,7 @@ func TestTokenChunkerOverlapUnits(t *testing.T) {
 		raw  any
 		want float64
 	}{
-		{0.2, 20}, {20, 20}, {" 20 ", 20}, {0.29, 29}, {0.125, 13}, {0.285, 28}, {1, 1}, {0.95, 90}, {95, 90}, {-0.2, 0}, {1e300, 90}, {"-1e300", 0}, {nil, 0}, {"", 0}, {"wrong", 0}, {true, 0}, {math.NaN(), 0}, {math.Inf(1), 0},
+		{0.2, 20}, {20, 20}, {" 20 ", 20}, {0.29, 29}, {0.57, 57}, {33.5, 34}, {"0.93", 90}, {0.125, 13}, {0.285, 28}, {1, 1}, {0.95, 90}, {95, 90}, {-0.2, 0}, {1e300, 90}, {"-1e300", 0}, {nil, 0}, {"", 0}, {"wrong", 0}, {true, 0}, {math.NaN(), 0}, {math.Inf(1), 0},
 	} {
 		c, err := NewTokenChunker(map[string]any{"overlapped_percent": sample.raw})
 		if err != nil {
@@ -522,7 +522,7 @@ func TestTokenChunkerOverlapTextAndMedia(t *testing.T) {
 	for _, sample := range []struct {
 		raw  any
 		want int
-	}{{0, 0}, {0.2, 20}, {20, 20}, {"20", 20}, {90, 90}} {
+	}{{0, 0}, {0.2, 20}, {20, 20}, {"20", 20}, {"0.29", 29}, {0.57, 57}, {0.93, 90}, {90, 90}} {
 		c, err := NewTokenChunker(map[string]any{"delimiter_mode": "token_size", "chunk_token_size": 8, "overlapped_percent": sample.raw})
 		if err != nil {
 			t.Errorf("%v: %v", sample.raw, err)

@@ -45,10 +45,28 @@ def _desktop(page: Page, view: WebAcceptance, env: dict[str, Any]) -> str:
     page.get_by_role("checkbox", name="Tree — RAPTOR-based document tree").click()
     expect(page.get_by_role("checkbox", name="Wiki")).to_be_disabled()
     page.get_by_label("Template name", exact=True).first.fill("Project graph")
+    order = page.get_by_role("spinbutton", name="Target chunks per group")
+    expect(order).to_have_value("4")
+    for bad in ("", "1", "17", "3.5"):
+        order.fill(bad)
+        assert not order.evaluate("field => field.checkValidity()")
+    order.fill("16")
+    expect(page.get_by_role("button", name="Use more chunks per group")).to_be_disabled()
+    order.fill("2")
+    expect(page.get_by_role("button", name="Use fewer chunks per group")).to_be_disabled()
+    order.press("ArrowUp")
+    expect(order).to_have_value("3")
+    order.fill("6")
+    page.get_by_role("button", name="Use more chunks per group").click()
+    expect(order).to_have_value("7")
+    order.evaluate("field => field.scrollIntoView({block:'center'})")
+    view._screenshot(page, "tree-order", "light", (1440, 960), status="Keyboard and stepper adjust tree granularity")
     preview = page.locator("form > details")
     preview.locator("summary").click()
     payload = json.loads(preview.locator("pre").inner_text())
     assert [entry["kind"] for entry in payload["templates"]] == ["knowledge_graph", "tree"]
+    settings = payload["templates"][1]["config"]["raptor"]
+    assert settings["tree_order"] == 7 and "threshold" not in settings
     assert not any("id" in entry for entry in payload["templates"])
     view._screenshot(page, "preview", "light", (1440, 960), status="Two children, public payload only")
     with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path == GROUP_PATH) as response:
@@ -59,6 +77,7 @@ def _desktop(page: Page, view: WebAcceptance, env: dict[str, Any]) -> str:
     key = body["data"]["id"]
     before = _read(env, key)
     assert [child["name"] for child in before] == ["Project graph", "Tree — RAPTOR-based document tree"]
+    assert before[1]["config"]["raptor"] == settings
     title = page.get_by_role("button", name="Field notes", exact=True)
     expect(title).to_be_visible()
     view._screenshot(page, "catalog", "light", (1440, 960), status="Group alongside an agent and a data pipeline")
@@ -71,6 +90,7 @@ def _desktop(page: Page, view: WebAcceptance, env: dict[str, Any]) -> str:
     page.reload()
     expect(page.get_by_label("Group name", exact=True)).to_have_value("Field notes")
     save.click()
+    expect(order).to_have_value("7")
     page.get_by_label("Template name", exact=True).first.fill("Field graph")
     with page.expect_response(lambda r: r.request.method == "PUT" and urlsplit(r.url).path == GROUP_PATH + "/" + key) as update:
         save.click()
@@ -94,7 +114,16 @@ def _mobile(page: Page, view: WebAcceptance, env: dict[str, Any], key: str, erro
     expect(name).to_have_value("Field notes")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     view._screenshot(page, "editor", "dark", (390, 844), status="Scoped detail on a narrow viewport")
+    page.locator("form:has([aria-current=step]) button[type=submit]").click()
+    order = page.get_by_role("spinbutton", name="每组目标分块数")
+    expect(order).to_have_value("7")
+    page.get_by_role("button", name="减少每组分块数").click()
+    expect(order).to_have_value("6")
+    order.evaluate("field => field.scrollIntoView({block:'center'})")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    view._screenshot(page, "tree-order-mobile", "dark", (390, 844), status="Unsaved granularity on narrow display")
     page.get_by_role("button", name="取消", exact=True).click()
+    assert _read(env, key)[1]["config"]["raptor"]["tree_order"] == 7
     expect(title).to_be_visible()
     assert urlsplit(page.url).path == "/agents" and urlsplit(page.url).query == source[1:]
     remove = page.get_by_role("button", name="删除模板组“Field notes”", exact=True)

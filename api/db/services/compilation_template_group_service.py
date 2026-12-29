@@ -57,6 +57,15 @@ class Template(BaseModel):
             raise ValueError("Expected a registered chat model ID")
         if not isinstance(cfg.get("raptor", {}), dict):
             raise ValueError("Invalid RAPTOR configuration")
+        if kind == "tree":
+            settings = dict(cfg.get("raptor", {}))
+            order = settings.setdefault("tree_order", 4)
+            if type(order) is not int or not 2 <= order <= 16:
+                raise ValueError("Tree order must be an integer between 2 and 16")
+            if type(settings.get("max_token", 512)) is not int or settings.get("max_token", 512) < 1:
+                raise ValueError("Invalid tree summary length")
+            settings.pop("threshold", None)
+            self.config = {**cfg, "raptor": settings}
         for section, keys in (("entity", ("type", "description")), ("relation", ("type", "description")), ("claim", ("statement", "subject")), ("concept", ("term", "definition_excerpt"))):
             block = cfg.get(section, {})
             if not isinstance(block, dict) or not isinstance(block.get("fields", []), list):

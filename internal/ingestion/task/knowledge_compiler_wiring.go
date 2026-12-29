@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -60,6 +61,12 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 				if !ok {
 					return nil, errors.New("invalid RAPTOR settings")
 				}
+				if raw, exists := settings["tree_order"]; exists {
+					order, ok := raw.(float64)
+					if !ok || order < 2 || order > 16 || order != float64(int(order)) {
+						return nil, errors.New("invalid RAPTOR tree order")
+					}
+				}
 				if settings["rechunk"] == true {
 					if rechunk {
 						return nil, errors.New("multiple rechunk templates")
@@ -97,12 +104,23 @@ func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embeddi
 	if db == nil || tenant == "" || strings.TrimSpace(llm) == "" || strings.TrimSpace(embedding) == "" {
 		return kc.Deps{}, errors.New("compiler requires tenant, chat and embedding bindings")
 	}
-	deps := kc.Deps{TenantID: tenant}
+	deps := kc.Deps{TenantID: tenant, LLMMaxLength: kc.DefaultLLMContextLength}
 	if scope, ok := kc.ScopeFromContext(ctx); ok {
 		if tenant != scope.TenantID || embedding != scope.EmbeddingModel {
 			return kc.Deps{}, errors.New("compiler scope mismatch")
 		}
 		deps.DatasetID = scope.DatasetID
+		if scope.Variant == kc.VariantRaptor {
+			lookup, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			chat, err := service.ResolveIngestionModel(lookup, db, tenant, llm)
+			if err != nil {
+				return kc.Deps{}, err
+			}
+			if configured, ok := chat.(interface{ ContextWindow() int }); ok && configured.ContextWindow() > 0 {
+				deps.LLMMaxLength = configured.ContextWindow()
+			}
+		}
 		history := knowledgecompile.NewHistory(db, scope)
 		deps.WikiPages, deps.HistoricalKNN = history, history
 	}
@@ -131,6 +149,9 @@ func (c compilerChat) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatRes
 	var opts []model.Option
 	if req.Temperature != nil {
 		opts = append(opts, model.WithTemperature(float32(*req.Temperature)))
+	}
+	if req.MaxTokens != nil {
+		opts = append(opts, model.WithMaxTokens(*req.MaxTokens))
 	}
 	reply, err := bound.Generate(ctx, []*schema.Message{schema.SystemMessage(req.SystemPrompt), schema.UserMessage(req.UserPrompt)}, opts...)
 	if err != nil {

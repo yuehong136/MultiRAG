@@ -27,7 +27,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
@@ -35,8 +37,9 @@ import (
 )
 
 type memoryQueue struct {
-	client *redis.Client
-	prefix string
+	publisher TaskPublisher
+	client    *redis.Client
+	prefix    string
 }
 
 // NewMemoryServiceWithQueue is used by deployments with a dedicated stream namespace.
@@ -44,6 +47,13 @@ func NewMemoryServiceWithQueue(store types.MemoryMessageStore, client *redis.Cli
 	service := NewMemoryService(store)
 	service.queue = memoryQueue{client: client, prefix: prefix}
 	return service
+}
+
+// WithTaskPublisher routes only durable Go task IDs to the configured ingestor.
+func (s *MemoryService) WithTaskPublisher(publisher TaskPublisher) *MemoryService {
+	copy := *s
+	copy.queue.publisher = publisher
+	return &copy
 }
 
 type memoryAppender interface {
@@ -69,14 +79,25 @@ type QueueSaveResult struct {
 }
 
 type MemoryMessageService struct {
-	memories *MemoryService
-	taskDAO  *dao.TaskDAO
+	publisher TaskPublisher
+	tasks     *dao.MemoryTaskDAO
+	memories  *MemoryService
+	taskDAO   *dao.TaskDAO
 }
 
 func NewMemoryMessageService(memories *MemoryService) *MemoryMessageService {
+	var publisher TaskPublisher
+	if memories != nil {
+		publisher = memories.queue.publisher
+	}
+	if publisher == nil && engine.GetMessageQueueEngine() != nil {
+		publisher = NewMessageQueueTaskPublisher()
+	}
 	return &MemoryMessageService{
-		memories: memories,
-		taskDAO:  dao.NewTaskDAO(),
+		publisher: publisher,
+		tasks:     dao.NewMemoryTaskDAO(),
+		memories:  memories,
+		taskDAO:   dao.NewTaskDAO(),
 	}
 }
 
@@ -99,18 +120,15 @@ func (s *MemoryMessageService) QueueSaveToMemoryTask(ctx context.Context, memory
 	if _, ok := s.memories.docEngine.(memoryAppender); !ok {
 		return nil, types.ErrMemoryWriteUnavailable
 	}
-	queue := s.memories.queue
+	queue := s.counter()
 	if queue.client == nil {
-		if client := redisengine.Get(); client != nil {
-			queue.client = client.GetClient()
+		return nil, errors.New("memory queue unavailable")
+	}
+	if s.publisher == nil {
+		kind, err := queue.client.Type(ctx, queue.prefix+memoryTaskQueueName(0)).Result()
+		if err != nil || kind != "none" && kind != "stream" {
+			return nil, errors.New("memory queue unavailable")
 		}
-	}
-	if queue.client == nil {
-		return nil, errors.New("memory queue unavailable")
-	}
-	kind, err := queue.client.Type(ctx, queue.prefix+memoryTaskQueueName(0)).Result()
-	if err != nil || kind != "none" && kind != "stream" {
-		return nil, errors.New("memory queue unavailable")
 	}
 	for _, memoryID := range memoryIDs {
 		err := s.memories.withMemoryWrite(ctx, actorID, memoryID, 0, func(ctx context.Context, memory *entity.Memory) error {
@@ -119,13 +137,22 @@ func (s *MemoryMessageService) QueueSaveToMemoryTask(ctx context.Context, memory
 				return err
 			}
 			mem := &CreateMemoryResponse{Memory: *memory}
-			raw := buildRawMessage(rawID, memoryID, mem, msg)
+			raw := buildRawMessage(rawID, memoryID, msg)
 			task := buildTaskRow(rawID, memoryID)
-			if err = s.embedAndSave(ctx, mem, raw, task); err != nil {
+			var durable *entity.MemoryTask
+			if s.publisher != nil {
+				durable = &entity.MemoryTask{TaskID: task["id"].(string), ActorID: actorID, TenantID: memory.TenantID, MemoryID: memoryID, SourceID: rawID, SourceHash: memorySourceHash(raw, memory, actorID), State: entity.MemoryPending}
+			}
+			if err = s.embedAndSave(ctx, mem, raw, task, durable); err != nil {
 				return err
 			}
 			// Queue only after the worker can independently read both committed
 			// SQL and the indexed source. Never report an ambiguous publish as success.
+			if durable != nil {
+				// A failed wake-up remains recoverable through the durable due scan.
+				// Never duplicate this delivery on the Python stream.
+				return s.wakeMemoryTask(durable.TaskID)
+			}
 			return queueMemoryTask(ctx, queue, memoryID, memory.TenantID, rawID, task, msg)
 		})
 		if err != nil {
@@ -139,6 +166,39 @@ func (s *MemoryMessageService) QueueSaveToMemoryTask(ctx context.Context, memory
 	return res, nil
 }
 
+func (s *MemoryMessageService) counter() memoryQueue {
+	q := s.memories.queue
+	if q.client == nil {
+		if client := redisengine.Get(); client != nil {
+			q.client = client.GetClient()
+		}
+	}
+	return q
+}
+
+func (s *MemoryMessageService) wakeMemoryTask(id string) error {
+	return s.publisher.PublishTaskMessage(common.IngestionTaskSubject, common.TaskMessage{TaskType: common.TaskTypeMemory, TaskID: id})
+}
+
+func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit int) error {
+	if s.publisher == nil {
+		return errors.New("memory publisher unavailable")
+	}
+	ids, err := s.tasks.ListDue(ctx, dao.DB, time.Now(), limit)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.wakeMemoryTask(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func generateRawMessageID(ctx context.Context, q memoryQueue) (int64, error) {
 	if q.client == nil {
 		return 0, errors.New("memory counter unavailable")
@@ -150,37 +210,23 @@ func generateRawMessageID(ctx context.Context, q memoryQueue) (int64, error) {
 	return id, nil
 }
 
-func buildRawMessage(
-	rawMessageID int64,
-	memoryID string,
-	mem *CreateMemoryResponse, // from MemoryService.GetMemoryConfig
-	msg MemoryMessage,
-) map[string]any {
+func buildRawMessage(rawMessageID int64, memoryID string, msg MemoryMessage) map[string]any {
 	content := fmt.Sprintf("User Input: %s\nAgent Response: %s",
 		msg.UserInput, msg.AgentResponse)
-	out := map[string]any{
-		"message_id":             rawMessageID,
-		"message_type":           "raw",
-		"message_type_kwd":       "raw",
-		"source_id":              0,
-		"memory_id":              memoryID,
-		"user_id":                msg.UserID,
-		"agent_id":               msg.AgentID,
-		"session_id":             msg.SessionID,
-		"content":                content,
-		"content_ltks":           content,
-		"tokenized_content_ltks": content,
-		"valid_at":               time.Now().UTC().Format("2006-01-02 15:04:05"),
-		"invalid_at":             nil,
-		"forget_at":              nil,
-		"status":                 true,
-		"status_int":             1,
+	return map[string]any{
+		"message_id":   rawMessageID,
+		"message_type": "raw",
+		"source_id":    int64(0),
+		"memory_id":    memoryID,
+		"user_id":      msg.UserID,
+		"agent_id":     msg.AgentID,
+		"session_id":   msg.SessionID,
+		"content":      content,
+		"valid_at":     time.Now().Format("2006-01-02 15:04:05"),
+		"invalid_at":   nil,
+		"forget_at":    nil,
+		"status":       true,
 	}
-	if mem != nil {
-		// This metadata stays out of the index and worker payload.
-		out["_memory_embd_id"] = mem.EmbdID
-	}
-	return out
 }
 
 func buildTaskRow(rawMessageID int64, memoryID string) map[string]any {
@@ -214,7 +260,7 @@ func taskFromRow(row map[string]any) *entity.Task {
 	}
 }
 
-func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemoryResponse, raw map[string]any, task map[string]any) error {
+func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemoryResponse, raw map[string]any, task map[string]any, durable *entity.MemoryTask) error {
 	if s == nil || s.memories == nil || mem == nil {
 		return types.ErrMemoryWriteUnavailable
 	}
@@ -241,6 +287,11 @@ func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemo
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.insertTask(ctx, tx, task); err != nil {
 			return err
+		}
+		if durable != nil {
+			if err := tx.Create(durable).Error; err != nil {
+				return err
+			}
 		}
 		ids, err := store.InsertMemoryMessage(ctx, index, mem.ID, raw)
 		if err != nil {

@@ -4,6 +4,8 @@
 [开发说明](../docs/development.md#go-并行实现的本地验证)。分别构建服务入口 `multirag_server.go` 和客户端 `multirag-cli.go`。服务用 `--api`、`--admin`、`--ingestor` 或 `--syncer` 选择单个进程角色。
 Go ingestor 的配置和消费者行为见 [摄取说明](../internal/ingestion/README.md#go-ingestor)。
 
+Go 独立库启用 NATS 记忆抽取时，先执行独立库迁移创建 `memory_tasks`，再启动 API 和 `--ingestor`。两者须使用同一个数据库、Redis 计数器和 Elasticsearch。API 先保存原文和任务，只在 `tasks.MULTIRAG` 投递任务 ID。摄取服务按租约领取，每 15 秒重新投递到期任务。原文、权限或模型绑定改变后拒绝写入。抽取结果暂存于任务检查点，写入完成或最终失败时清空。没有配置 Go 消息队列时沿用 Python 消费者的 Redis 流，Go 摄取服务不读取该流。
+
 以下 API 使用现有认证中间件和用户状态检查：
 
 | 接口 | 行为 |

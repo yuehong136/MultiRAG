@@ -11,6 +11,7 @@ import (
 
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/testutil"
+	"multirag/internal/testsupport/scratch"
 )
 
 func compileDB(t *testing.T) *gorm.DB {
@@ -182,5 +183,45 @@ func TestCompilationLegacySchema(t *testing.T) {
 	}
 	if _, err := Installed(db); err == nil {
 		t.Fatal("half-installed schema accepted")
+	}
+}
+
+func TestCompilationSnapshotScratch(t *testing.T) {
+	f := scratch.New(t)
+	db := f.DB
+	if err := db.AutoMigrate(&entity.KnowledgeCompileDoc{}, &entity.KnowledgeCompileJob{}); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(sql string) {
+		t.Helper()
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE t_ai_documents (id TEXT PRIMARY KEY, kb_id TEXT NOT NULL, status TEXT NOT NULL)")
+	exec("INSERT INTO t_ai_documents VALUES ('d','kb','1')")
+	k := scope{"t", "kb"}
+	stageRows(t, db, k, "d", "first", sample(k, "d", "paper", "a"))
+	var cols int
+	if err := f.Read.QueryRow("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND data_type='json' AND column_default IS NULL AND is_nullable='NO' AND ((table_name='knowledge_compile_docs' AND column_name='products') OR (table_name='knowledge_compile_jobs' AND column_name IN ('pending','published')))").Scan(&cols); err != nil || cols != 3 {
+		t.Fatal("snapshot columns", cols, err)
+	}
+	var pending, published string
+	if err := f.Read.QueryRow("SELECT pending,published FROM knowledge_compile_jobs WHERE tenant_id='t' AND dataset_id='kb'").Scan(&pending, &published); err != nil || pending != "[]" || published != "[]" {
+		t.Fatal("explicit manifests", pending, published, err)
+	}
+	// A committed snapshot above the former per-run ceiling must be read whole.
+	exec("UPDATE knowledge_compile_docs SET products=(SELECT json_agg((products->0)::jsonb || jsonb_build_object('id','p'||i) ORDER BY i) FROM generate_series(1,50001) AS i)")
+	rows, err := readProducts(t.Context(), db, k)
+	if err != nil || len(rows) != 50001 || rows[0].ID != "p1" || rows[50000].ID != "p50001" {
+		t.Fatal("snapshot readback", len(rows), err)
+	}
+	exec("UPDATE knowledge_compile_docs SET products=json_build_array(products->0, ((products->1)::jsonb - 'q_2_vec') || jsonb_build_object('q_1_vec',json_build_array(1)))")
+	if rows, err = readProducts(t.Context(), db, k); err == nil || len(rows) > 0 {
+		t.Fatal("mixed dimensions accepted")
+	}
+	stageRows(t, db, k, "d", "")
+	if err := f.Read.QueryRow("SELECT count(*) FROM knowledge_compile_docs").Scan(&cols); err != nil || cols != 0 {
+		t.Fatal("stale snapshot", cols, err)
 	}
 }

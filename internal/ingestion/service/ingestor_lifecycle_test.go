@@ -122,3 +122,54 @@ func TestEmbeddedNatsDispatch(t *testing.T) {
 		t.Fatalf("run logs=%v err=%v", logs, err)
 	}
 }
+
+// Exercise Start itself: invoking startWorkerPool directly cannot detect a
+// nested sync.Once that deadlocks the actual service before its first fetch.
+func TestIngestorStartAndStopWithJetStream(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	testutil.SeedTestData(t, db, testutil.WithPipelineID("pipeline-1"), testutil.WithTaskID("dispatch"))
+	broker := testutil.SetupNatsEngine(t)
+	if err := broker.PublishTask(common.IngestionTaskSubject, []byte(`{"task_id":"dispatch","task_type":"ingestion_task"}`)); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewIngestor("lifecycle", 1)
+	worker.queue = broker
+	entered := make(chan string, 1)
+	worker.runDocumentTask = func(ctx context.Context, task *entity.IngestionTask) error {
+		entered <- task.ID
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() { done <- worker.Start() }()
+	defer worker.cancel()
+	select {
+	case <-time.After(8 * time.Second):
+		t.Fatal("ingestor blocked during startup")
+	case err := <-done:
+		t.Fatal("returned before delivery", err)
+	case id := <-entered:
+		if id != "dispatch" || worker.activeWorkers.Load() != 1 {
+			t.Fatal("unexpected worker", id)
+		}
+	}
+	if err := worker.Start(); err == nil {
+		t.Fatal("duplicate Start accepted")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := worker.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || worker.activeWorkers.Load() != 0 || len(worker.currentTasks) != 0 || len(worker.taskChan) != 0 {
+		t.Fatal("worker did not drain", err)
+	}
+	deliveries, err := broker.GetMessages(1)
+	if err != nil || len(deliveries) != 1 || deliveries[0].GetMessage().TaskID != "dispatch" {
+		t.Fatal("shutdown lost unfinished task", err)
+	}
+	if err := deliveries[0].Ack(); err != nil {
+		t.Fatal(err)
+	}
+}

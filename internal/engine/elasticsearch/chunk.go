@@ -21,14 +21,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"multirag/internal/common"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/elastic/go-elasticsearch/v8/esapi"
+	"multirag/internal/common"
 	"multirag/internal/engine/types"
+	"multirag/internal/tokenizer"
 )
 
 var memoryMessageVectorFieldRE = regexp.MustCompile(`^q_\d+_vec$`)
@@ -37,13 +38,64 @@ func mapMemoryMessageESUpdateFields(newValue map[string]interface{}) map[string]
 	doc := make(map[string]interface{}, len(newValue))
 	for k, v := range newValue {
 		switch k {
+		case "status":
+			doc["status_int"] = memoryMessageStatusInt(v)
 		case "remove", "add":
 			doc[k] = v
 		default:
 			doc[mapMemoryMessageESField(k, false)] = v
 		}
 	}
+	if content, ok := newValue["content"].(string); ok {
+		doc["tokenized_content_ltks"] = tokenizeMemoryMessageContent(content)
+	}
 	return doc
+}
+
+// The memory index uses a whitespace analyzer. Preserve the source text and
+// tokenize only the field used by keyword retrieval.
+func mapMemoryMessageToESDoc(message map[string]any) map[string]any {
+	doc := make(map[string]any, len(message)+1)
+	for k, v := range message {
+		switch k {
+		case "message_type":
+			doc["message_type_kwd"] = v
+		case "status":
+			doc["status_int"] = memoryMessageStatusInt(v)
+		case "content":
+			content, _ := v.(string)
+			doc["content_ltks"] = content
+			doc["tokenized_content_ltks"] = tokenizeMemoryMessageContent(content)
+		case "memory_id", "message_id", "source_id", "agent_id", "user_id", "session_id", "valid_at", "invalid_at", "forget_at", "doc_id":
+			doc[k] = v
+		default:
+			if memoryMessageVectorFieldRE.MatchString(k) {
+				doc[k] = v
+			}
+		}
+	}
+	return doc
+}
+
+func tokenizeMemoryMessageContent(content string) string {
+	coarse, err := tokenizer.Tokenize(content)
+	if err != nil || strings.TrimSpace(coarse) == "" {
+		common.Warn("memory tokenizer unavailable, using source text")
+		return content
+	}
+	fine, err := tokenizer.FineGrainedTokenize(coarse)
+	if err != nil || strings.TrimSpace(fine) == "" {
+		common.Warn("memory fine tokenizer unavailable, using coarse tokens")
+		return coarse
+	}
+	return fine
+}
+
+func memoryMessageStatusInt(value any) int {
+	if memoryMessageStatusBool(value) {
+		return 1
+	}
+	return 0
 }
 
 func mapMemoryMessageESConditionFields(condition map[string]interface{}) map[string]interface{} {
@@ -426,15 +478,30 @@ func getMemoryMessageMapping(vectorSize int) map[string]interface{} {
 func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, memory string, raw map[string]any) ([]string, error) {
 	id, _ := raw["id"].(string)
 	number, err := types.MemoryMessageID(index, id, []string{memory})
-	if err != nil || number <= 0 || raw["message_id"] != number || raw["memory_id"] != memory || raw["message_type_kwd"] != "raw" {
+	if err != nil || number <= 0 || raw["message_id"] != number || raw["memory_id"] != memory || raw["message_type"] == nil {
 		return nil, fmt.Errorf("invalid memory message")
 	}
-	record := map[string]any{}
-	for _, field := range []string{"memory_id", "message_id", "source_id", "message_type_kwd", "agent_id", "user_id", "session_id", "content_ltks", "tokenized_content_ltks", "valid_at", "status_int"} {
-		record[field] = raw[field]
+	sourceID, ok := raw["source_id"].(int64)
+	kind, _ := raw["message_type"].(string)
+	content, _ := raw["content"].(string)
+	if !ok || strings.TrimSpace(content) == "" {
+		return nil, fmt.Errorf("invalid memory source or content")
 	}
+	switch kind {
+	case "raw":
+		if sourceID != 0 {
+			return nil, fmt.Errorf("invalid raw memory source")
+		}
+	case "semantic", "episodic", "procedural":
+		if sourceID <= 0 || sourceID == number {
+			return nil, fmt.Errorf("invalid extracted memory source")
+		}
+	default:
+		return nil, fmt.Errorf("invalid memory type")
+	}
+	record := mapMemoryMessageToESDoc(raw)
 	dimensions := 0
-	for field, value := range raw {
+	for field, value := range record {
 		size, ok := parseMemoryMessageVectorSize(field)
 		if !ok {
 			continue
@@ -444,7 +511,6 @@ func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, me
 			return nil, fmt.Errorf("invalid memory vector")
 		}
 		dimensions = size
-		record[field] = vector
 	}
 	if dimensions == 0 {
 		return nil, fmt.Errorf("missing memory vector")

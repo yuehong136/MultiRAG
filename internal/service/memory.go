@@ -177,17 +177,15 @@ func (PromptAssembler) AssembleSystemPrompt(memoryTypes []string) string {
 // getTypesToExtract filters out "raw" type and returns valid memory types
 func getTypesToExtract(requestedTypes []string) []string {
 	types := make(map[string]bool)
+	result := make([]string, 0, len(requestedTypes))
 	for _, rt := range requestedTypes {
 		lowerRT := strings.ToLower(rt)
-		if lowerRT != "raw" {
+		if lowerRT != "raw" && !types[lowerRT] {
 			if _, ok := dao.MemoryTypeMap[lowerRT]; ok {
 				types[lowerRT] = true
+				result = append(result, lowerRT)
 			}
 		}
-	}
-	result := make([]string, 0, len(types))
-	for t := range types {
-		result = append(result, t)
 	}
 	return result
 }

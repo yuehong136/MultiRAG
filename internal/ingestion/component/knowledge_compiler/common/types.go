@@ -1,5 +1,5 @@
 // Package common holds the shared, dependency-light foundation for the
-// KnowledgeCompiler component: parameter/IO types, capacity guardrails,
+// KnowledgeCompiler component: parameter/IO types,
 // the in-memory product store, tokenization/batching helpers, the LLM
 // chat seam, and the concurrency pool.
 //
@@ -9,10 +9,10 @@
 package common
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 )
 
@@ -29,9 +29,8 @@ const (
 
 // Sentinel errors.
 var (
-	ErrCapacityExceeded = errors.New("knowledge_compiler: capacity exceeded")
-	ErrUnknownVariant   = errors.New("knowledge_compiler: unknown variant")
-	ErrNotImplemented   = errors.New("knowledge_compiler: variant not yet implemented")
+	ErrUnknownVariant = errors.New("knowledge_compiler: unknown variant")
+	ErrNotImplemented = errors.New("knowledge_compiler: variant not yet implemented")
 )
 
 // Param is built from the DSL params map. Missing keys fall back to
@@ -47,7 +46,6 @@ type Param struct {
 	MaxWorkers            int
 	EnableHistoricalDedup bool
 	Extra                 map[string]any
-	Guardrails            CapacityGuardrails
 }
 
 // Defaults returns a Param populated with safe production fallbacks.
@@ -55,12 +53,6 @@ func (p Param) Defaults() Param {
 	p.SimilarityThreshold = 0.99
 	p.MaxWorkers = 4
 	p.Extra = map[string]any{}
-	p.Guardrails = CapacityGuardrails{
-		MaxItems:       50000,
-		MaxVectorBytes: 200 << 20, // 200 MiB
-		MaxOutputBytes: 400 << 20, // 400 MiB
-		OnExceed:       ExceedError,
-	}
 	return p
 }
 
@@ -72,6 +64,7 @@ type Candidate struct {
 
 // Chunk is one upstream chunk fed to the component.
 type Chunk struct {
+	Vector  []float32
 	ID      string
 	Text    string // "text" field from upstream
 	Content string // "content_with_weight" field from upstream
@@ -86,18 +79,12 @@ type Inputs struct {
 	EmbeddingModel       string
 	VariantSpecific      map[string]any
 	HistoricalCandidates []Candidate // optional override path (test/offline)
-	Sink                 ChunkedSink // optional; used when guardrails flush
+
 }
 
 // LogDeprecated emits a one-line deprecation notice for legacy param names.
 func LogDeprecated(old, replacement string) {
 	log.Printf("[knowledge_compiler] deprecated variant name %q; use %q", old, replacement)
-}
-
-// ChunkedSink receives products incrementally when capacity guardrails
-// demand flushing instead of a single-shot Outputs().
-type ChunkedSink interface {
-	Emit(ctx context.Context, items []Product) error
 }
 
 // Product is one compiled output row (schema_version=1).
@@ -116,159 +103,55 @@ type Product struct {
 type Outputs struct {
 	Products          []Product
 	DuplicatesDropped int
-	Items             int
-	VectorBytes       int64
-	Flushed           bool
 }
 
-// SerializedBytes estimates the serialized footprint of the products.
-func (o Outputs) SerializedBytes() int64 {
-	var n int64
-	for _, p := range o.Products {
-		n += int64(len(p.Content)) + int64(len(p.Vector)*4) + 64
-	}
-	return n
-}
-
-// CapacityGuardrails bounds a single Invoke's product volume.
-type CapacityGuardrails struct {
-	MaxItems       int
-	MaxVectorBytes int64
-	MaxOutputBytes int64
-	OnExceed       ExceedAction
-}
-
-// ExceedAction controls behaviour when a guardrail is breached.
-type ExceedAction string
-
-const (
-	ExceedError ExceedAction = "error"
-	ExceedFlush ExceedAction = "flush"
-)
-
-// Exceeded reports whether any guardrail is breached by o.
-func (g CapacityGuardrails) Exceeded(o Outputs) bool {
-	if g.MaxItems > 0 && len(o.Products) > g.MaxItems {
-		return true
-	}
-	if g.MaxVectorBytes > 0 && o.VectorBytes > g.MaxVectorBytes {
-		return true
-	}
-	if g.MaxOutputBytes > 0 && o.SerializedBytes() > g.MaxOutputBytes {
-		return true
-	}
-	return false
-}
-
-// EnforceGuardrails applies the variant's capacity policy uniformly:
-//   - OnExceed == ExceedError: returns ErrCapacityExceeded when any guardrail
-//     is breached (caller must propagate the error and drop the outputs).
-//   - OnExceed == ExceedFlush: emits the current products via sink and resets
-//     the buffer; subsequent variant Run iterations can keep producing
-//     without holding the full result set in memory. When sink is nil the
-//     policy degrades to "no-op" (the buffer is preserved; downstream
-//     callers may still see all products in the final merged chunks).
-//
-// Centralising the policy here keeps the five variants (structure/wiki/
-// raptor/mindmap/datasetnav) consistent and prevents the gap where only
-// structure used to honour the flush path.
-func (o *Outputs) EnforceGuardrails(g CapacityGuardrails, sink ChunkedSink, ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !g.Exceeded(*o) {
-		return nil
-	}
-	switch g.OnExceed {
-	case ExceedError:
-		return ErrCapacityExceeded
-	case ExceedFlush:
-		if sink == nil {
-			return nil
+// VectorFromChunkMap validates the single model-specific vector before a
+// pipeline row or a persisted product can participate in clustering.
+func VectorFromChunkMap(row map[string]any, dim int) ([]float32, error) {
+	var vec []float32
+	for key, value := range row {
+		if !strings.HasPrefix(key, "q_") || !strings.HasSuffix(key, "_vec") {
+			continue
 		}
-		if err := sink.Emit(ctx, o.Products); err != nil {
-			return err
+		if vec != nil {
+			return nil, fmt.Errorf("knowledge_compiler: multiple embedding vectors")
 		}
-		o.Flushed = true
-		// Hand off ownership to the sink (see FlushIfNeeded, M9) and reset all
-		// per-buffer accounting so a reused Outputs starts empty and does not
-		// re-trigger flushes on stale thresholds (M9 follow-up).
-		o.Products = nil
-		o.Items = 0
-		o.VectorBytes = 0
-		return nil
-	default:
-		return nil
-	}
-}
-
-// ProductSink accumulates compiled products and flushes them to a ChunkedSink
-// as the capacity guardrails are exceeded, bounding peak memory. A variant that
-// may produce a large result set should accumulate through a ProductSink
-// instead of appending to a plain slice and calling EnforceGuardrails only at
-// the end: the end-of-run flush in EnforceGuardrails can only release memory
-// AFTER the full result set has already been materialized, which defeats the
-// anti-OOM goal (缺口 A).
-//
-// When OnExceed != ExceedFlush, or no sink is supplied, the sink behaves like a
-// plain slice — every product stays in Products() until the caller decides what
-// to do with it. This keeps the default (no-sink) pipeline behaviour unchanged:
-// the full result set is returned in Outputs.Products for the component to merge
-// into the upstream chunk stream.
-type ProductSink struct {
-	products []Product
-	bytes    int64
-	total    int
-	flushed  bool
-	g        CapacityGuardrails
-	sink     ChunkedSink
-	ctx      context.Context
-}
-
-// NewProductSink constructs a sink bound to the given guardrails and (optional)
-// flush target.
-func NewProductSink(ctx context.Context, g CapacityGuardrails, sink ChunkedSink) *ProductSink {
-	return &ProductSink{g: g, sink: sink, ctx: ctx}
-}
-
-// Add appends p to the buffer and, when the flush policy is active and the
-// guardrails are breached, emits the current buffer to the sink and resets it.
-// This is what keeps peak memory near the guardrail threshold rather than the
-// full result-set size.
-func (s *ProductSink) Add(p Product) error {
-	if err := s.ctx.Err(); err != nil {
-		return err
-	}
-	s.products = append(s.products, p)
-	s.bytes += int64(len(p.Vector) * 4)
-	s.total++
-	if s.g.OnExceed == ExceedFlush && s.sink != nil {
-		o := Outputs{Products: s.products, VectorBytes: s.bytes, Items: len(s.products)}
-		if s.g.Exceeded(o) {
-			if err := s.sink.Emit(s.ctx, s.products); err != nil {
-				return err
+		vec = toFloat32Slice(value)
+		if len(vec) == 0 || key != fmt.Sprintf("q_%d_vec", len(vec)) || (dim > 0 && len(vec) != dim) {
+			return nil, fmt.Errorf("knowledge_compiler: invalid embedding dimension")
+		}
+		for _, v := range vec {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				return nil, fmt.Errorf("knowledge_compiler: non-finite embedding")
 			}
-			s.flushed = true
-			// Hand off ownership of the backing array to the sink (M9).
-			s.products = nil
-			s.bytes = 0
 		}
+	}
+	return vec, nil
+}
+
+func toFloat32Slice(value any) []float32 {
+	switch values := value.(type) {
+	case []float32:
+		return values
+	case []float64:
+		result := make([]float32, len(values))
+		for i, x := range values {
+			result[i] = float32(x)
+		}
+		return result
+	case []any:
+		result := make([]float32, len(values))
+		for i, x := range values {
+			n, ok := x.(float64)
+			if !ok {
+				return nil
+			}
+			result[i] = float32(n)
+		}
+		return result
 	}
 	return nil
 }
-
-// Products returns the not-yet-flushed buffer.
-func (s *ProductSink) Products() []Product { return s.products }
-
-// Bytes returns the serialized-vector footprint of the not-yet-flushed buffer.
-func (s *ProductSink) Bytes() int64 { return s.bytes }
-
-// TotalItems returns the cumulative number of products added (flushed + buffered),
-// suitable for Outputs.Items.
-func (s *ProductSink) TotalItems() int { return s.total }
-
-// Flushed reports whether at least one incremental flush has happened.
-func (s *ProductSink) Flushed() bool { return s.flushed }
 
 // ParseParam builds a Param from the DSL params map, applying variant-name
 // aliases (mind_map=>mindmap, dataset_nav=>datasetnav) and deprecation logs.

@@ -68,9 +68,7 @@ func TestQueueSaveToMemoryTask_MissingAgentID(t *testing.T) {
 // TestBuildRawMessage_EnvelopeShape: the row envelope carries
 // every field the Python extractor reads.
 func TestBuildRawMessage_EnvelopeShape(t *testing.T) {
-	mem := &CreateMemoryResponse{}
-	mem.EmbdID = "embd-1"
-	raw := buildRawMessage(42, "mem-1", mem, MemoryMessage{
+	raw := buildRawMessage(42, "mem-1", MemoryMessage{
 		UserID:        "u1",
 		AgentID:       "a1",
 		SessionID:     "s1",
@@ -79,13 +77,13 @@ func TestBuildRawMessage_EnvelopeShape(t *testing.T) {
 	})
 
 	want := map[string]any{
-		"message_id":      int64(42),
-		"message_type":    "raw",
-		"memory_id":       "mem-1",
-		"user_id":         "u1",
-		"agent_id":        "a1",
-		"session_id":      "s1",
-		"_memory_embd_id": "embd-1",
+		"message_id":   int64(42),
+		"message_type": "raw",
+		"memory_id":    "mem-1",
+		"user_id":      "u1",
+		"agent_id":     "a1",
+		"session_id":   "s1",
+		"source_id":    int64(0), "status": true,
 	}
 	for k, want := range want {
 		if got := raw[k]; got != want {
@@ -105,17 +103,15 @@ func TestBuildRawMessage_EnvelopeShape(t *testing.T) {
 	}
 }
 
-// TestBuildRawMessage_NilMemory: when the lookup returned nil
-// (e.g. caller already filtered NotFound), buildRawMessage
-// doesn't panic and omits _memory_embd_id.
-func TestBuildRawMessage_NilMemory(t *testing.T) {
-	raw := buildRawMessage(1, "m", nil, MemoryMessage{AgentID: "a"})
-	if _, ok := raw["_memory_embd_id"]; ok {
-		t.Errorf("_memory_embd_id should be absent when mem is nil")
+func TestBuildRawMessageKeepsPhysicalFieldsInStore(t *testing.T) {
+	raw := buildRawMessage(1, "m", MemoryMessage{AgentID: "a"})
+	for _, key := range []string{"message_type_kwd", "content_ltks", "tokenized_content_ltks", "status_int", "_memory_embd_id"} {
+		if _, ok := raw[key]; ok {
+			t.Errorf("storage field %s in logical message", key)
+		}
 	}
-	// The other fields still land.
 	if raw["agent_id"] != "a" {
-		t.Errorf("agent_id missing or wrong: %v", raw["agent_id"])
+		t.Fatal("missing message agent")
 	}
 }
 
@@ -158,7 +154,7 @@ func TestTaskFromRowProgressMessage(t *testing.T) {
 }
 
 func TestEmbedAndSave_LoudFails(t *testing.T) {
-	err := (*MemoryMessageService)(nil).embedAndSave(context.Background(), nil, nil, nil)
+	err := (*MemoryMessageService)(nil).embedAndSave(context.Background(), nil, nil, nil, nil)
 	if !errors.Is(err, types.ErrMemoryWriteUnavailable) {
 		t.Fatal("missing store did not fail closed")
 	}

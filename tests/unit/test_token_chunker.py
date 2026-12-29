@@ -124,6 +124,9 @@ def test_overlap_does_not_copy_pdf_tags_or_lose_source() -> None:
         (0.2, 20),
         ("20", 20),
         (0.29, 29),
+        (0.57, 57),
+        (33.5, 34),
+        ("0.93", 90),
         (0.125, 13),
         (0.285, 28),
         (1, 1),
@@ -158,7 +161,7 @@ def test_token_direct_overlap_is_strict(raw: float) -> None:
         settings.check()
 
 
-@pytest.mark.parametrize(("raw", "percent"), [(0.2, 20), (20, 20), ("20", 20), (0.29, 29), (90, 90)])
+@pytest.mark.parametrize(("raw", "percent"), [(0.2, 20), (20, 20), ("20", 20), (0.29, 29), ("0.29", 29), (0.57, 57), (0.93, 90), (90, 90)])
 async def test_token_overlap_applies_to_text_and_structured_rows(graph: Graph, raw: int | float | str, percent: int) -> None:
     settings = TokenChunkerParam()
     settings.delimiter_mode = "token_size"
