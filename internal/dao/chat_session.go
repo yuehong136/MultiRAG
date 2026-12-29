@@ -31,6 +31,7 @@ import (
 	"multirag/internal/entity"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ChatSessionDAO chat session data access object
@@ -87,12 +88,37 @@ func (dao *ChatSessionDAO) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 	return db.WithContext(ctx).Where("id = ?", id).Delete(&entity.ChatSession{}).Error
 }
 
-// ListByDialogID lists chat sessions by dialog ID
-func (dao *ChatSessionDAO) ListByDialogID(ctx context.Context, db *gorm.DB, dialogID string) ([]*entity.ChatSession, error) {
+// ChatSessionFilter describes a user's selection within one authorized chat.
+type ChatSessionFilter struct {
+	ID, Name, OrderBy string
+	Desc              bool
+	Page, PageSize    int
+}
+
+func (dao *ChatSessionDAO) ListByDialogID(ctx context.Context, db *gorm.DB, dialogID string, filter ChatSessionFilter) ([]*entity.ChatSession, error) {
 	var convs []*entity.ChatSession
-	err := db.WithContext(ctx).Where("dialog_id = ?", dialogID).
-		Order("create_time DESC").
-		Find(&convs).Error
+	q := db.WithContext(ctx).Where("dialog_id = ?", dialogID)
+	if filter.ID != "" {
+		q = q.Where("id = ?", filter.ID)
+	}
+	if filter.Name != "" {
+		q = q.Where("name = ?", filter.Name)
+	}
+	switch filter.OrderBy {
+	case "create_time", "update_time", "name":
+	default:
+		return nil, fmt.Errorf("invalid session order")
+	}
+	for _, name := range []string{filter.OrderBy, "id"} {
+		q = q.Order(clause.OrderByColumn{Column: clause.Column{Name: name}, Desc: filter.Desc})
+	}
+	if filter.PageSize > 0 {
+		if filter.Page < 1 || filter.Page-1 > math.MaxInt/filter.PageSize {
+			return nil, fmt.Errorf("invalid session offset")
+		}
+		q = q.Limit(filter.PageSize).Offset((filter.Page - 1) * filter.PageSize)
+	}
+	err := q.Find(&convs).Error
 	return convs, err
 }
 

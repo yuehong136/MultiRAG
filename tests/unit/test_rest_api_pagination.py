@@ -79,12 +79,28 @@ def test_invalid_query_stops_before_handler(client: TestClient, monkeypatch: pyt
     agent_api = sys.modules["api.apps.restful_apis.agent"]
     client.app.dependency_overrides[agent_api._require_canvas_access] = lambda: SimpleNamespace(id="agent")
     invalid = ["-1", "101", "1000", "", "1.0", "1.5", "nan", "inf", "true", "false", "null"]
+    bad_pages = ["-1", "1.0", "1.5", "nan", "inf", "true", "false", "null", "", " 1", "+1"]
+    if path in {"/chats", "/chats/chat/sessions", "/datasets/kb/documents"}:
+        from api.utils.pagination_utils import chat_page, chat_size, document_size, first_page, session_size
+
+        parse_page = chat_page if path == "/chats" else first_page
+        parse_size = {"/chats": chat_size, "/chats/chat/sessions": session_size, "/datasets/kb/documents": document_size}[path]
+        for spelling in bad_pages:
+            assert parse_page(spelling) == (0 if path == "/chats" else 1)
+        for spelling in invalid[3:]:
+            assert parse_size(spelling) == default
+        bad_pages = []
+        invalid = ["101", "1000"]
+        if path == "/datasets/kb/documents":
+            assert parse_size("-1") == 30
+        else:
+            invalid.append("-1")
     if not zero_allowed:
         invalid.append("0")
     for value in invalid:
         response = client.get("/api/v1" + path, params={"page_size": value})
         assert response.status_code == 422, (path, value, response.text)
-    for value in ["-1", "1.0", "1.5", "nan", "inf", "true", "false", "null", "", " 1", "+1"]:
+    for value in bad_pages:
         response = client.get("/api/v1" + path, params={"page": value})
         assert response.status_code == 422, (path, value, response.text)
     for params in [[("page_size", "1"), ("page_size", "100")], [("page_size", "100"), ("page_size", "100")], [("page", "1"), ("page", "2")]]:

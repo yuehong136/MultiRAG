@@ -26,6 +26,7 @@ type worker struct {
 // Runtime owns a single writer for each account. The control loop never waits
 // for one account's network I/O while reconciling the others.
 type Runtime struct {
+	bots     *Runtime
 	mu       sync.RWMutex
 	wg       sync.WaitGroup
 	workers  map[core.Account]*worker
@@ -39,6 +40,9 @@ func newRuntime(serve transport) *Runtime {
 }
 
 func (r *Runtime) Snapshot(a core.Account) core.Snapshot {
+	if r.bots != nil && a.Provider != "whatsapp" {
+		return r.bots.Snapshot(a)
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if w := r.workers[a]; w != nil {
@@ -56,6 +60,7 @@ func (r *Runtime) run(ctx context.Context, load source) {
 		rows, err := load(query)
 		cancel()
 		if err != nil {
+			common.Warn("Standalone channel reconciliation failed")
 			rows = nil
 		} // Fail closed on ownership loss or schema drift.
 		r.reconcile(ctx, rows)
@@ -144,36 +149,47 @@ func (r *Runtime) stop() {
 	r.wg.Wait()
 }
 
-// Start only runs with a dedicated standalone data directory. The database
-// session lock prevents another API replica from pairing the same accounts.
-// Losing the lock connection closes the gateway before another attempt.
-func Start(ctx context.Context, db *gorm.DB, entry, dir string, handle core.Handler) (*Runtime, func()) {
+// Start keeps the optional Node gateway independent of the Go bot transports.
+// Each group uses its own PostgreSQL session lock; a lost connection or the
+// appearance of a managed schema revokes the group before another attempt.
+func Start(ctx context.Context, db *gorm.DB, entry, dir, credentials string, handle core.Handler) (*Runtime, func()) {
 	r := newRuntime(nil)
-	if dir == "" {
-		return r, func() {}
-	}
 	child, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for child.Err() == nil {
-			if err := r.supervise(child, db, entry, dir, handle); err != nil && child.Err() == nil {
-				common.Warn("Standalone WhatsApp gateway unavailable, retrying")
-			}
-			select {
-			case <-child.Done():
-				return
-			case <-time.After(30 * time.Second):
-			}
-		}
-	}()
-	return r, func() { cancel(); <-done }
+	var group sync.WaitGroup
+	if dir != "" {
+		group.Go(func() { r.supervise(child, db, entry, dir, "", handle) })
+	}
+	if credentials != "" {
+		r.bots = newRuntime(nil)
+		group.Go(func() { r.bots.supervise(child, db, "", "", credentials, handle) })
+	}
+	return r, func() { cancel(); group.Wait() }
 }
 
-func (r *Runtime) supervise(ctx context.Context, db *gorm.DB, entry, dir string, handle core.Handler) error {
+func (r *Runtime) supervise(ctx context.Context, db *gorm.DB, entry, dir, credentials string, handle core.Handler) {
+	for ctx.Err() == nil {
+		if err := r.runLocked(ctx, db, entry, dir, credentials, handle); err != nil && ctx.Err() == nil {
+			common.Warn("Standalone channel supervisor unavailable, retrying")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+func (r *Runtime) runLocked(ctx context.Context, db *gorm.DB, entry, dir, credentials string, handle core.Handler) error {
 	managed, err := dao.HasChannelControl(db.WithContext(ctx))
 	if err != nil || managed {
 		return err
+	}
+	var configured map[string]binding
+	if credentials != "" {
+		configured, err = readBindings(credentials)
+		if err != nil {
+			return err
+		}
 	}
 	pool, err := db.DB()
 	if err != nil {
@@ -185,7 +201,10 @@ func (r *Runtime) supervise(ctx context.Context, db *gorm.DB, entry, dir string,
 	}
 	defer conn.Close()
 	var locked bool
-	const slot = "hashtext('multirag:standalone:whatsapp'),hashtext(current_schema())"
+	slot := "hashtext('multirag:standalone:whatsapp'),hashtext(current_schema())"
+	if configured != nil {
+		slot = "hashtext('multirag:standalone:bots'),hashtext(current_schema())"
+	}
 	err = conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock("+slot+")").Scan(&locked)
 	if err != nil || !locked {
 		return err
@@ -197,21 +216,35 @@ func (r *Runtime) supervise(ctx context.Context, db *gorm.DB, entry, dir string,
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	g, stop, err := launchGateway(ctx, entry, dir)
-	if err != nil {
-		return err
-	}
-	defer stop()
-	r.serve = g.serve(handle)
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go func() {
-		select {
-		case <-g.done:
-			cancel()
-		case <-child.Done():
+	if configured == nil {
+		g, stop, err := launchGateway(child, entry, dir)
+		if err != nil {
+			return err
 		}
-	}()
+		defer stop()
+		r.serve = g.serve(handle)
+		go func() {
+			select {
+			case <-g.done:
+				cancel()
+			case <-child.Done():
+			}
+		}()
+	} else {
+		r.serve = func(ctx context.Context, a core.Account, publish func(core.Snapshot)) error {
+			b := configured[a.ChannelID]
+			if !b.matches(a) {
+				return errCredentials
+			}
+			ch, err := buildChannel(b)
+			if err != nil {
+				return err
+			}
+			return runBot(ctx, db, a, ch, publish, handle)
+		}
+	}
 	r.run(child, func(q context.Context) ([]core.Account, error) {
 		if err := conn.PingContext(q); err != nil {
 			cancel()
@@ -221,7 +254,17 @@ func (r *Runtime) supervise(ctx context.Context, db *gorm.DB, entry, dir string,
 			cancel()
 			return nil, err
 		}
-		return dao.WhatsAppAccounts(q, db, "")
+		rows, err := dao.ChannelAccounts(q, db, "")
+		if err != nil {
+			return nil, err
+		}
+		wanted := rows[:0]
+		for _, a := range rows {
+			if (a.Provider == "whatsapp") == (configured == nil) {
+				wanted = append(wanted, a)
+			}
+		}
+		return wanted, nil
 	})
 	if ctx.Err() == nil {
 		return errGateway

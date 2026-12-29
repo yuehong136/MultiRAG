@@ -259,38 +259,42 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 		chunks = append(chunks, formatted)
 	}
 
-	// Build document info (matching Python doc.to_dict())
+	// Expose the same document fields as the REST document list.
+	var run any
+	if doc.Run != nil {
+		run = service.MapDocumentRunStatus(doc.Run)
+	}
 	timeFormat := "2006-01-02T15:04:05"
 	docInfo := map[string]interface{}{
-		"id":               doc.ID,
-		"thumbnail":        doc.Thumbnail,
-		"dataset_id":       doc.KbID,
-		"token_count":      doc.TokenNum,
-		"chunk_count":      doc.ChunkNum,
-		"kb_id":            doc.KbID,
-		"parser_id":        doc.ParserID,
-		"pipeline_id":      doc.PipelineID,
-		"parser_config":    doc.ParserConfig,
-		"source_type":      doc.SourceType,
-		"type":             doc.Type,
-		"created_by":       doc.CreatedBy,
-		"name":             doc.Name,
-		"location":         doc.Location,
-		"size":             doc.Size,
-		"token_num":        doc.TokenNum,
-		"chunk_num":        doc.ChunkNum,
+		"id":          doc.ID,
+		"thumbnail":   doc.Thumbnail,
+		"dataset_id":  doc.KbID,
+		"token_count": doc.TokenNum,
+		"chunk_count": doc.ChunkNum,
+
+		"chunk_method":  doc.ParserID,
+		"pipeline_id":   doc.PipelineID,
+		"parser_config": doc.ParserConfig,
+		"source_type":   doc.SourceType,
+		"type":          doc.Type,
+		"created_by":    doc.CreatedBy,
+		"name":          doc.Name,
+		"location":      doc.Location,
+		"size":          doc.Size,
+
 		"progress":         utility.JSONFloat64(doc.Progress),
 		"progress_msg":     doc.ProgressMsg,
 		"process_begin_at": utility.FormatTimeToString(doc.ProcessBeginAt, timeFormat),
 		"process_duration": doc.ProcessDuration,
 		"content_hash":     doc.ContentHash,
 		"suffix":           doc.Suffix,
-		"run":              doc.Run,
-		"status":           doc.Status,
-		"create_time":      doc.CreateTime,
-		"create_date":      utility.FormatTimeToString(doc.CreateDate, timeFormat),
-		"update_time":      doc.UpdateTime,
-		"update_date":      utility.FormatTimeToString(doc.UpdateDate, timeFormat),
+
+		"run":         run,
+		"status":      doc.Status,
+		"create_time": doc.CreateTime,
+		"create_date": utility.FormatTimeToString(doc.CreateDate, timeFormat),
+		"update_time": doc.UpdateTime,
+		"update_date": utility.FormatTimeToString(doc.UpdateDate, timeFormat),
 	}
 
 	return &service.ListChunksResponse{

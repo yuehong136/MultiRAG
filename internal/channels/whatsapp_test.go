@@ -29,7 +29,7 @@ func TestWhatsAppGatewayPairingDeliveryAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	a := core.Account{TenantID: "owner", ChannelID: "chan", DialogID: "chat", Generation: 3, PrivateOnly: true}
+	a := core.Account{Provider: "whatsapp", TenantID: "owner", ChannelID: "chan", DialogID: "chat", Generation: 3, PrivateOnly: true}
 	var count atomic.Int32
 	r := newRuntime(g.serve(func(ctx context.Context, observed core.Account, m core.Message) (string, error) {
 		if a != observed || m.Text != "ping" || m.ID != "once" {

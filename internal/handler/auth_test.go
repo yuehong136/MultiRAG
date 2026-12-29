@@ -30,11 +30,7 @@ import (
 )
 
 // TestBetaAuthMiddleware_MissingHeader pins the no-header branch —
-// the middleware must short-circuit with 401/CodeUnauthorized and
-// must not call into UserService. The other branches (regular JWT
-// and beta token) require a live DB to resolve, so they are covered
-// by the cross-cutting TestBotRoutes_RequireAuth criterion in
-// bot_test.go.
+// the beta endpoints return a business error before any user lookup.
 func TestBetaAuthMiddleware_MissingHeader(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ah := &AuthHandler{userService: nil}
@@ -51,19 +47,12 @@ func TestBetaAuthMiddleware_MissingHeader(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	// Beta authentication returns 200 with a CodeUnauthorized body. Confirm the
-	// body shape matches the wire contract used by the rest of the
-	// bot handlers by decoding the JSON envelope and asserting the
-	// code field rather than just checking for a non-empty body.
 	var resp struct {
-		Code common.ErrorCode `json:"code"`
+		Code    common.ErrorCode
+		Message string
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v; body = %s", err, rec.Body.String())
-	}
-	if resp.Code != common.CodeUnauthorized {
-		t.Errorf("code = %d, want %d; body = %s",
-			resp.Code, common.CodeUnauthorized, rec.Body.String())
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Code != common.CodeDataError || resp.Message != "Authorization is not valid!" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(err, resp)
 	}
 }
 

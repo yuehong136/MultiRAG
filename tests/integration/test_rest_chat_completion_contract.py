@@ -133,6 +133,8 @@ def test_completion_rejections_never_invoke_provider_or_write(rest_chat_contract
     foreign = ctx.create_chat(credential="jwt" if credential == "api_key" else "api_key")
     other_session = ctx.request("POST", f"/chats/{foreign['id']}/sessions", credential="jwt" if credential == "api_key" else "api_key", json={}).json()["data"]["id"]
     before = ctx.snapshot()
+    missing_input = ctx.request("POST", "/chat/completions", credential=credential, json={"stream": stream})
+    assert missing_input.status_code == 200 and missing_input.json()["code"] == RetCode.ARGUMENT_ERROR
     for extra, expected in (
         ({"session_id": "missing"}, RetCode.DATA_ERROR),
         ({"chat_id": chat["id"], "session_id": "missing"}, RetCode.DATA_ERROR),
@@ -207,11 +209,11 @@ def test_related_questions_uses_real_beta_auth_and_controlled_model(rest_chat_co
     assert response.json()["data"] == ["related one", "related two"]
     assert len(ctx.provider["calls"]) == 1 and ctx.snapshot() == before
     response = ctx.request("POST", "/searchbots/related_questions", credential="beta", json={"industry": "search"})
-    assert response.status_code == 422 and len(ctx.provider["calls"]) == 1
+    assert response.status_code == 200 and response.json()["retcode"] == RetCode.DATA_ERROR and len(ctx.provider["calls"]) == 1
     ctx.runtime["invalid_beta"] = "invalid-fixture-beta"
     for credential in (None, "invalid_beta"):
         response = ctx.request("POST", "/searchbots/related_questions", credential=credential, json={"question": "contract"})
-        assert response.status_code == 401 and len(ctx.provider["calls"]) == 1
+        assert response.status_code == 200 and response.json() == {"code": RetCode.DATA_ERROR, "message": "Authorization is not valid!"} and len(ctx.provider["calls"]) == 1
         assert ctx.snapshot() == before
 
 

@@ -20,9 +20,10 @@ from copy import deepcopy
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal, Self
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -51,7 +52,7 @@ from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, chat_page, chat_size, first_page, require_unique_pagination, session_size
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
 from api.utils.tenant_utils import chat_model_type, ensure_tenant_model_id_for_params
 from common.constants import LLMType, RetCode, StatusEnum
@@ -68,6 +69,20 @@ class _ChatRoute(GenerationValidationRoute):
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
         handler = super().get_route_handler()
+        if self.path.endswith(("/chats/{chat_id}/sessions", "/chats/{chat_id}/sessions/{session_id}")) and self.methods.intersection({"POST", "PATCH", "DELETE"}):
+
+            async def session_body(request: Request) -> Response:
+                if (await request.body()).strip() == b"null":
+                    return _error("Session request must be an object", RetCode.ARGUMENT_ERROR)
+                try:
+                    return await handler(request)
+                except RequestValidationError as exc:
+                    if any(item["type"] == "json_invalid" for item in exc.errors()):
+                        return _error("Malformed JSON syntax: Missing commas/brackets or invalid encoding", RetCode.ARGUMENT_ERROR)
+                    raise
+
+            return session_body
+
         multipart = self.path.endswith("/chat/audio/transcription")
         if not multipart and not self.path.endswith("/chat/audio/speech"):
             return handler
@@ -223,8 +238,6 @@ class SessionCompletionRequest(GenerationParameters):
         if "messages" in self.model_fields_set:
             if not self.messages:
                 raise ValueError("`messages` must be a non-empty list.")
-        elif self.question is None:
-            raise ValueError("Either `messages` or `question` is required.")
         if self.session_id and self.conversation_id and self.session_id != self.conversation_id:
             raise ValueError("`session_id` and `conversation_id` must identify the same session.")
         if "pass_all_history" in (self.model_extra or {}):
@@ -779,13 +792,13 @@ async def create_chat(
     return await db.run_sync(_create)  # TODO(async-phase4)
 
 
-@router.get("/chats", summary="List chats", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/chats", summary="List chats", dependencies=[Depends(require_unique_pagination)])
 async def list_chats(
     id: str | None = Query(None, description="Chat ID filter"),
     name: str | None = Query(None, description="Chat name filter"),
     keywords: str | None = Query("", description="Keyword filter"),
-    page: int = Query(0, description="Page number; 0 disables pagination"),
-    page_size: int = Query(0, description="Items per page; 0 disables pagination", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: Annotated[int, Query(ge=0, description="Page number; 0 disables pagination"), BeforeValidator(chat_page)] = 0,
+    page_size: Annotated[int, Query(ge=0, le=REST_API_MAX_PAGE_SIZE, description="Items per page; 0 disables pagination"), BeforeValidator(chat_size)] = 0,
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     owner_ids: list[str] | None = Query(None, description="Filter active member tenant IDs; omitted selects all authorized tenants"),
@@ -793,6 +806,10 @@ async def list_chats(
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(async_current_user),
 ) -> Response:
+    if orderby not in {"create_time", "update_time", "name"}:
+        return _error(f"invalid orderby field: {orderby}", RetCode.ARGUMENT_ERROR)
+    if (page - 1) * page_size > 2**63 - 1:
+        return _error("Invalid page offset", RetCode.ARGUMENT_ERROR)
     try:
         owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids if owner_ids is not None else owner_id)
     except PermissionError as exc:
@@ -1271,19 +1288,24 @@ async def create_session(
     return await db.run_sync(_create)  # TODO(async-phase4)
 
 
-@router.get("/chats/{chat_id}/sessions", summary="List chat sessions", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/chats/{chat_id}/sessions", summary="List chat sessions", dependencies=[Depends(require_unique_pagination)])
 async def list_sessions(
     chat_id: str,
     id: str | None = Query(None, description="Session ID filter"),
     name: str | None = Query(None, description="Session name filter"),
-    page: int = Query(1, description="Page number"),
-    page_size: int = Query(30, description="Items per page; 0 disables pagination", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: Annotated[int, Query(ge=1, description="Page number"), BeforeValidator(first_page)] = 1,
+    page_size: Annotated[int, Query(ge=0, le=REST_API_MAX_PAGE_SIZE, description="Items per page; 0 disables pagination"), BeforeValidator(session_size)] = 30,
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     user_id: str | None = Query(None, description="Session user ID filter"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ):
+    if orderby not in {"create_time", "update_time", "name"}:
+        return _error(f"invalid orderby field: {orderby}", RetCode.ARGUMENT_ERROR)
+    if (page - 1) * page_size > 2**63 - 1:
+        return _error("Invalid page offset", RetCode.ARGUMENT_ERROR)
+
     def _list(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
             return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
@@ -1339,7 +1361,7 @@ async def get_session(
 async def update_session(
     chat_id: str,
     session_id: str,
-    request: UpdateSessionRequest,
+    request: UpdateSessionRequest = Body(default_factory=UpdateSessionRequest),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
@@ -1349,8 +1371,6 @@ async def update_session(
 
         try:
             req = request.model_dump(exclude_unset=True)
-            if not req:
-                return _error("request body cannot be empty", RetCode.ARGUMENT_ERROR)
             if not ConversationService.query(s, id=session_id, dialog_id=chat_id):
                 return _error("session not found")
             if "message" in req or "messages" in req:
@@ -1371,7 +1391,7 @@ async def update_session(
                 req["name"] = name.strip()[:255]
 
             update_fields = {k: v for k, v in req.items() if k not in {"id", "dialog_id", "chat_id", "user_id"}}
-            if not ConversationService.update_by_id(s, session_id, update_fields):
+            if update_fields and not ConversationService.update_by_id(s, session_id, update_fields):
                 return _error("session not found")
             conv = ConversationService.get_by_id(s, session_id)
             if not conv:
@@ -1388,7 +1408,7 @@ async def update_session(
 async def delete_sessions(
     raw_request: Request,
     chat_id: str,
-    request: DeleteSessionsRequest,
+    request: DeleteSessionsRequest = Body(default_factory=DeleteSessionsRequest),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
     user: Principal = Depends(async_current_user),
@@ -1396,8 +1416,8 @@ async def delete_sessions(
     if not await db.run_sync(lambda s: _owned_chat_exists(s, tenant_id, chat_id)):  # TODO(async-phase4)
         return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
-    pairs = json.loads(await raw_request.body(), object_pairs_hook=list)
-    if len(pairs) != len(request.model_fields_set):
+    pairs = json.loads(await raw_request.body() or b"{}", object_pairs_hook=list)
+    if not isinstance(pairs, list) or len(pairs) != len(request.model_fields_set):
         return JSONResponse(status_code=400, content={"code": 400, "message": "Duplicate selector"})
 
     try:
@@ -1555,6 +1575,8 @@ async def session_completion(
     question = req.pop("question", None)
     files = req.pop("files", None)
     if raw_messages is None:
+        if question is None:
+            return _error("Either `messages` or `question` is required.", RetCode.ARGUMENT_ERROR)
         raw_messages = [{"role": "user", "content": question}]
     # A client may branch the conversation but cannot declare server-generated attachments.
     for message in raw_messages:
