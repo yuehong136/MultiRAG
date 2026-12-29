@@ -38,10 +38,12 @@ def test_token_chunker_splits_text_with_delimiters_and_children():
 
     chunks = _outputs(chunker)["chunks"]
     assert _outputs(chunker)["output_format"] == "chunks"
+    from common.token_utils import num_tokens_from_string
+
     assert chunks == [
-        {"text": "Intro##", "mom": "Intro##"},
-        {"text": "Body@@", "mom": "Body@@Child"},
-        {"text": "Child", "mom": "Body@@Child"},
+        {"text": "Intro", "mom": "Intro", "tk_nums": num_tokens_from_string("Intro")},
+        {"text": "Body@@", "mom": "Body@@Child", "tk_nums": num_tokens_from_string("Body@@")},
+        {"text": "Child", "mom": "Body@@Child", "tk_nums": num_tokens_from_string("Child")},
     ]
 
 

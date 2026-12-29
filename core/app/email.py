@@ -15,6 +15,7 @@ from timeit import default_timer as timer
 from typing import Any
 
 from common.constants import MAXIMUM_PAGE_NUMBER
+from common.float_utils import normalize_overlapped_percent
 from core.app.naive import chunk as naive_chunk
 from core.nlp import naive_merge, rag_tokenizer, tokenize_chunks
 from deepdoc.parser import HtmlParser, TxtParser
@@ -87,13 +88,16 @@ def chunk(
 
     _add_content(msg, msg.get_content_type())
 
-    sections = TxtParser.parser_txt("\n".join(text_txt)) + [(line, "") for line in HtmlParser.parser_txt("\n".join(html_txt), chunk_token_num=parser_config["chunk_token_num"]) if line]
+    sections = TxtParser.parser_txt("\n".join(text_txt), chunk_token_num=0, delimiter="") + [
+        (line, "") for line in HtmlParser.parser_txt("\n".join(html_txt), chunk_token_num=int(parser_config.get("chunk_token_num", 128))) if line
+    ]
 
     st = timer()
     chunks = naive_merge(
         sections,
         int(parser_config.get("chunk_token_num", 128)),
         parser_config.get("delimiter", "\n!?。；！？"),
+        normalize_overlapped_percent(parser_config.get("overlapped_percent", 0)),
     )
 
     main_res.extend(tokenize_chunks(chunks, doc, eng, None, language=lang))

@@ -5,6 +5,7 @@ from collections.abc import Iterator
 import pytest
 
 from agent.canvas import Graph
+from common.token_utils import num_tokens_from_string
 from core.flow.chunker.title_chunker import TitleChunker, TitleChunkerParam
 from core.flow.chunker.token_chunker import TokenChunker, TokenChunkerParam
 
@@ -58,11 +59,10 @@ async def test_title_to_token_keeps_chapter_output_when_raw_json_is_forwarded(gr
 @pytest.mark.parametrize(
     ("delimiters", "children", "want"),
     [
-        (["|"], [], ["a|b||c"]),
-        (["`|``||`", "."], [], ["a|", "b||", "c"]),
-        # naive_merge prefixes the merged paragraph with a newline. The
-        # child split preserves both the first segment and its parent verbatim.
-        (["."], ["|", "||"], ["\na|", "b||", "c"]),
+        (["|"], [], ["a|", "b||", "c"]),
+        (["`|``||`", "."], [], ["a", "b", "c"]),
+        (["."], ["|", "||"], ["a|", "b||", "c"]),
+        (["."], ["`|`", "`||`"], ["a", "b", "c"]),
     ],
 )
 async def test_token_custom_boundaries(graph: Graph, delimiters: list[str], children: list[str], want: list[str]) -> None:
@@ -74,7 +74,7 @@ async def test_token_custom_boundaries(graph: Graph, delimiters: list[str], chil
     assert "_ERROR" not in output
     assert [row["text"] for row in output["chunks"]] == want
     if children:
-        assert all(row["mom"] == "\na|b||c" for row in output["chunks"])
+        assert all(row["mom"] == "a|b||c" for row in output["chunks"])
 
 
 async def test_token_delimiter_respects_non_text(graph: Graph) -> None:
@@ -83,18 +83,18 @@ async def test_token_delimiter_respects_non_text(graph: Graph) -> None:
     rows = [{"text": "|||"}, {"text": "a|b"}, {"doc_type_kwd": "table", "text": "<td>a|b</td>"}]
     out = await TokenChunker(graph, "token", settings).invoke(name="note.pdf", output_format="json", json=rows)
     assert "_ERROR" not in out
-    assert [(row["text"], row["doc_type_kwd"]) for row in out["chunks"]] == [("a|", "text"), ("b", "text"), ("<td>a|b</td>", "table")]
+    assert [(row["text"], row["doc_type_kwd"]) for row in out["chunks"]] == [("a", "text"), ("b", "text"), ("<td>a|b</td>", "table")]
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("alpha section\n666\nbeta section", ["alpha section\n666", "\nbeta section"]),
-        ("666甲666666乙666", ["甲666", "乙666"]),
+        ("alpha section\n666\nbeta section", ["alpha section", "beta section"]),
+        ("666甲666666乙666", ["甲", "乙"]),
         ("unchanged", ["unchanged"]),
     ],
 )
-async def test_custom_delimiter_stays_with_previous_text(graph: Graph, text: str, expected: list[str]) -> None:
+async def test_custom_delimiter_removes_wrapped_boundaries(graph: Graph, text: str, expected: list[str]) -> None:
     settings = TokenChunkerParam()
     settings.delimiter_mode = "delimiter"
     settings.delimiters = ["`666`"]
@@ -107,11 +107,14 @@ def test_overlap_does_not_copy_pdf_tags_or_lose_source() -> None:
     from core.flow.chunker.token_chunker import _merge_text_chunks_by_token_size
 
     original = [
-        {"ck_type": "text", "text": "x@@1\t1\t2\t3\t4##", "tk_nums": 190, "_pdf_positions": [[1, 1, 2, 3, 4]]},
+        {"ck_type": "text", "text": "test " * 60 + "x@@1\t1\t2\t3\t4##", "tk_nums": 190, "_pdf_positions": [[1, 1, 2, 3, 4]]},
         {"ck_type": "text", "text": "y", "tk_nums": 10, "_pdf_positions": [[2, 1, 2, 3, 4]]},
     ]
-    result = _merge_text_chunks_by_token_size(original, 64, 50)
-    assert result[1]["text"] == "xy"
+    result = _merge_text_chunks_by_token_size(original, 62, 50)
+    assert len(result) == 2 and result[1]["text"].endswith("x\ny")
+    assert "@@" not in "".join(item["text"] for item in result)
+    assert result[1]["_pdf_positions"] == [[1, 1, 2, 3, 4], [2, 1, 2, 3, 4]]
+    assert all(item["tk_nums"] == num_tokens_from_string(item["text"]) <= 62 for item in result)
     assert original[1]["text"] == "y"
     merged = _merge_text_chunks_by_token_size(original, 1024, 0)
     assert merged[0]["_pdf_positions"] == [[1, 1, 2, 3, 4], [2, 1, 2, 3, 4]]
@@ -174,15 +177,20 @@ async def test_token_overlap_applies_to_text_and_structured_rows(graph: Graph, r
     text = await node.invoke(name="sample.txt", output_format="text", text=first + "\r\n\r\n" + second)
     assert "_ERROR" not in text
 
-    def suffix(value: str) -> str:
-        return value[int(len(value) * (100 - percent) / 100) :]
-
-    assert [row["text"] for row in text["chunks"]] == [first, suffix("\n" + first) + "\n\n" + second]
+    assert settings.overlapped_percent == percent
+    assert len(text["chunks"]) > 2
+    assert all(0 < num_tokens_from_string(row["text"]) <= 8 for row in text["chunks"])
+    assert text["chunks"][0]["text"].startswith(first[0])
+    assert text["chunks"][-1]["text"].endswith(second[-1])
+    assert len("".join(row["text"] for row in text["chunks"])) > len(first + second) + 2
     data = [{"text": first}, {"text": second}, {"text": "table", "doc_type_kwd": "table"}, {"text": "after"}, {"text": "image", "doc_type_kwd": "image", "img_id": "source"}, {"text": "last"}]
     parsed = await TokenChunker(graph, "json", settings).invoke(name="sample.pdf", output_format="json", json=data)
     assert "_ERROR" not in parsed
-    assert [row["text"] for row in parsed["chunks"]] == [first, suffix(first) + second, "table", "after", "image", "last"]
-    assert parsed["chunks"][4]["img_id"] == "source"
+    assert [row["text"] for row in parsed["chunks"][-4:]] == ["table", "after", "image", "last"]
+    assert parsed["chunks"][-2]["img_id"] == "source"
+    assert all(0 < num_tokens_from_string(row["text"]) <= 8 for row in parsed["chunks"])
+    assert len("".join(row["text"] for row in parsed["chunks"][:-4])) > len(first + second)
+    assert data[0]["text"] == first and data[1]["text"] == second
 
 
 async def test_token_budget_normalizes_blank_lines_and_keeps_punctuation(graph: Graph) -> None:
@@ -199,7 +207,8 @@ async def test_token_budget_normalizes_blank_lines_and_keeps_punctuation(graph: 
     settings.chunk_token_size = 8
     long = "U.S. and U.K. 中文" * 200 + "tail"
     result = await TokenChunker(graph, "text", settings).invoke(name="sample.txt", output_format="text", text=long)
-    assert [row["text"] for row in result["chunks"]] == [long]
+    assert "".join(row["text"] for row in result["chunks"]) == long
+    assert all(num_tokens_from_string(row["text"]) <= 8 for row in result["chunks"])
     text = "A!?乙；丙！丁。" * 80 + "end"
     result = await TokenChunker(graph, "text", settings).invoke(name="sample.txt", output_format="text", text=text)
     assert len(result["chunks"]) > 2
@@ -209,3 +218,30 @@ async def test_token_budget_normalizes_blank_lines_and_keeps_punctuation(graph: 
     assert [row["text"] for row in result["chunks"]] == ["alpha"]
     assert result["chunks"][0]["page_num_int"] == [7]
     assert source[0]["text"] == "alpha" + tag
+
+
+@pytest.mark.parametrize("fmt", ["text", "markdown", "json", "chunks"])
+async def test_token_lossless_long_unicode_input(graph: Graph, fmt: str) -> None:
+    settings = TokenChunkerParam()
+    settings.update({"chunk_token_size": 17, "delimiter_mode": "token_size", "delimiters": ["。", "!", "；"]})
+    sample = ("alpha. beta!中。🧪新闻；" * 400) + "tail"
+    payload = sample if fmt in {"text", "markdown"} else [{"text": sample}]
+    out = await TokenChunker(graph, "unicode", settings).invoke(name="source", output_format=fmt, **{fmt: payload})
+    assert "_ERROR" not in out
+    assert len(out["chunks"]) > 100
+    assert all(0 < num_tokens_from_string(row["text"]) <= 17 for row in out["chunks"])
+    assert "".join(row["text"] for row in out["chunks"]) == sample
+
+
+async def test_token_chapters_and_child_position_slices(graph: Graph) -> None:
+    settings = TokenChunkerParam()
+    settings.update({"chunk_token_size": 128, "overlapped_percent": 20, "children_delimiters": ["`||`"]})
+    source = [{"text": "甲甲||乙乙", "positions": [[i, 1, 3, 4, 5] for i in range(1, 5)]}, {"text": "second chapter"}]
+    out = await TokenChunker(graph, "chapters", settings).invoke(name="source.txt", output_format="chunks", chunks=source)
+    assert "_ERROR" not in out
+    rows = out["chunks"]
+    assert [item["text"] for item in rows] == ["甲甲", "乙乙", "second chapter"]
+    assert [item["mom"] for item in rows] == [source[0]["text"], source[0]["text"], source[1]["text"]]
+    assert all(item["tk_nums"] == num_tokens_from_string(item["text"]) for item in rows)
+    assert rows[0]["page_num_int"] == [1, 2] and rows[1]["page_num_int"] == [3, 4]
+    assert len(source[0]["positions"]) == 4

@@ -17,6 +17,8 @@
 import re
 from typing import Any
 
+from core.nlp.delim import DelimiterPattern, compile_delimiter_pattern, normalize_text_newlines
+
 
 def _get_fence_marker(line: str) -> tuple[str, int] | None:
     match = re.match(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})(?:.*)$", line)
@@ -78,13 +80,8 @@ class RAGFlowMarkdownParser:
 
 class MarkdownElementExtractor:
     def __init__(self, markdown_content: str) -> None:
-        self.markdown_content = markdown_content
-        self.lines = markdown_content.split("\n")
-
-    def get_delimiters(self, delimiters: str) -> str:
-        toks = re.findall(r"`([^`]+)`", delimiters)
-        toks = sorted(set(toks), key=lambda x: -len(x))
-        return "|".join(re.escape(t) for t in toks if t)
+        self.markdown_content = normalize_text_newlines(markdown_content)
+        self.lines = self.markdown_content.split("\n")
 
     @staticmethod
     def _table_cells(line: str) -> list[str]:
@@ -156,7 +153,7 @@ class MarkdownElementExtractor:
                 merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         return merged
 
-    def _extract_delimited_elements(self, text: str, delimiters: str, include_meta: bool) -> list[str] | list[dict[str, Any]]:
+    def _extract_delimited_elements(self, text: str, delimiters: DelimiterPattern, include_meta: bool) -> list[str] | list[dict[str, Any]]:
         sections: list[tuple[str, int, int]] = []
         ranges = self._protected_ranges(text)
         protected_idx = 0
@@ -189,12 +186,12 @@ class MarkdownElementExtractor:
             sections.append((content, start, end))
             header_start = len(sections)
 
-        for match in re.finditer(delimiters, text):
+        for match in delimiters.regex.finditer(text):
             while protected_idx < len(ranges) and ranges[protected_idx][1] <= match.start():
                 protected_idx += 1
             if protected_idx < len(ranges) and match.end() > ranges[protected_idx][0]:
                 continue
-            append_section(last_end, match.start())
+            append_section(last_end, match.start() if match[0] in delimiters.wrapped else match.end())
             last_end = match.end()
         append_section(last_end, len(text))
         if include_meta:
@@ -206,10 +203,7 @@ class MarkdownElementExtractor:
         sections = []
 
         i = 0
-        dels = ""
-        if delimiter:
-            dels = self.get_delimiters(delimiter)
-        if len(dels) > 0:
+        if dels := compile_delimiter_pattern(delimiter or ""):
             text = "\n".join(self.lines)
             return self._extract_delimited_elements(text, dels, include_meta)
         while i < len(self.lines):

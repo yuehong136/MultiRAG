@@ -1,59 +1,13 @@
-"""
-@project: multirag
-@Author：龙
-@file： txt_parser.py
-@date：2024/8/6 17:40
-@desc:
-"""
-
-import re
-
-from common.token_utils import num_tokens_from_string
+from core.nlp import naive_merge
 from deepdoc.parser.utils import get_text
 
 
 class RAGFlowTxtParser:
-    def __call__(self, fnm, binary=None, chunk_token_num=128, delimiter="\n!?;。；！？"):
-        txt = get_text(fnm, binary)
-        return self.parser_txt(txt, chunk_token_num, delimiter)
+    def __call__(self, fnm: str, binary: bytes | None = None, chunk_token_num: int = 128, delimiter: str = "\n!?;。；！？") -> list[list[str]]:
+        return self.parser_txt(get_text(fnm, binary), chunk_token_num, delimiter)
 
     @classmethod
-    def parser_txt(cls, txt, chunk_token_num=128, delimiter="\n!?;。；！？"):
+    def parser_txt(cls, txt: str, chunk_token_num: int = 128, delimiter: str = "\n!?;。；！？") -> list[list[str]]:
         if not isinstance(txt, str):
             raise TypeError("txt type should be str!")
-        cks = [""]
-        tk_nums = [0]
-        delimiter = delimiter.encode("utf-8").decode("unicode_escape").encode("latin1").decode("utf-8")
-
-        def add_chunk(t):
-            nonlocal cks, tk_nums, delimiter
-            tnum = num_tokens_from_string(t)
-            if tk_nums[-1] > chunk_token_num:
-                cks.append(t)
-                tk_nums.append(tnum)
-            else:
-                if cks[-1]:
-                    cks[-1] += "\n" + t
-                else:
-                    cks[-1] += t
-                tk_nums[-1] += tnum
-
-        dels = []
-        s = 0
-        for m in re.finditer(r"`([^`]+)`", delimiter, re.I):
-            f, t = m.span()
-            dels.append(m.group(1))
-            dels.extend(list(delimiter[s:f]))
-            s = t
-        if s < len(delimiter):
-            dels.extend(list(delimiter[s:]))
-        dels = [re.escape(d) for d in dels if d]
-        dels = [d for d in dels if d]
-        dels = "|".join(dels)
-        secs = re.split(r"(%s)" % dels, txt)
-        for sec in secs:
-            if re.match(f"^{dels}$", sec):
-                continue
-            add_chunk(sec)
-
-        return [[c, ""] for c in cks]
+        return [[text, ""] for text in naive_merge(txt, chunk_token_num, delimiter)]

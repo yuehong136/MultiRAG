@@ -228,7 +228,7 @@ def test_literal_child_delimiters_and_disable_reach_builtin_reader() -> None:
         return chunk("sample.txt", text.encode(), parser_config=config, callback=lambda *a, **kw: None)
 
     children = parse(True)
-    assert [row["content_with_weight"].strip() for row in children] == ["第一条。", "第二条*", "第三条@@", "第四条."]
+    assert [row["content_with_weight"].strip() for row in children] == ["第一条。", "第二条*", "第三条", "第四条."]
     assert all(row["mom_with_weight"].strip() == text for row in children)
     original = parse(False)
     assert [row["content_with_weight"].strip() for row in original] == [text]
@@ -246,10 +246,10 @@ def test_explicit_disable_clears_legacy_flat_and_nested_values() -> None:
 
 
 @pytest.mark.parametrize("delimiter", ["\n", r"\n"])
-def test_newline_child_delimiters_split_the_same_text(delimiter: str) -> None:
+def test_newline_child_delimiters_only_match_literal_values(delimiter: str) -> None:
     from core.app.naive import chunk
 
     config = {"chunk_token_num": 512, "delimiter": "。", "enable_children": True, "children_delimiter": delimiter}
     children = chunk("sample.txt", "第一条\n第二条".encode(), parser_config=config, callback=lambda *a, **kw: None)
-    assert [row["content_with_weight"].strip() for row in children] == ["第一条", "第二条"]
+    assert [row["content_with_weight"].strip() for row in children] == (["第一条", "第二条"] if delimiter == "\n" else ["第一条\n第二条"])
     assert all(row["mom_with_weight"].strip() == "第一条\n第二条" for row in children)
