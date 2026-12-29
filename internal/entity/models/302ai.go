@@ -23,6 +23,7 @@ func NewAI302Model(urls map[string]string, suffix URLSuffix) *AI302Model {
 	suffix.DocumentParse = strings.Trim(strings.TrimSpace(suffix.DocumentParse), "/")
 	suffix.Task = strings.Trim(strings.TrimSpace(suffix.Task), "/")
 	driver := newOpenAIChatDriver(urls, suffix, "302ai", ai302ChatBody)
+	driver.parser = OpenAIParserConfig
 	driver.accept = "application/json"
 	driver.streamIdleTimeout = 60 * time.Second
 	driver.strictStream, driver.terminalWithoutDelta = true, true

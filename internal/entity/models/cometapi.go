@@ -17,6 +17,7 @@ type CometAPIModel struct{ *openAIChatDriver }
 
 func NewCometAPIModel(urls map[string]string, suffix URLSuffix) *CometAPIModel {
 	d := newOpenAIChatDriver(urls, suffix, "cometapi", cometAPIChatBody)
+	d.parser = OpenAIParserConfig
 	d.optionalDiscoveryKey = true
 	d.waitForStreamEOF = true
 	return &CometAPIModel{d}
@@ -32,7 +33,7 @@ func cometAPIChatBody(name string, messages []Message, config *ChatConfig, strea
 func (c *CometAPIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 
-	return embedHTTPWithConfig(c.httpClient, c.BaseURL, c.URLSuffix.Embedding, name, texts, api, config)
+	return embedHTTPWithConfig(c.httpClient, c.BaseURL, c.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{usage: modelUsage})
 }
 
 func (c *CometAPIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {

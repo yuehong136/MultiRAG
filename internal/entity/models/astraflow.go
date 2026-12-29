@@ -12,6 +12,7 @@ type AstraflowModel struct{ *openAIChatDriver }
 
 func NewAstraflowModel(urls map[string]string, suffix URLSuffix) *AstraflowModel {
 	d := newOpenAIChatDriver(urls, suffix, "astraflow", hostedChatBody)
+	d.parser = OpenAIParserConfig
 	d.reasoningAlias, d.strictDiscovery, d.strictStream = true, true, true
 	d.streamIdleTimeout = 60 * time.Second
 	d.reasoningFallback = true

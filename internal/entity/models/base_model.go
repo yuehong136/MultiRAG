@@ -27,6 +27,9 @@ func newJSONPostRequest(ctx context.Context, url string, apiConfig *APIConfig, r
 		return nil, fmt.Errorf("invalid model endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if reqBody["stream"] == true {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	if apiConfig != nil && apiConfig.APIKey != nil {
 		if key := strings.TrimSpace(*apiConfig.APIKey); key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
@@ -40,6 +43,17 @@ func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APICon
 	if err != nil {
 		return nil, err
 	}
+	resp, err := b.send(req)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// send keeps the configured transport and the caller's cancellation deadline.
+// On failures neither provider bodies nor credential-bearing URLs leave the driver.
+func (b *BaseModel) send(req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -57,7 +71,7 @@ func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APICon
 		resp.Body.Close()
 		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 func (b *BaseModel) doStreamRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any, handler func(io.Reader) error) error {

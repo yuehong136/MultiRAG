@@ -17,6 +17,7 @@ type DeepInfraModel struct{ *openAIChatDriver }
 
 func NewDeepInfraModel(urls map[string]string, suffix URLSuffix) *DeepInfraModel {
 	d := newOpenAIChatDriver(urls, suffix, "deepinfra", deepInfraChatBody)
+	d.parser = OpenAIParserConfig
 	d.waitForStreamEOF = true
 	d.optionalDiscoveryKey = true
 	return &DeepInfraModel{d}

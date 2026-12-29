@@ -18,6 +18,7 @@ type NVIDIAModel struct{ *openAIChatDriver }
 
 func NewNVIDIAModel(baseURL map[string]string, suffix URLSuffix) *NVIDIAModel {
 	driver := newOpenAIChatDriver(baseURL, suffix, "NVIDIA", nvidiaChatBody)
+	driver.parser = OpenAIParserConfig
 	driver.splitReasoning = true
 	driver.optionalDiscoveryKey = true
 	driver.httpClient.CheckRedirect = rejectModelRedirect

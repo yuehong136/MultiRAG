@@ -17,10 +17,10 @@
 package models
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"strings"
@@ -30,17 +30,17 @@ import (
 
 // SiliconFlowModel implements ModelDriver for SiliconFlow.
 type SiliconFlowModel struct {
-	BaseURL    map[string]string
-	URLSuffix  URLSuffix
-	httpClient *http.Client // Reusable HTTP client with connection pool
+	BaseURL   map[string]string
+	URLSuffix URLSuffix
+	BaseModel
 }
 
 // NewSiliconFlowModel creates a new SiliconFlow model instance.
 func NewSiliconFlowModel(baseURL map[string]string, urlSuffix URLSuffix) *SiliconFlowModel {
 	return &SiliconFlowModel{
-		BaseURL:    maps.Clone(baseURL),
-		URLSuffix:  urlSuffix,
-		httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
+		BaseURL:   maps.Clone(baseURL),
+		URLSuffix: urlSuffix,
+		BaseModel: BaseModel{httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}},
 	}
 }
 
@@ -98,37 +98,27 @@ func (m *SiliconFlowModel) ChatWithMessages(ctx context.Context, modelName strin
 	if err != nil {
 		return nil, err
 	}
-	jsonData, err := json.Marshal(reqBody)
+	body, err := m.doRequest(requestContext(apiConfig), url, apiConfig, reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+		return nil, err
 	}
-
-	req, err := http.NewRequestWithContext(requestContext(apiConfig), "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*apiConfig.APIKey))
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
-	}
-	if chatModelConfig.Tools != nil {
-		return decodeBoundToolResponse(resp.Body, apiConfig)
-	}
-	response, err := decodeLegacyChatWithTools(resp.Body, false)
+	defer body.Close()
+	response, err := HandleNonStreamingResponse(body, chatModelConfig.Tools != nil, OpenAIParserConfig)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
 	if err != nil {
 		return nil, err
+	}
+	if chatModelConfig.Tools != nil {
+		if _, err := validateBoundToolCalls(response.ToolCalls, chatModelConfig.Tools); err != nil {
+			return nil, err
+		}
+		if response.ReasoningContent != nil {
+			reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
+			response.ReasoningContent = &reason
+		}
+		return response, nil
 	}
 	thinking, answer := GetThinkingAndAnswer(&modelClass, response.Answer)
 	if response.ReasoningContent != nil && *response.ReasoningContent != "" {
@@ -173,30 +163,9 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(ctx context.Context, modelName
 	if err != nil {
 		return err
 	}
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(requestContext(apiConfig), "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*apiConfig.APIKey))
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
-	}
-
-	return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results, modelUsage)
+	return m.doStreamRequest(requestContext(apiConfig), url, apiConfig, reqBody, func(body io.Reader) error {
+		return HandleStreamingResponse(body, apiConfig, false, sender, results, modelUsage, OpenAIParserConfig)
+	})
 }
 
 // Embed returns indexed embeddings for a list of texts

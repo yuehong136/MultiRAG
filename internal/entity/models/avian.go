@@ -18,6 +18,7 @@ func NewAvianModel(urls map[string]string, suffix URLSuffix) *AvianModel {
 		base[region] = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(endpoint), "/"), "/v1")
 	}
 	d := newOpenAIChatDriver(base, suffix, "Avian", hostedChatBody)
+	d.parser = OpenAIParserConfig
 	d.reasoningAlias, d.strictStream, d.streamIdleTimeout = true, true, 60*time.Second
 	d.rootFinishReason = true
 	d.reasoningFallback = true

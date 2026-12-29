@@ -14,6 +14,7 @@ type FuturMixModel struct{ *openAIChatDriver }
 
 func NewFuturMixModel(urls map[string]string, suffix URLSuffix) *FuturMixModel {
 	d := newOpenAIChatDriver(urls, suffix, "futurmix", futurMixChatBody)
+	d.parser = OpenAIParserConfig
 	d.strictStream, d.terminalWithoutDelta, d.sseEvents = true, true, true
 	d.streamIdleTimeout = 60 * time.Second
 	d.httpClient.CheckRedirect = rejectModelRedirect

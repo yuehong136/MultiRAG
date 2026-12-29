@@ -2,8 +2,6 @@ package models
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"strings"
 
 	"multirag/internal/common"
@@ -14,7 +12,9 @@ type BaiduModel struct{ *openAIChatDriver }
 
 func NewBaiduModel(baseURL map[string]string, suffix URLSuffix) *BaiduModel {
 	d := newOpenAIChatDriver(baseURL, suffix, "BaiduYiyan", baiduChatBody)
+	d.parser = OpenAIParserConfig
 	d.waitForStreamEOF = true
+	d.requireToolDone = true
 	return &BaiduModel{d}
 }
 
@@ -58,23 +58,6 @@ func baiduChatBody(name string, messages []Message, config *ChatConfig, stream b
 }
 
 func (b *BaiduModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	api = api.withContext(ctx)
-
-	defer func() { reportChatUsage(modelUsage, api, reply, callErr) }()
-	if config != nil && config.Tools != nil {
-		local, cancel := modelCallConfig(ctx, api)
-		defer cancel()
-		body, err := baiduChatBody(name, messages, config, false)
-		if err != nil {
-			return nil, err
-		}
-		response, err := b.request(http.MethodPost, b.URLSuffix.Chat, local, body)
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		return decodeBoundToolResponse(response.Body, local)
-	}
 	response, err := b.openAIChatDriver.ChatWithMessages(ctx, name, messages, api, config, modelUsage)
 	if err != nil {
 		return nil, err
@@ -99,27 +82,3 @@ func (b *BaiduModel) Rerank(ctx context.Context, name *string, query string, tex
 }
 
 var _ ModelDriver = (*BaiduModel)(nil)
-
-func (b *BaiduModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	api = api.withContext(ctx)
-
-	resetToolStream(config, modelUsage)
-	if config == nil || config.Tools == nil {
-		return b.openAIChatDriver.ChatStreamlyWithSender(ctx, name, messages, api, config, modelUsage, sender)
-	}
-	if sender == nil {
-		return fmt.Errorf("model stream sender is required")
-	}
-	local, cancel := modelStreamConfig(ctx, api)
-	defer cancel()
-	body, err := baiduChatBody(name, messages, config, true)
-	if err != nil {
-		return err
-	}
-	response, err := b.request(http.MethodPost, b.URLSuffix.Chat, local, body)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	return readIndexedToolStream(response.Body, local, true, sender, config, modelUsage)
-}

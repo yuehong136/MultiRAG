@@ -23,7 +23,9 @@ import (
 // openAIChatDriver shares the HTTP and response contract of the hosted chat providers.
 type openAIChatDriver struct {
 	*DummyModel
-	httpClient              *http.Client
+	BaseModel
+	parser                  ParserConfig
+	requireToolDone         bool
 	provider                string
 	buildBody               func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)
 	splitReasoning          bool
@@ -54,7 +56,7 @@ func hostedModelTransport() http.RoundTripper { return utility.GetSSRFHTTPClient
 func localModelTransport() http.RoundTripper  { return utility.GetSchemeSafeHTTPClient().Transport }
 
 func newOpenAIChatDriver(baseURL map[string]string, suffix URLSuffix, provider string, buildBody func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)) *openAIChatDriver {
-	return &openAIChatDriver{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}, provider: provider, buildBody: buildBody}
+	return &openAIChatDriver{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), BaseModel: BaseModel{httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}}, provider: provider, buildBody: buildBody}
 }
 func (d *openAIChatDriver) Name() string { return d.provider }
 
@@ -125,7 +127,7 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	}
 	req, err := http.NewRequestWithContext(requestContext(config), method, joinModelURL(baseURL, suffix), reader)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid model endpoint")
 	}
 	if key != "" {
 		if d.authHeader != "" {
@@ -143,15 +145,7 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	if fields, ok := body.(map[string]interface{}); ok && fields["stream"] == true {
 		req.Header.Set("Accept", "text/event-stream")
 	}
-	resp, err := d.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("openai-compatible request: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("openai-compatible request failed (HTTP %d)", resp.StatusCode)
-	}
-	return resp, nil
+	return d.send(req)
 }
 
 // A missing usage object means the provider did not report counts.
@@ -294,7 +288,13 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if len(message.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") && !reasoningOnly {
 		return nil, fmt.Errorf("openai-compatible: no text answer")
 	}
-	usage := extractUsageFromMap(result.Usage)
+	usage, err := parseChatUsage(result.Usage, d.parser.ResponseParser)
+	if err != nil {
+		return nil, err
+	}
+	if err := requestContext(local).Err(); err != nil {
+		return nil, err
+	}
 	if d.provider == "stepfun" && usage != nil && usage.TotalTokens == 0 {
 		usage = nil
 	}
@@ -324,6 +324,9 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 	body, err := d.buildBody(name, messages, config, true)
 	if err != nil {
 		return err
+	}
+	if d.parser.RequestStreamUsage {
+		body["stream_options"] = map[string]bool{"include_usage": true}
 	}
 	var active func()
 	if d.streamIdleTimeout > 0 {
@@ -358,8 +361,9 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		case "openai", "RAGcon", "xiaomi":
 			return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
 		}
-		decoder := legacyChatDecoder{boundTools: boundToolNames(config.Tools), compatible: d}
-		return decoder.stream(resp.Body, apiConfig, false, sender, results, modelUsage)
+		decoder := d.parser.streamDecoder(config)
+		decoder.compatible = d
+		return decoder.stream(resp.Body, apiConfig, d.requireToolDone, sender, results, modelUsage)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -452,9 +456,17 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 			}
 		}
 		// The usage-only event normally follows the last content delta.
-		usage.accept(event.wireUsage)
+		counts, err := parseChatUsage(event.Usage, d.parser.StreamParser)
+		if err != nil {
+			return err
+		}
+		usage.record(event.id(), counts)
 		if len(event.Choices) == 0 {
 			if d.rootFinishReason && event.FinishReason != nil && *event.FinishReason != "" {
+				if waitForUsage {
+					finished = true
+					continue
+				}
 				return complete()
 			}
 			if len(event.Usage) > 0 && string(event.Usage) != "null" {
