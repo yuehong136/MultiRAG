@@ -4,11 +4,14 @@ import asyncio
 import base64
 import datetime
 import re
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 import xxhash
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, StrictInt, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,7 +42,30 @@ from core.app.tag import label_question
 from core.nlp import search
 from core.prompts.generator import cross_languages, keyword_extraction
 
-router = APIRouter()
+
+class _ChunkRoute(APIRoute):
+    """Expose list type errors for chunk creation without reflecting request values."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        if "POST" not in self.methods or not self.path.endswith("/documents/{document_id}/chunks"):
+            return handler
+
+        async def create(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                for item in exc.errors():
+                    loc = item["loc"]
+                    if len(loc) >= 2 and loc[0] == "body" and loc[1] in {"important_keywords", "questions", "tag_kwd"}:
+                        validation = "is required to be a list" if len(loc) == 2 else "must be a list of strings"
+                        return get_error_data_result(retmsg=f"`{loc[1]}` {validation}")
+                raise
+
+        return create
+
+
+router = APIRouter(route_class=_ChunkRoute)
 
 
 class Chunk(BaseModel):

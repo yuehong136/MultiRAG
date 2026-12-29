@@ -65,11 +65,15 @@ def test_keyword_question_tag_types_and_update_roundtrip(rest_chunk_contract: Re
             # Native keyword/question reads normalize empty search terms.
             persisted = [] if field in {"important_keywords", "questions"} and values == [""] else expected
             assert response.json()["data"]["chunks"][0][field] == persisted
-        for invalid in ([1], "alpha", 123):
+        for invalid in ([1], ["ok", None], ["ok", False], "alpha", 123):
             before = ctx.snapshot()
             for method, path, payload in (("POST", ctx.path, {"content": "invalid", field: invalid}), ("PATCH", ctx.path + "/" + chunk["id"], {field: invalid})):
                 response = ctx.request(method, path, json=payload)
-                assert response.status_code == 422, (field, invalid, response.text)
+                if method == "POST":
+                    message = "must be a list of strings" if isinstance(invalid, list) else "is required to be a list"
+                    assert response.status_code == 200 and response.json() == {"code": 102, "message": f"`{field}` {message}"}
+                else:
+                    assert response.status_code == 422, (field, invalid, response.text)
                 assert ctx.snapshot() == before
         patch = {field: ["updated", "updated"]}
         assert ctx.request("PATCH", ctx.path + "/" + chunk["id"], json=patch).json()["code"] == 0

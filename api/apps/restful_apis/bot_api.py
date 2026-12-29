@@ -6,12 +6,13 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import aclosing
 from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,7 +68,27 @@ from core.app.tag import label_question
 from core.prompts.generator import cross_languages, keyword_extraction
 from core.prompts.template import load_prompt
 
-router = APIRouter()
+
+class _BotRoute(APIRoute):
+    """Report invalid share credentials without invalidating a browser session."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        if not any(dep.call in (beta_token_required, async_beta_token_required) for dep in self.dependant.dependencies):
+            return handler
+
+        async def shared(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except SDKAuthError:
+                response = get_error_data_result(retcode=RetCode.DATA_ERROR, retmsg="Authorization is not valid!")
+                response.headers["Cache-Control"] = "no-store"
+                return response
+
+        return shared
+
+
+router = APIRouter(route_class=_BotRoute)
 attachment_router = APIRouter(route_class=DocumentFileRoute)
 image_router = APIRouter(route_class=ImageReadRoute)
 
@@ -201,7 +222,7 @@ class SearchBotRetrievalTestRequest(BaseModel):
 
 
 class SearchBotRelatedQuestionsRequest(BaseModel):
-    question: str
+    question: str = ""
     search_id: str | None = ""
 
 

@@ -354,6 +354,11 @@ func TestChunkHandlerAddChunkValidatesListFields(t *testing.T) {
 			wantMsg: "`important_keywords` is required to be a list",
 		},
 		{
+			name: "keyword element type", body: `{"content":"chunk body","important_keywords":["ok",1]}`, wantMsg: "`important_keywords` must be a list of strings",
+		},
+		{name: "question element type", body: `{"content":"chunk body","questions":["ok",null]}`, wantMsg: "`questions` must be a list of strings"},
+		{name: "question null", body: `{"content":"chunk body","questions":null}`, wantMsg: "`questions` is required to be a list"},
+		{
 			name:    "tag kwd element type",
 			body:    `{"content":"chunk body","tag_kwd":[1]}`,
 			wantMsg: "`tag_kwd` must be a list of strings",
@@ -385,7 +390,7 @@ func TestChunkHandlerAddChunkValidatesListFields(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 				t.Fatal(err)
 			}
-			if resp["message"] != tt.wantMsg {
+			if w.Code != 200 || resp["code"] != float64(common.CodeDataError) || resp["message"] != tt.wantMsg {
 				t.Fatalf("message = %v, want %q", resp["message"], tt.wantMsg)
 			}
 		})
