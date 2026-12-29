@@ -793,6 +793,71 @@ def test_embedding_authorization_and_indexed_switch_real_sql(contracts: dict[str
     assert stored(env, dataset)["embd_id"] == before["embd_id"]
 
 
+@pytest.mark.parametrize("backend", ["elasticsearch", "opensearch"])
+def test_pagerank_accepts_only_a_confirmed_missing_tenant_index(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
+    import inspect
+    import logging
+    from types import SimpleNamespace
+
+    from elasticsearch import NotFoundError as ESNotFoundError
+    from opensearchpy import NotFoundError as OSNotFoundError
+
+    from core.utils.es_conn import ESConnection
+    from core.utils.opensearch_conn import OSConnection
+
+    env = contracts
+    dataset = env["datasets"][0]
+    (index,) = dataset_api_service.search.index_name(env["users"][0])
+    es = backend == "elasticsearch"
+    factory = ESConnection if es else OSConnection
+    store = object.__new__(inspect.getclosurevars(factory).nonlocals["cls"])
+    store.logger = logging.getLogger(__name__)
+
+    def missing(name: str, kind: str = "index_not_found_exception", status: int = 404) -> Exception:
+        body = {"status": status, "error": {"type": kind, "index": name}}
+        if es:
+            return ESNotFoundError(kind, meta=SimpleNamespace(status=status), body=body)
+        return OSNotFoundError(status, kind, body)
+
+    outcome: Exception | dict[str, Any] = missing(index)
+    writes: list[dict[str, Any]] = []
+
+    def write(**kwargs: Any) -> dict[str, Any]:
+        writes.append(kwargs)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    client = SimpleNamespace(update_by_query=write)
+    if es:
+        store.es = client
+    else:
+        store.os = client
+    monkeypatch.setattr(settings, "docStoreConn", store)
+    monkeypatch.setenv("DOC_ENGINE", backend)
+    for rank in (17, 0):
+        api(env, "PUT", "/datasets/" + dataset, {"pagerank": rank})
+        assert stored(env, dataset)["pagerank"] == rank
+        assert writes[-1]["index"] in (index, [index])
+    # The same 404 must not acknowledge arbitrary writes to other fields.
+    assert store.update({"kb_id": dataset}, {"content_with_weight": "new"}, index, dataset) is False
+
+    before = sql_state(env)
+    for outcome in (
+        missing(index + "_foreign"),
+        missing(index, "document_missing_exception"),
+        missing(index, status=403),
+        RuntimeError("index_not_found_exception"),
+        ConnectionError("network unavailable"),
+        {"timed_out": True, "failures": [], "total": 0, "updated": 0, "noops": 0, "version_conflicts": 0},
+        {"timed_out": False, "failures": [{}], "total": 1, "updated": 0, "noops": 0, "version_conflicts": 0},
+        {"timed_out": False, "failures": [], "total": 1, "updated": 0, "noops": 0, "version_conflicts": 1},
+    ):
+        attempt = request_api(env, "PUT", "/datasets/" + dataset, credential=env["keys"][0], payload={"pagerank": 52, "description": "must roll back"})
+        assert attempt.json() == {"code": 102, "message": "Internal server error"}, outcome
+        assert sql_state(env) == before
+
+
 @pytest.mark.parametrize("previous", [0, 17])
 def test_pagerank_lost_ack_restores_committed_dataset_only(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch, previous: int) -> None:
     env = contracts

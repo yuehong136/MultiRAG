@@ -1,7 +1,10 @@
 """Exercise the image chunker without loading OCR weights or contacting a provider."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from importlib.util import find_spec, module_from_spec
 from io import BytesIO
+from threading import Barrier, Event
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -11,6 +14,84 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from common.exceptions import TaskCanceledException
+
+
+def test_local_weights_load_only_on_fallback_and_retry_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from deepdoc import vision
+
+    calls = 0
+
+    class LocalOCR:
+        def __init__(self) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError("missing weights")
+
+        def __call__(self, image: Any) -> list[tuple[None, tuple[str, float]]]:
+            assert image.shape == (64, 64, 3)
+            return [(None, ("Local text produced after the weights become available.", 0.99))]
+
+    # Execute the real module body in its own namespace. The shared worker
+    # may already have imported picture while collecting unrelated tests.
+    monkeypatch.setattr(vision, "OCR", LocalOCR)
+    spec = find_spec("core.app.picture")
+    assert spec is not None and spec.loader is not None
+    picture = module_from_spec(spec)
+    spec.loader.exec_module(picture)
+    assert calls == 0
+
+    remote_text = "Usable PaddleOCR text from the tenant's selected model."
+    monkeypatch.setattr(picture, "db_connection", nullcontext)
+    monkeypatch.setattr(picture, "_try_paddleocr_image", Mock(side_effect=[remote_text, "", "   ", ""]))
+    image = BytesIO()
+    Image.new("RGB", (64, 64)).save(image, "PNG")
+
+    def read() -> str:
+        result = picture.chunk("page.png", image.getvalue(), "owner", "English")
+        assert len(result) == 1
+        return result[0]["content_with_weight"]
+
+    assert read() == remote_text
+    assert calls == 0
+    with pytest.raises(OSError, match="missing weights"):
+        read()
+    assert calls == 1
+    assert read() == read() == "Local text produced after the weights become available."
+    assert calls == 2
+
+
+def test_concurrent_image_workers_share_one_local_ocr_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.app import picture
+
+    workers = 8
+    start = Barrier(workers)
+    entered = Event()
+    release = Event()
+    # Avoid loading the real weights while retaining the declared OCR type.
+    instance = Mock(spec=picture.OCR)
+
+    def construct() -> Any:
+        entered.set()
+        assert release.wait(timeout=10)
+        return instance
+
+    constructor = Mock(side_effect=construct)
+    monkeypatch.setattr(picture, "OCR", constructor)
+    monkeypatch.setattr(picture, "_ocr", None)
+
+    def get_reader() -> Any:
+        start.wait(timeout=10)
+        return picture._get_ocr()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(get_reader) for _ in range(workers)]
+        try:
+            assert entered.wait(timeout=10)
+        finally:
+            release.set()
+        assert all(future.result(timeout=10) is instance for future in futures)
+    constructor.assert_called_once_with()
 
 
 @pytest.fixture

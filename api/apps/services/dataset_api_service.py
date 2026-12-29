@@ -43,6 +43,7 @@ from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from api.utils.validation_utils import reject_parser_extensions
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, TaskStatus
+from common.doc_store.search_metadata import SearchMetadata
 from common.metadata_config import apply_metadata_config, metadata_config_view
 from core.graphrag.persistence import GRAPH_KINDS, GraphRAGControlLease, GraphRAGLease, delete_rows, graph_rows, settled_io
 from core.graphrag.phase_markers import clear_phase_markers
@@ -364,7 +365,16 @@ def _sync_dataset_pagerank(tenant_id: str, dataset_id: str, rank: int) -> None:
     else:
         where["exists"] = PAGERANK_FLD
         fields = {"remove": PAGERANK_FLD}
-    if not settings.docStoreConn.update(where, fields, search.index_name(tenant_id), dataset_id):
+    # A tenant has no chunk index before the first ingestion. A generic
+    # false result may also mean a lost acknowledgement and must roll back.
+    store = settings.docStoreConn
+    indexes = search.index_name(tenant_id)
+    if isinstance(store, SearchMetadata):
+        (index,) = indexes
+        updated = store.update(where, fields, index, dataset_id, allow_missing_index=True)
+    else:
+        updated = store.update(where, fields, indexes, dataset_id)
+    if not updated:
         raise RuntimeError("Unable to update dataset pagerank")
 
 
