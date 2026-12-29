@@ -54,7 +54,7 @@ func (l *LocalAIModel) Rerank(ctx context.Context, name *string, query string, t
 func (l *LocalAIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
 	api = api.withContext(ctx)
 
-	names, err := listProviderModels(l.httpClient, l.BaseURL, l.URLSuffix.Models, api, false)
+	names, err := listProviderModels(l.httpClient, l.BaseURL, l.URLSuffix.Models, api)
 	return ParseListModel(api, l.Name(), names, err)
 }
 func (l *LocalAIModel) CheckConnection(ctx context.Context, api *APIConfig) error {

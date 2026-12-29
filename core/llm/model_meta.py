@@ -97,7 +97,7 @@ def endpoint(base_url: str) -> str:
 
 
 def identifier(value: Any) -> str:
-    if not isinstance(value, str) or not value or len(value) > 128 or value != value.strip() or "@" in value or any(ord(char) < 32 for char in value):
+    if not isinstance(value, str) or not value or len(value) > 128 or value != value.strip() or not value.isprintable():
         raise DiscoveryError("Invalid model identity in remote inventory")
     return value
 
@@ -375,6 +375,24 @@ class OpenAIAPICompatible(Base):
                 return result
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
+
+
+class Jina(OpenAIAPICompatible):
+    _FACTORY_NAME = "Jina"
+    _SUPPORTED = {"chat", "embedding", "rerank"}
+
+    def __init__(self, api_key: str, base_url: str = "") -> None:
+        super().__init__(api_key, base_url or "https://api.jina.ai/v1")
+
+
+class TongyiQianwen(OpenAIAPICompatible):
+    _FACTORY_NAME = "Tongyi-Qianwen"
+    _SUPPORTED = OpenAIAPICompatible._SUPPORTED | {"speech2text", "tts"}
+
+    def __init__(self, api_key: str, base_url: str = "") -> None:
+        if not access_token(api_key):
+            raise ValueError("Supply a Tongyi-Qianwen API key")
+        super().__init__(api_key, base_url)
 
 
 class NVIDIA(OpenAIAPICompatible):

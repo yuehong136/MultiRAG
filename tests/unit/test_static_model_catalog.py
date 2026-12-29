@@ -213,3 +213,15 @@ def test_ocr_specs_keep_registered_names_without_aliasing_different_versions() -
     assert specs["pp-ocrv5"].name == "paddleocr/pp-ocrv5"
     assert specs["pp-structurev3"].name == "paddleocr/pp-structurev3"
     assert specs["paddleocr-vl"].name == "paddlepaddle/paddleocr-vl"
+
+
+def test_internal_aliases_without_capabilities_do_not_create_public_models(client: TestClient, fixture_catalog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [factory("A", 1, ("callable", "chat", 8, False))])
+    spec = {"name": "reserved", "alias": ["callable"], "max_chars": 42, "model_types": []}
+    fixture_catalog.write_text(json.dumps([spec, {"name": "hidden", "model_types": []}]))
+    row = client.get(detail("callable")).json()["data"]
+    assert row["max_chars"] == 42 and row["model_types"] == ["chat"]
+    assert client.get(detail("hidden")).status_code == 404
+    static_model_catalog._load_specs.cache_clear()
+    fixture_catalog.write_text(json.dumps([{**spec, "public_spec": True}]))
+    assert client.get(CATALOG).status_code == 503

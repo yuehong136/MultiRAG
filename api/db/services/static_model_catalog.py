@@ -39,7 +39,8 @@ class CatalogEntry(BaseModel):
 
     name: StrictStr
     alias: list[StrictStr] = Field(default_factory=list)
-    model_types: list[StrictStr] = Field(min_length=1)
+    # Internal specs may record a name and aliases without claiming a capability.
+    model_types: list[StrictStr]
     max_tokens: Limit | None = None
     max_completion_tokens: Limit | None = None
     max_dimension: Limit | None = None
@@ -63,6 +64,7 @@ class ProviderOffer(BaseModel):
 
 
 class CatalogModel(CatalogEntry):
+    model_types: list[StrictStr] = Field(min_length=1)
     is_tools: bool
     providers: list[ProviderOffer]
 
@@ -73,6 +75,8 @@ def _load_specs() -> dict[str, CatalogEntry]:
     rows = TypeAdapter(list[CatalogEntry]).validate_json(path.read_bytes())
     index: dict[str, CatalogEntry] = {}
     for row in rows:
+        if row.public_spec and not row.model_types:
+            raise ValueError("A public specification needs at least one capability")
         for name in (row.name, *row.alias):
             key = name.lower()
             if not name or name.strip() != name or key in index:

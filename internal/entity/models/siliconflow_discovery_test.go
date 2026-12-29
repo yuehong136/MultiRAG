@@ -16,7 +16,7 @@ func TestSiliconFlowDiscoveryIdentityAndFailuresHTTP(t *testing.T) {
 		name, body string
 		want       []string
 	}{
-		{"owned", `{"data":[{"id":"org/raw","owned_by":"owner"},{"id":"plain"},{"id":"org/raw@revision","owned_by":"owner"}]}`, []string{"org/raw@owner", "plain", "org/raw@revision@owner"}},
+		{"owned", `{"data":[{"id":"org/raw","owned_by":"owner"},{"id":"plain"},{"id":"org/raw@revision","owned_by":"owner"}]}`, []string{"org/raw", "plain", "org/raw@revision"}},
 		{"empty", `{"data":[]}`, []string{}},
 		{"missing", `{}`, nil},
 		{"null", `{"data":null}`, nil},
@@ -97,7 +97,7 @@ func TestSiliconFlowDiscoveryReadBoundAndClose(t *testing.T) {
 				t.Fatalf("unclosed or unbounded discovery body: closed=%v, read=%d", body.closed, body.read)
 			}
 			if scenario == "success" {
-				if err != nil || !reflect.DeepEqual(names, []string{"raw@owner"}) {
+				if err != nil || !reflect.DeepEqual(names, []string{"raw"}) {
 					t.Fatal(names, err)
 				}
 			} else if err == nil || names != nil || scenario == "cancel" && !errors.Is(err, context.Canceled) {

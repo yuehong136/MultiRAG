@@ -181,7 +181,7 @@ func (m *SiliconFlowModel) ListModels(ctx context.Context, apiConfig *APIConfig)
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("siliconflow: model discovery API key is required")
 	}
-	names, err := listProviderModels(m.httpClient, m.BaseURL, m.URLSuffix.Models, apiConfig, true)
+	names, err := listProviderModels(m.httpClient, m.BaseURL, m.URLSuffix.Models, apiConfig)
 	return ParseListModel(apiConfig, m.Name(), names, err)
 }
 
