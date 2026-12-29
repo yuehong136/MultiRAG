@@ -36,6 +36,7 @@ from PIL import Image
 from pydantic import TypeAdapter, ValidationError
 from pypdf import PdfReader, PdfWriter
 
+from common import model_http
 from common.constants import MAXIMUM_PAGE_NUMBER, PADDLEOCR_DEFAULT_BASE_URL
 from common.ssrf_guard import assert_url_is_safe, pin_dns
 
@@ -184,6 +185,26 @@ def _uses_job_api(api_url: str) -> bool:
     return urlsplit(api_url).path.rstrip("/").endswith(_JOBS_PATH)
 
 
+def _deployment_endpoint(api_url: str) -> bool:
+    # Operator settings use the same jobs-path normalization as the parser.
+    base = os.getenv("PADDLEOCR_BASE_URL", "").strip()
+    configured = base or os.getenv("PADDLEOCR_API_URL", "").strip()
+    if not configured:
+        return False
+    return model_http.configured_endpoint(api_url, _normalize_endpoint(configured, bool(base)))
+
+
+def _normalize_endpoint(endpoint: str, explicit_base: bool) -> str:
+    parsed = urlsplit(endpoint)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.fragment:
+        raise ValueError("PaddleOCR endpoint must be an HTTP or HTTPS URL without user info or a fragment")
+    path = parsed.path.rstrip("/")
+    # Existing explicit synchronous endpoints keep their wire contract.
+    if not path.endswith(_JOBS_PATH) and (explicit_base or path in {"", "/api"} or parsed.hostname == urlsplit(PADDLEOCR_DEFAULT_BASE_URL).hostname):
+        path = f"{path.removesuffix('/api')}{_JOBS_PATH}"
+    return urlunsplit(parsed._replace(path=path))
+
+
 def _validated_inference_result(response_data: Any) -> dict[str, Any]:
     if not isinstance(response_data, dict) or type(response_data.get("errorCode")) is not int or response_data.get("errorCode") != 0 or not isinstance(response_data.get("result"), dict):
         raise RuntimeError("[PaddleOCR] invalid response format")
@@ -224,15 +245,7 @@ class PaddleOCRConfig:
             raise ValueError("PaddleOCR endpoints and access token must be strings")
         explicit_base = self.base_url.strip()
         explicit_endpoint = explicit_base or self.api_url.strip()
-        self.api_url = explicit_endpoint or PADDLEOCR_DEFAULT_BASE_URL
-        parsed_url = urlsplit(self.api_url)
-        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username is not None or parsed_url.fragment:
-            raise ValueError("PaddleOCR endpoint must be an HTTP or HTTPS URL without user info or a fragment")
-        path = parsed_url.path.rstrip("/")
-        # Existing explicit synchronous endpoints keep their wire contract.
-        if not path.endswith(_JOBS_PATH) and (explicit_base or path in {"", "/api"} or parsed_url.hostname == urlsplit(PADDLEOCR_DEFAULT_BASE_URL).hostname):
-            path = f"{path.removesuffix('/api')}{_JOBS_PATH}"
-        self.api_url = urlunsplit(parsed_url._replace(path=path))
+        self.api_url = _normalize_endpoint(explicit_endpoint or PADDLEOCR_DEFAULT_BASE_URL, bool(explicit_base))
         if explicit_endpoint and _uses_job_api(self.api_url) and not (self.access_token and self.access_token.strip()):
             raise ValueError("PaddleOCR Job API requires an access token")
         if any(not isinstance(value, bool) for value in (self.prettify_markdown, self.show_formula_number, self.visualize)):
@@ -556,7 +569,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
 
         # Send request
         try:
-            resp = requests.post(config.api_url, json=payload, headers=headers, timeout=config.request_timeout, allow_redirects=False)
+            resp = model_http.post(config.api_url, allow_private=_deployment_endpoint(config.api_url), json=payload, headers=headers, timeout=config.request_timeout, allow_redirects=False)
             if resp.status_code != 200:
                 raise RuntimeError(f"HTTP {resp.status_code}")
         except Exception as exc:
@@ -658,8 +671,9 @@ class PaddleOCRParser(RAGFlowPdfParser):
         if callback:
             callback(0.1, "[PaddleOCR] submitting job")
         try:
-            response = requests.post(
+            response = model_http.post(
                 config.api_url,
+                allow_private=_deployment_endpoint(config.api_url),
                 headers=headers,
                 data={"model": config.algorithm, "optionalPayload": json.dumps(payload)},
                 files={"file": (filename, data, content_type)},
@@ -678,7 +692,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
         interval = 3.0
         while True:
             try:
-                response = requests.get(poll_url, headers=headers, timeout=remaining(), allow_redirects=False)
+                response = model_http.get(poll_url, allow_private=_deployment_endpoint(config.api_url), headers=headers, timeout=remaining(), allow_redirects=False)
             except requests.RequestException as exc:
                 raise RuntimeError(f"[PaddleOCR] job status request failed: {type(exc).__name__}") from None
             status = self._job_data(response, "poll")
@@ -710,7 +724,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
     def _download_job_result(endpoint: str, result_url: str, remaining: Callable[[], float]) -> str:
         base = urlsplit(endpoint)
         current_url = result_url
-        with requests.Session() as session:
+        with model_http.ModelSession() as session:
             # Avoid forwarding ambient proxy, netrc and cookie credentials to storage.
             session.trust_env = False
             for hop in range(4):
@@ -719,6 +733,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
                     if target.scheme not in {"http", "https"} or not target.hostname or target.username is not None or target.fragment or len(current_url) > 8192:
                         raise ValueError("invalid URL")
                     trusted = (target.scheme, target.netloc.lower()) == (base.scheme, base.netloc.lower())
+                    session.allow_private = trusted and _deployment_endpoint(endpoint)
                     pin = nullcontext() if trusted else pin_dns(*assert_url_is_safe(current_url, allowed_schemes={"https"}))
                 except ValueError:
                     raise RuntimeError("[PaddleOCR] unsafe result URL") from None

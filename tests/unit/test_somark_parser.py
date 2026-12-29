@@ -281,7 +281,7 @@ def test_credential_scope_and_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(m, "assert_url_is_safe", lambda url: ("somark.ai", "8.8.8.8"))
     response = MagicMock(status_code=200)
     post = MagicMock(return_value=response)
-    monkeypatch.setattr(m.requests, "post", post)
+    monkeypatch.setattr(m.requests.Session, "post", staticmethod(post))
     model.api_key = "test"
     response.json.return_value = {"code": 1107, "message": "private-key"}
     assert model.check_available() == (False, "[SoMark] Invalid API key")
@@ -297,7 +297,7 @@ def test_private_deployment_requires_operator_configuration(monkeypatch: pytest.
     monkeypatch.delenv("SOMARK_BASE_URL", raising=False)
     parser = m.SoMarkParser("http://127.0.0.1:8100")
     head = MagicMock(return_value=MagicMock(status_code=200))
-    monkeypatch.setattr(m.requests, "head", head)
+    monkeypatch.setattr(m.requests.Session, "head", staticmethod(head))
     assert not parser.check_installation()[0] and not head.called
     monkeypatch.setenv("SOMARK_BASE_URL", parser.base_url)
     assert parser.check_installation()[0] and not head.call_args.kwargs["allow_redirects"]
@@ -308,7 +308,7 @@ def test_async_pdf_roundtrip_and_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(m.tempfile, "tempdir", str(tmp_path))
     model = SoMarkOcrModel({"somark_base_url": "http://localhost:8888"}, "example")
     monkeypatch.setenv("SOMARK_BASE_URL", model.base_url)
-    monkeypatch.setattr(m.requests, "head", lambda *args, **kwargs: MagicMock(status_code=200))
+    monkeypatch.setattr(m.requests.Session, "head", lambda *args, **kwargs: MagicMock(status_code=200))
     monkeypatch.setattr(m.time, "sleep", lambda _: None)
     sequence = iter(
         [
@@ -331,7 +331,7 @@ def test_async_pdf_roundtrip_and_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_pa
         response._content = json.dumps(next(sequence)).encode()
         return response
 
-    monkeypatch.setattr(m.requests, "post", post)
+    monkeypatch.setattr(m.requests.Session, "post", staticmethod(post))
     buf = BytesIO()
     Image.new("RGB", (300, 400), "white").save(buf, format="PDF", save_all=True, append_images=[Image.new("RGB", (300, 400), "blue")])
     if failure:
@@ -349,7 +349,7 @@ def test_async_pdf_roundtrip_and_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_pa
 def test_probe_deadline_bounds_polling_and_submission(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     parser = _make_parser()
     post = MagicMock()
-    monkeypatch.setattr(m.requests, "post", post)
+    monkeypatch.setattr(m.requests.Session, "post", staticmethod(post))
     with pytest.raises(m.SoMarkAPIError, match="timed out"):
         parser._poll_task("id", stop_at=m.time.monotonic() + 0.5)
     with pytest.raises(m.SoMarkAPIError, match="timed out"):

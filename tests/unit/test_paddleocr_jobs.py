@@ -50,8 +50,8 @@ def test_job_upload_poll_and_jsonl_preserve_algorithm_pages_and_credentials(algo
         calls.append({"url": url, **kwargs})
         return next(responses)
 
-    monkeypatch.setattr(paddle_module.requests, "post", post)
-    monkeypatch.setattr(paddle_module.requests, "get", get)
+    monkeypatch.setattr(paddle_module.model_http, "post", post)
+    monkeypatch.setattr(paddle_module.model_http, "get", get)
     monkeypatch.setattr(paddle_module.requests.Session, "get", lambda _session, url, **kwargs: get(url, **kwargs))
     monkeypatch.setattr(paddle_module, "assert_url_is_safe", lambda _url, **_kwargs: ("storage.example", "1.1.1.1"))
     monkeypatch.setattr(paddle_module.time, "sleep", lambda _seconds: None)
@@ -94,14 +94,14 @@ def test_job_http_error_retains_business_code_without_provider_body() -> None:
     [{"state": "failed"}, {"state": "expired"}, {"state": "canceled"}, {"state": "unknown"}, {"state": []}, {}, {"state": "done"}, {"state": "done", "resultUrl": {"jsonUrl": "file:///private"}}],
 )
 def test_failed_or_malformed_jobs_fail_before_result_download(body: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(paddle_module.requests, "post", lambda *_args, **_kwargs: _response({"code": 0, "data": {"jobId": "job-one"}}))
+    monkeypatch.setattr(paddle_module.model_http, "post", lambda *_args, **_kwargs: _response({"code": 0, "data": {"jobId": "job-one"}}))
     calls: list[str] = []
 
     def get(url: str, **_kwargs: Any) -> requests.Response:
         calls.append(url)
         return _response({"code": 0, "data": body})
 
-    monkeypatch.setattr(paddle_module.requests, "get", get)
+    monkeypatch.setattr(paddle_module.model_http, "get", get)
     with pytest.raises(RuntimeError):
         PaddleOCRParser()._send_request(b"pdf", _config(), None)
     assert len(calls) == 1
@@ -132,8 +132,8 @@ def test_timeout_covers_submission_polling_and_sleep_without_resubmission(monkey
         nonlocal elapsed
         elapsed += seconds
 
-    monkeypatch.setattr(paddle_module.requests, "post", post)
-    monkeypatch.setattr(paddle_module.requests, "get", get)
+    monkeypatch.setattr(paddle_module.model_http, "post", post)
+    monkeypatch.setattr(paddle_module.model_http, "get", get)
     monkeypatch.setattr(paddle_module.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(paddle_module.time, "sleep", sleep)
     with pytest.raises(RuntimeError, match="timed out after 2s"):
@@ -142,14 +142,14 @@ def test_timeout_covers_submission_polling_and_sleep_without_resubmission(monkey
 
 
 def test_result_download_transport_error_hides_signed_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(paddle_module.requests, "post", lambda *_args, **_kwargs: _response({"code": 0, "data": {"jobId": "job-one"}}))
+    monkeypatch.setattr(paddle_module.model_http, "post", lambda *_args, **_kwargs: _response({"code": 0, "data": {"jobId": "job-one"}}))
 
     def get(url: str, **_kwargs: Any) -> requests.Response:
         if "storage.example" in url:
             raise requests.Timeout("https://storage.example/?private-signature")
         return _response({"code": 0, "data": {"state": "done", "resultJsonUrl": "https://storage.example/result"}})
 
-    monkeypatch.setattr(paddle_module.requests, "get", get)
+    monkeypatch.setattr(paddle_module.model_http, "get", get)
     monkeypatch.setattr(paddle_module.requests.Session, "get", lambda _session, url, **kwargs: get(url, **kwargs))
     monkeypatch.setattr(paddle_module, "assert_url_is_safe", lambda _url, **_kwargs: ("storage.example", "1.1.1.1"))
     with pytest.raises(RuntimeError, match="result download request failed: Timeout") as caught:
@@ -172,7 +172,7 @@ def test_saved_cloud_default_submits_to_official_origin(monkeypatch: pytest.Monk
         calls.append((url, kwargs["headers"], kwargs["allow_redirects"]))
         return _response({}, status=503)
 
-    monkeypatch.setattr(paddle_module.requests, "post", submit)
+    monkeypatch.setattr(paddle_module.model_http, "post", submit)
     model = PaddleOCROcrModel({"paddleocr_access_token": "saved-key", "paddleocr_algorithm": "PaddleOCR-VL-1.6"}, "saved-model")
     with pytest.raises(RuntimeError, match="submit failed: HTTP 503"):
         model.parse_image("test.png", b"fixture-png")
@@ -213,5 +213,5 @@ def test_image_uses_usable_layout_or_same_page_ocr_for_sync_response(monkeypatch
         "layoutParsingResults": [{"prunedResult": {"parsing_res_list": [{"block_content": "Layout"}]}}, {"prunedResult": {"parsing_res_list": []}}],
         "ocrResults": [{"prunedResult": {"rec_texts": ["duplicate"]}}, {"prunedResult": {"rec_texts": [" A ", " ", " B "]}}],
     }
-    monkeypatch.setattr(paddle_module.requests, "post", lambda *_args, **_kwargs: _response({"errorCode": 0, "result": result}))
+    monkeypatch.setattr(paddle_module.model_http, "post", lambda *_args, **_kwargs: _response({"errorCode": 0, "result": result}))
     assert parser.parse_image("scan.png", b"fixture") == "Layout\nA\nB"

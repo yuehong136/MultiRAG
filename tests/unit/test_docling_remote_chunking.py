@@ -19,7 +19,7 @@ class _Response:
 def test_remote_docling_prefers_chunked_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         calls.append((url, json))
         assert timeout == 600
         return _Response(
@@ -32,7 +32,7 @@ def test_remote_docling_prefers_chunked_conversion(monkeypatch: pytest.MonkeyPat
             },
         )
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
 
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
     sections, tables = parser._parse_pdf_remote("sample.pdf", binary=b"pdf")
@@ -58,12 +58,12 @@ def test_remote_docling_falls_back_to_standard_conversion(monkeypatch: pytest.Mo
     )
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         calls.append((url, json))
         assert timeout == 600
         return next(responses)
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
 
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
     sections, tables = parser._parse_pdf_remote("sample.pdf", binary=b"pdf")
@@ -92,11 +92,11 @@ def test_remote_docling_falls_back_to_standard_conversion(monkeypatch: pytest.Mo
 def test_chunk_request_accepts_standard_response_without_second_request(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, payload: Any) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         calls.append((url, json))
         return _Response(200, payload)
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
 
     with caplog.at_level("INFO", logger="DoclingParser"):
@@ -115,11 +115,11 @@ def test_native_chunk_containers_preserve_nonempty_chunks(monkeypatch: pytest.Mo
     payload: Any = chunks if container == "list" else {container: chunks, "document": {"md_content": "unused fallback"}}
     calls: list[str] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         calls.append(url)
         return _Response(200, payload)
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
     sections, tables = parser._parse_pdf_remote("sample.pdf", binary=b"pdf")
 
@@ -141,11 +141,11 @@ def test_native_chunk_containers_preserve_nonempty_chunks(monkeypatch: pytest.Mo
 def test_empty_or_invalid_native_entries_use_standard_body(monkeypatch: pytest.MonkeyPatch, container: str, entries: Any) -> None:
     calls: list[str] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         calls.append(url)
         return _Response(200, {container: entries, "document": {"text_content": "recovered text"}})
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
     sections, tables = parser._parse_pdf_remote("sample.pdf", binary=b"pdf")
 
@@ -172,11 +172,11 @@ def test_empty_or_invalid_native_entries_use_standard_body(monkeypatch: pytest.M
 def test_remote_response_without_usable_body_fails(monkeypatch: pytest.MonkeyPatch, payload: Any) -> None:
     calls: list[str] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         calls.append(url)
         return _Response(200, payload)
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
 
     with pytest.raises(RuntimeError, match=r"\[Docling\]"):
@@ -198,10 +198,10 @@ def test_remote_response_without_usable_body_fails(monkeypatch: pytest.MonkeyPat
 def test_remote_sections_keep_consumer_tuple_shape(monkeypatch: pytest.MonkeyPatch, native: bool, parse_method: str, expected: list[tuple[str, ...]]) -> None:
     payload = {"results": [{"text": "body"}]} if native else {"document": {"md_content": "body"}}
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         return _Response(200, payload)
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
     sections, tables = parser._parse_pdf_remote("sample.pdf", binary=b"pdf", parse_method=parse_method)
 
@@ -211,10 +211,10 @@ def test_remote_sections_keep_consumer_tuple_shape(monkeypatch: pytest.MonkeyPat
 
 
 def test_standard_response_keeps_json_fallback_for_each_document(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         return _Response(200, {"documents": [{"md_content": "first body"}, {"json_content": {"md_content": "second body"}}]})
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
 
     assert parser._parse_pdf_remote("sample.pdf", binary=b"pdf") == ([("first body", ""), ("second body", "")], [])
@@ -261,23 +261,23 @@ def test_docling_crop_keeps_valid_pages_among_invalid_groups(need_position: bool
 def test_standard_request_can_return_native_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         calls.append(url)
         if len(calls) <= 2:
             return _Response(422)
         return _Response(200, {"chunks": [{"text": "one"}, {"chunk": {"text": "two"}}]})
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
     assert parser._parse_pdf_remote("sample.pdf", binary=b"pdf") == ([("one", ""), ("two", "")], [])
     assert len(calls) == 3
 
 
 def test_docling_timeout_is_not_an_empty_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int, allow_private: bool) -> _Response:
         raise docling_parser.requests.Timeout("read timed out")
 
-    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    monkeypatch.setattr(docling_parser.model_http, "post", fake_post)
     parser = docling_parser.DoclingParser(docling_server_url="http://docling")
     with pytest.raises(RuntimeError, match=r"remote convert failed.*read timed out"):
         parser._parse_pdf_remote("sample.pdf", binary=b"pdf")

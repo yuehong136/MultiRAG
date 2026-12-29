@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import pdfplumber
-import requests
 from PIL import Image
 
+from common import model_http
 from common.constants import MAXIMUM_PAGE_NUMBER
 
 try:
@@ -253,13 +253,13 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
             return False
         try:
             headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-            resp = requests.get(f"{self.api_url}/health", timeout=5, headers=headers)
+            resp = model_http.get(f"{self.api_url}/health", allow_private=model_http.configured_endpoint(self.api_url, os.getenv("OPENDATALOADER_APISERVER")), timeout=5, headers=headers)
             if resp.status_code == 200:
                 return True
-            self.logger.warning(f"[OpenDataLoader] Health check returned {resp.status_code}: {resp.text[:200]}")
+            self.logger.warning("[OpenDataLoader] Health check returned %s", resp.status_code)
             return False
         except Exception as exc:
-            self.logger.warning(f"[OpenDataLoader] Health check failed: {exc}")
+            self.logger.warning("[OpenDataLoader] Health check failed: %s", type(exc).__name__)
             return False
 
     def __images__(
@@ -514,22 +514,25 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         last_exc: Exception | None = None
         for attempt in range(1, 4):
             try:
-                self.logger.info(f"[OpenDataLoader] POST {self.api_url}/v1/convert/file for '{filename}' (attempt {attempt})")
-                resp = requests.post(
+                self.logger.info("[OpenDataLoader] POST /v1/convert/file (attempt %d)", attempt)
+                resp = model_http.post(
                     url=f"{self.api_url}/v1/convert/file",
+                    allow_private=model_http.configured_endpoint(self.api_url, os.getenv("OPENDATALOADER_APISERVER")),
                     files={"files": (filename, pdf_bytes, "application/pdf")},
                     data=form_data,
                     headers=headers,
                     timeout=self.timeout,
                 )
+                if 300 <= resp.status_code < 400:
+                    raise ValueError("OpenDataLoader redirect rejected")
                 resp.raise_for_status()
                 result = resp.json()
                 break
             except Exception as exc:
                 last_exc = exc
-                self.logger.warning(f"[OpenDataLoader] attempt {attempt} failed: {exc}")
+                self.logger.warning("[OpenDataLoader] attempt %d failed: %s", attempt, type(exc).__name__)
         else:
-            raise RuntimeError(f"[OpenDataLoader] service call failed after 3 attempts: {last_exc}") from last_exc
+            raise RuntimeError(f"[OpenDataLoader] service call failed after 3 attempts: {type(last_exc).__name__}") from None
 
         if callback:
             callback(0.7, "[OpenDataLoader] Processing response")

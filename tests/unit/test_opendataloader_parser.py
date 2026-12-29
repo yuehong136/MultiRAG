@@ -62,7 +62,7 @@ def test_parse_pdf_posts_binary_and_preserves_structured_sections(monkeypatch: p
             }
         )
 
-    monkeypatch.setattr(opendataloader_module.requests, "post", fake_post)
+    monkeypatch.setattr(opendataloader_module.model_http, "post", fake_post)
 
     sections, tables = parser.parse_pdf("document.pdf", binary=b"%PDF", parse_method="pipeline", sanitize=True)
 
@@ -78,7 +78,7 @@ def test_parse_pdf_falls_back_to_markdown(monkeypatch) -> None:
     monkeypatch.setattr(opendataloader_module, "extract_pdf_outlines", lambda _source: [])
     monkeypatch.setattr(parser, "__images__", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        opendataloader_module.requests,
+        opendataloader_module.model_http,
         "post",
         lambda **_kwargs: _Response({"json_doc": None, "md_text": "# Heading"}),
     )
@@ -172,7 +172,7 @@ def test_docling_content_is_located_in_rendered_page_window(monkeypatch: pytest.
         assert kwargs["data"]["sanitize"] == "false"
         return _Response(formats[shape])
 
-    monkeypatch.setattr(opendataloader_module.requests, "post", post)
+    monkeypatch.setattr(opendataloader_module.model_http, "post", post)
     sections, tables = parser.parse_pdf("report.pdf", binary, page_from=1, page_to=2, parse_method="pipeline", sanitize=False)
     assert not binary.closed
     assert sections == [("heading", "section_header", "@@1\t10.0\t160.0\t50.0\t100.0##")]
@@ -205,7 +205,7 @@ def test_docling_invalid_cells_and_provenance_do_not_break_other_content() -> No
 def test_docling_bad_json_uses_markdown_but_explicit_failure_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     parser = _parser()
     responses = iter([{"document": {"json_content": "{", "md_content": "# fallback"}}, {"status": "failure", "md_text": "wrong"}, {}])
-    monkeypatch.setattr(opendataloader_module.requests, "post", lambda **_: _Response(next(responses)))
+    monkeypatch.setattr(opendataloader_module.model_http, "post", lambda **_: _Response(next(responses)))
     assert parser.parse_pdf("doc.pdf", make_pdf(1)) == ([("# fallback", "")], [])
     with pytest.raises(RuntimeError, match="conversion failed"):
         parser.parse_pdf("doc.pdf", make_pdf(1))
