@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -53,10 +54,10 @@ func TestSearchServiceOwnerAndDeletion(t *testing.T) {
 		if ok, err := s.searchDAO.Accessible4Deletion(t.Context(), dao.DB, target, actor); ok || err != nil {
 			t.Fatalf("access: %v %v", ok, err)
 		}
-		if _, err := s.UpdateSearch(t.Context(), actor, target, req); err == nil || err.Error() != "no authorization" {
+		if _, err := s.UpdateSearch(t.Context(), actor, target, req); !errors.Is(err, ErrSearchWriteDenied) || err.Error() != "no authorization" {
 			t.Fatalf("update: %v", err)
 		}
-		if err := s.DeleteSearch(t.Context(), actor, target); err == nil || err.Error() != "no authorization" {
+		if err := s.DeleteSearch(t.Context(), actor, target); !errors.Is(err, ErrSearchWriteDenied) || err.Error() != "no authorization" {
 			t.Fatalf("delete: %v", err)
 		}
 	}

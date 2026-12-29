@@ -639,7 +639,7 @@ async def chatbot_completions(
             async for answer in answers:
                 return get_result(data=answer)
     except PermissionError:
-        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="Authentication error: no access to this chatbot!")
+        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="authentication error: no access to this chatbot")
     except Exception:
         return get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Completion failed.")
     return get_error_data_result(retmsg="No answer returned.")
@@ -754,7 +754,7 @@ def begin_inputs(
             tenant_id=tenant_id,
         )
     except LookupError:
-        return get_error_data_result(retmsg=f"Can't find agent by ID: {agent_id}")
+        return get_error_data_result(retmsg=f"can't find agent by ID: {agent_id}")
     except PermissionError as e:
         return get_error_data_result(retmsg=str(e))
 

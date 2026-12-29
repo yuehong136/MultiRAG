@@ -102,7 +102,7 @@ func TestAgentDBProbeValidationBeforeResolveOrOpen(t *testing.T) {
 		req := probeRequest()
 		req.DBType = typ
 		code, err := probeDatabase(t.Context(), req, nil, nil)
-		if err == nil || code != common.CodeArgumentError {
+		if err == nil || code != common.CodeArgumentError || err.Error() != "unsupported database type" {
 			t.Fatal(typ, code, err)
 		}
 	}

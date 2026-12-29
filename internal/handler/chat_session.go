@@ -77,7 +77,7 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	result, err := h.chatSessionService.ListChatSessions(c.Request.Context(), userID, dialogID, filter)
 	if err != nil {
 		if errors.Is(err, service.ErrChatSessionAccessDenied) {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, service.ErrNoChatAuthorization.Error())
 			return
 		}
 		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to list sessions.")
@@ -239,7 +239,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 				common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 				return
 			case errors.Is(err, service.ErrChatSessionAccessDenied):
-				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, service.ErrNoChatAuthorization.Error())
 				return
 			case errors.Is(err, service.ErrDatasetAccessDenied), errors.Is(err, service.ErrAgentFileUnavailable):
 				common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization for the selected resources")

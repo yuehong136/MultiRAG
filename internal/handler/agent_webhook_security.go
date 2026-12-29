@@ -49,7 +49,7 @@ const (
 )
 
 // Omitted policy and implicit anonymous access have one public failure.
-var errWebhookSecurityRequired = errors.New("webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks.")
+var errWebhookSecurityRequired = errors.New("webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks")
 
 func validateWebhookSecurity(
 	securityCfg map[string]any,
@@ -268,15 +268,15 @@ func webhookAuthHeader(c *gin.Context, name string) string {
 func validateTokenAuth(c *gin.Context, cfg map[string]any) error {
 	rawToken, _ := cfg["token"].(map[string]any)
 	if rawToken == nil {
-		return fmt.Errorf("Invalid token authentication")
+		return fmt.Errorf("invalid token authentication")
 	}
 	header, _ := rawToken["token_header"].(string)
 	want, _ := rawToken["token_value"].(string)
 	if header == "" || want == "" {
-		return fmt.Errorf("Invalid token authentication")
+		return fmt.Errorf("invalid token authentication")
 	}
 	if subtle.ConstantTimeCompare([]byte(webhookAuthHeader(c, header)), []byte(want)) != 1 {
-		return fmt.Errorf("Invalid token authentication")
+		return fmt.Errorf("invalid token authentication")
 	}
 	return nil
 }
@@ -284,19 +284,19 @@ func validateTokenAuth(c *gin.Context, cfg map[string]any) error {
 func validateBasicAuth(c *gin.Context, cfg map[string]any) error {
 	rawBasic, _ := cfg["basic_auth"].(map[string]any)
 	if rawBasic == nil {
-		return fmt.Errorf("Invalid Basic Auth credentials")
+		return fmt.Errorf("invalid basic auth credentials")
 	}
 	username, _ := rawBasic["username"].(string)
 	password, _ := rawBasic["password"].(string)
 	if username == "" || password == "" {
-		return fmt.Errorf("Invalid Basic Auth credentials")
+		return fmt.Errorf("invalid basic auth credentials")
 	}
 	raw := webhookAuthHeader(c, "Authorization")
 	scheme, value, ok := strings.Cut(raw, " ")
 	data, err := base64.StdEncoding.DecodeString(value)
 	u, p, found := strings.Cut(string(data), ":")
 	if !ok || !strings.EqualFold(scheme, "Basic") || err != nil || !found || subtle.ConstantTimeCompare([]byte(u), []byte(username)) != 1 || subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
-		return fmt.Errorf("Invalid Basic Auth credentials")
+		return fmt.Errorf("invalid basic auth credentials")
 	}
 	return nil
 }

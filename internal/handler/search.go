@@ -254,7 +254,7 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	err := h.searchService.DeleteSearch(c.Request.Context(), userID, searchID)
 	if err != nil {
 		// Check if it's an authorization error
-		if err.Error() == "no authorization" {
+		if errors.Is(err, service.ErrSearchWriteDenied) {
 			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
@@ -308,11 +308,10 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 	// Update search
 	updatedSearch, err := h.searchService.UpdateSearch(c.Request.Context(), userID, searchID, &req)
 	if err != nil {
-		errMsg := err.Error()
-		switch errMsg {
-		case "no authorization":
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
-		case "duplicated search name":
+		switch {
+		case errors.Is(err, service.ErrSearchWriteDenied):
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, service.ErrSearchWriteDenied.Error())
+		case err.Error() == "duplicated search name":
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Duplicated search name.")
 		default:
 			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to update search.")

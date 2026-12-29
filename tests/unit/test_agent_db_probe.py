@@ -206,3 +206,9 @@ def test_probe_opt_in_pins_private_ip_without_changing_sql_or_urls(monkeypatch: 
         addresses[:] = [ip, forbidden]
         with pytest.raises(probe.DatabaseProbePolicyError):
             run("postgres")
+
+
+def test_unsupported_database_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe, "assert_host_is_safe", lambda host, **kwargs: "192.0.2.12")
+    with pytest.raises(probe.DatabaseProbePolicyError, match=r"^unsupported database type$"):
+        probe.probe_database(db_type="invalid", database="unused", username="unused", host="db.invalid", port=3306, password="unused")

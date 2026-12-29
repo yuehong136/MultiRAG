@@ -29,6 +29,9 @@ import (
 	"strings"
 )
 
+// ErrSearchWriteDenied covers missing searches and searches owned by another user.
+var ErrSearchWriteDenied = errors.New("no authorization")
+
 // SearchService search service
 type SearchService struct {
 	searchDAO     *dao.SearchDAO
@@ -312,7 +315,7 @@ func (s *SearchService) DeleteSearch(ctx context.Context, userID string, searchI
 	}
 
 	if !status {
-		return fmt.Errorf("no authorization")
+		return ErrSearchWriteDenied
 	}
 
 	// Step 2: Execute delete (same as Python SearchService.delete_by_id)
@@ -346,7 +349,7 @@ func (s *SearchService) UpdateSearch(ctx context.Context, userID string, searchI
 	}
 
 	if !status {
-		return nil, fmt.Errorf("no authorization")
+		return nil, ErrSearchWriteDenied
 	}
 
 	// Step 2: Get existing search

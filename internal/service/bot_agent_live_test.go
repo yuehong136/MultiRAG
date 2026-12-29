@@ -27,6 +27,8 @@ func TestAgentbotExecutionScratch(t *testing.T) {
 	for _, test := range []struct{ actor, session string }{{f.team, ""}, {f.owner, agentTestID()}} {
 		if _, _, err := bot.AgentbotCompletion(ctx, test.actor, canvas.ID, AgentbotCompletionRequest{SessionID: test.session, Question: "blocked"}); err == nil {
 			t.Fatal("unauthorized or missing session accepted")
+		} else if test.actor != f.owner && err.Error() != "Agent not found or no permission." {
+			t.Fatalf("unexpected denial: %v", err)
 		}
 	}
 	var session string

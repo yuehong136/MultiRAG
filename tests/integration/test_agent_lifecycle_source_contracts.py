@@ -275,7 +275,9 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
         assert response.json()["retcode"] == 400, response.text
         if (policy or {}).get("auth_type", "none") == "none":
             denials.add(response.json()["retmsg"])
-    assert len(denials) == 1 and "allow_anonymous" in denials.pop()
+        else:
+            assert response.json()["retmsg"] == "invalid token authentication"
+    assert denials == {"webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks"}
     assert not calls
     configure({"auth_type": "none", "allow_anonymous": "YES"})
     assert client.post(url + "/test", json={}).status_code == 401
@@ -290,6 +292,9 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
 
     configure({"auth_type": "basic", "basic_auth": {"username": "u", "password": "p"}})
     assert client.post(url + "/test", json={}, headers=owner).json()["retcode"] == 400
+    denied = client.post(url + "/test", json={}, headers={**owner, "X-Webhook-Authorization": "Basic dTpx"}).json()
+    assert denied["retcode"] == 400 and denied["retmsg"] == "invalid basic auth credentials"
+    assert len(calls) == 1
     response = client.post(url + "/test", json={}, headers={**owner, "X-Webhook-Authorization": "Basic dTpw", "X-Public": "ok", "Cookie": "secret"})
     assert response.json()["success"] is True, response.text
     assert len(calls) == 2 and calls[-1]["headers"]["x-public"] == "ok"
