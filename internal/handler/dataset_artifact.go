@@ -21,6 +21,7 @@ import (
 
 type artifactAction func(*gin.Context, *service.DatasetArtifacts) (any, error)
 
+// RegisterDatasetArtifactRoutes serves authorized Wiki, navigation, structure and skill operations.
 func RegisterDatasetArtifactRoutes(v1 *gin.RouterGroup) {
 	registerDatasetArtifactRoutes(v1, engine.Get)
 }

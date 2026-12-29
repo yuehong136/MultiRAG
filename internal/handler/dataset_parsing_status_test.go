@@ -71,11 +71,22 @@ func TestListDatasetsParsingStatus(t *testing.T) {
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/datasets?"+query, nil))
 		var envelope struct {
-			Code common.ErrorCode `json:"code"`
-			Data []map[string]any `json:"data"`
+			Code    common.ErrorCode `json:"code"`
+			Message string           `json:"message"`
+			Data    []map[string]any `json:"data"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Code != code || len(countsSQL) != batches {
 			t.Fatalf("query %s: response=%s counts=%v err=%v", query, rec.Body.String(), countsSQL, err)
+		}
+		if strings.Contains(query, "&id=") && strings.Contains(query, "ids=") {
+			if envelope.Message != "ids cannot be combined with id or type=filter" || len(envelope.Data) != 0 {
+				t.Fatalf("conflicting selection: %s", rec.Body)
+			}
+		}
+		if code == common.CodeDataError && strings.Contains(query, "&ids=") {
+			if envelope.Message != "one or more datasets are missing or inaccessible" || len(envelope.Data) != 0 {
+				t.Fatalf("denied selection must not identify the missing or hidden dataset: %s", rec.Body)
+			}
 		}
 		for _, row := range envelope.Data {
 			for _, field := range []string{"avatar", "language", "description", "parser_config", "pagerank"} {

@@ -71,7 +71,7 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, ids 
 			return nil, 0, common.CodeServerError, errors.New("database operation failed")
 		}
 		if !allowed {
-			return nil, 0, common.CodeDataError, errors.New("One or more datasets are missing or inaccessible")
+			return nil, 0, common.CodeDataError, errors.New("one or more datasets are missing or inaccessible")
 		}
 	}
 	if id != "" {

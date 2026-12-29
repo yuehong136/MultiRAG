@@ -227,13 +227,16 @@ func TestArtifactDirectoryScratch(t *testing.T) {
 		get("/topics"+bad, 422)
 	}
 	ids := map[string]bool{}
+	keys := map[string]bool{}
 	for i, expected := range []int{100, 1, 0} {
 		result := get(fmt.Sprintf("?page_size=100&page=%d", i+1), 200)
 		if len(result["items"].([]any)) != expected || result["total"] != float64(101) {
 			t.Fatal(result["total"])
 		}
 		for _, item := range result["items"].([]any) {
-			id := item.(map[string]any)["id"].(string)
+			page := item.(map[string]any)
+			id := page["id"].(string)
+			keys[page["page_type"].(string)+"/"+page["slug"].(string)] = true
 			if ids[id] {
 				t.Fatal("duplicate page")
 			}
@@ -244,7 +247,13 @@ func TestArtifactDirectoryScratch(t *testing.T) {
 		t.Fatal("filter")
 	}
 	topic := get("/topics", 200)["items"].([]any)[0].(map[string]any)
-	if topic["page_count"] != float64(100) || topic["slug"] != "planet-index" || topic["title"] != "Planet Guide" {
+	for _, row := range rows {
+		key := row["kc_page_type"].(string) + "/" + row["kc_slug"].(string)
+		if keys[key] != (row["id"] != hidden["id"]) {
+			t.Fatalf("incorrect visibility of %s: %t", key, keys[key])
+		}
+	}
+	if len(ids) != 101 || topic["page_count"] != float64(len(ids)) || topic["slug"] != "planet-index" || topic["title"] != "Planet Guide" {
 		t.Fatal(topic)
 	}
 	for _, query := range []string{"", "?node=concept%2Fearth", "?keywords=地球&top_n=2"} {
