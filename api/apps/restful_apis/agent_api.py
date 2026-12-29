@@ -43,12 +43,14 @@ from api.db.services.agent_execution_service import execution_context, save_agen
 from api.db.services.canvas_service import (
     API4ConversationService,
     CanvasTemplateService,
+    InvalidLogMessageID,
     PublishedAgentVersionUnavailable,
     UserCanvasService,
     agent_event_error,
     completion_openai,
     is_ingestion_canvas,
     prepare_agent_run,
+    read_canvas_logs,
     require_agent_access,
 )
 from api.db.services.canvas_service import (
@@ -1716,23 +1718,19 @@ async def trace(
     - 如果日志不存在返回空对象
     - 日志存储在Redis中
     """
+    if canvas.canvas_category != CanvasCategory.DataFlow and canvas.user_id != user.id:
+        return get_json_result(data=False, retcode=RetCode.OPERATING_ERROR, retmsg="Only the builder can inspect private tool calls.")
     try:
-        from core.utils.redis_conn import REDIS_CONN
-
-        redis = REDIS_CONN.REDIS
-        if redis is None:
-            raise RuntimeError("Agent log storage is unavailable.")
-        # Dataflow logs use canvas/message keys. Individual tool executions
-        # have distinct task IDs, and their arguments belong to the builder.
-        index = await asyncio.to_thread(redis.get, f"agent-log-task:{canvas_id}:{message_id}") if canvas.user_id == user.id else None
-        key = f"{json.loads(index) if index else canvas_id}-{message_id}-logs"
-        binary = await asyncio.to_thread(redis.get, key)
-        if not binary:
-            return get_json_result(data={})
-        return get_json_result(data=json.loads(binary))
-    except Exception as e:
-        logging.exception(e)
-        return server_error_response(e)
+        response = get_json_result(data=await read_canvas_logs(canvas, message_id, shared=False))
+    except PermissionError:
+        response = get_data_error_result(retmsg="Agent not found.")
+    except InvalidLogMessageID:
+        response = get_data_error_result(retmsg="Invalid message ID.")
+    except Exception:
+        logging.exception("Failed to read Agent logs")
+        response = get_data_error_result(retcode=RetCode.SERVER_ERROR, retmsg="Agent log storage is unavailable.")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get("/agents/{canvas_id}/sessions", summary="获取Canvas会话列表", response_description="成功获取会话列表", dependencies=[Depends(parse_pagination)])

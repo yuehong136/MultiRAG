@@ -231,7 +231,9 @@ def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: d
         assert reads == [index_key, log_key]
         reads.clear()
         for credential in ("invalid", env["jwts"][0], env["keys"][0]):
-            assert client.get(url, headers={"Authorization": f"Bearer {credential}"}, timeout=15).status_code == 401
+            refused = client.get(url, headers={"Authorization": f"Bearer {credential}"}, timeout=15)
+            assert refused.status_code == 200 and refused.headers["Cache-Control"] == "no-store"
+            assert refused.json() == {"code": 102, "message": "Authorization is not valid!"}
         foreign = {"Authorization": f"Bearer {foreign_beta}"}
         for endpoint in (url, f"{env['base']}/api/v1/agentbots/{agent_id}/inputs"):
             assert client.get(endpoint, headers=foreign, timeout=15).json() == {"code": 102, "message": "Agent not found."}
@@ -243,12 +245,76 @@ def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: d
             assert db.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0
             db.execute(sa.update(APIToken).where(APIToken.token == env["keys"][0]).values(source="agent", dialog_id=uuid4().hex))
             db.commit()
-        assert client.get(url, headers=headers, timeout=15).status_code == 401
+        refused = client.get(url, headers=headers, timeout=15)
+        assert refused.status_code == 200 and refused.headers["Cache-Control"] == "no-store"
+        assert refused.json() == {"code": 102, "message": "Authorization is not valid!"}
         assert not reads
     finally:
         REDIS_CONN.delete(log_key)
         REDIS_CONN.delete(index_key)
         canvas._thread_pool.shutdown()
+
+
+def test_agent_log_scope_expiry_and_invalid_records(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = release_api
+    agent, headers = _agent(env, resource_ledger)
+    client, redis = env["client"], REDIS_CONN.REDIS
+    task, message = uuid4().hex, uuid4().hex
+    shared = f"{env['base']}/api/v1/agentbots/{agent}/logs/{message}"
+    private = shared.replace("/agentbots/", "/agents/")
+    keys = (f"agent-log-task:{agent}:{message}", f"{task}-{message}-logs", f"{agent}-{message}-logs")
+    index, trace, forged = keys
+    env["reserve_redis_keys"](*keys)
+    row = [{"component_id": "step", "trace": [{"tool_name": "lookup", "result": "private", "arguments": {"key": "private"}, "path": "Search", "elapsed_time": 0.12}]}]
+    redis.set(forged, json.dumps(row))
+    for route, auth, code in ((shared, headers, "code"), (private, {}, "retcode")):
+        redis.delete(index, trace)
+        for entry in (None, json.dumps(task)):
+            if entry is not None:
+                redis.set(index, entry)
+            empty = client.get(route, headers=auth, timeout=15)
+            assert empty.json()[code] == 0 and empty.json()["data"] == {} and empty.headers["Cache-Control"] == "no-store"
+        redis.set(trace, json.dumps(row))
+        response = client.get(route, headers=auth, timeout=15)
+        assert response.json()[code] == 0 and ("private" in response.text) is (route == private)
+        assert client.get(route.replace(message, "invalid"), headers=auth, timeout=15).json()[code] != 0
+        for bad in ("", "null", "{}", "[{}]", '[{"component_id":"step","trace":[{"tool_name":"secret","path":["private"]}]}]'):
+            redis.set(trace, bad)
+            failed = client.get(route, headers=auth, timeout=15)
+            assert failed.json()[code] != 0 and "private" not in failed.text and failed.headers["Cache-Control"] == "no-store"
+        redis.set(index, json.dumps("forged-key"))
+        assert client.get(route, headers=auth, timeout=15).json()[code] != 0
+    redis.set(index, json.dumps(task))
+    redis.set(trace, json.dumps(row))
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(APIToken).where(APIToken.token == env["keys"][0]).values(source="agent", dialog_id=agent))
+        db.commit()
+    assert client.get(shared, headers=headers, timeout=15).json()["data"][0]["trace"] == [{"tool_name": "lookup", "path": "Search", "elapsed_time": 0.12}]
+
+    original_get = redis.get
+    reads = []
+
+    def unavailable(key: str) -> Any:
+        if key in keys:
+            reads.append(key)
+            raise ConnectionError("private details")
+        return original_get(key)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(redis, "get", unavailable)
+        failed = client.get(shared, headers=headers, timeout=15)
+        assert failed.json()["code"] != 0 and "private" not in failed.text and reads == [index]
+        reads.clear()
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == agent).values(canvas_category="dataflow_canvas"))
+            db.commit()
+        rejected = client.get(shared, headers=headers, timeout=15)
+        assert rejected.json() == {"code": 102, "message": "Agent not found."} and not reads
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(UserCanvas).where(UserCanvas.id == agent).values(canvas_category="agent_canvas"))
+            db.execute(sa.update(APIToken).where(APIToken.token == env["keys"][0]).values(source="chat"))
+            db.commit()
+        assert client.get(shared, headers=headers, timeout=15).json() == {"code": 102, "message": "Authorization is not valid!"} and not reads
 
 
 def test_beta_inputs_follow_selected_release_and_ignore_stale_canvas_fields(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]]) -> None:

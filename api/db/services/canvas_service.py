@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import AsyncGenerator
@@ -70,6 +71,60 @@ def is_ingestion_canvas(category: str, dsl: object) -> bool:
         if isinstance(component, type) and issubclass(component, ProcessBase):
             return True
     return False
+
+
+class InvalidLogMessageID(ValueError):
+    """An untrusted URL segment cannot be part of an execution key."""
+
+
+async def read_canvas_logs(canvas: UserCanvas, message_id: str, *, shared: bool) -> list[dict[str, Any]] | dict[str, Any]:
+    """Read an authorized execution. Only the preview queue owns canvas-scoped keys."""
+    from core.utils.redis_conn import REDIS_CONN
+
+    if not re.fullmatch(r"[0-9a-f]{32}", message_id):
+        raise InvalidLogMessageID("Invalid message ID.")
+    dataflow = canvas.canvas_category == CanvasCategory.DataFlow
+    if (shared or not dataflow) and is_ingestion_canvas(canvas.canvas_category, canvas.dsl):
+        raise PermissionError("Agent not found.")
+
+    redis = REDIS_CONN.REDIS
+    if redis is None:
+        raise RuntimeError("Agent log storage is unavailable.")
+    if dataflow:
+        task_id = canvas.id
+    else:
+        index = await asyncio.to_thread(redis.get, f"agent-log-task:{canvas.id}:{message_id}")
+        if index is None:
+            return {}
+        task_id = json.loads(index)
+        if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+            raise RuntimeError("Invalid Agent log mapping.")
+
+    raw = await asyncio.to_thread(redis.get, f"{task_id}-{message_id}-logs")
+    if raw is None:
+        return {}
+    steps = json.loads(raw)
+    if not isinstance(steps, list):
+        raise RuntimeError("Invalid Agent log.")
+    timeline = []
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("component_id"), str) or not step["component_id"] or not isinstance(step.get("trace"), list) or not step["trace"]:
+            raise RuntimeError("Invalid Agent log step.")
+        calls = []
+        for call in step["trace"]:
+            if not isinstance(call, dict):
+                raise RuntimeError("Invalid Agent log record.")
+            if dataflow:
+                continue
+            elapsed = call.get("elapsed_time")
+            if not isinstance(call.get("tool_name"), str) or not call["tool_name"].strip() or not isinstance(call.get("path"), str):
+                raise RuntimeError("Invalid Agent tool log.")
+            if elapsed is not None and (type(elapsed) not in (float, int) or not math.isfinite(elapsed) or elapsed < 0):
+                raise RuntimeError("Invalid Agent tool duration.")
+            if shared:
+                calls.append({"path": call["path"], "tool_name": call["tool_name"], "elapsed_time": elapsed})
+        timeline.append({"component_id": step["component_id"], "trace": calls} if shared else step)
+    return timeline or {}
 
 
 class CanvasTemplateService(CommonService):

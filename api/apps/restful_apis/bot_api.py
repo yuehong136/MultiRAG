@@ -32,7 +32,7 @@ from api.db.joint_services.tenant_model_service import (
 )
 from api.db.model_contract import ModelID, parse_model_id
 from api.db.services.api_service import API4ConversationService
-from api.db.services.canvas_service import AgentShareScope, UserCanvasService, agent_event_error, completion_openai
+from api.db.services.canvas_service import AgentShareScope, InvalidLogMessageID, UserCanvasService, agent_event_error, completion_openai, is_ingestion_canvas, read_canvas_logs
 from api.db.services.canvas_service import completion as agent_completion
 from api.db.services.conversation_service import ConversationService, async_completion, async_iframe_completion, validate_iframe_access
 from api.db.services.dialog_service import DialogService, async_ask, gen_mindmap
@@ -676,8 +676,10 @@ async def agent_bot_completions(
 ) -> Response:
     # A beta credential belongs to its issuer. Team membership does not
     # authorize publishing another owner's canvas through a shared bot.
-    if await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id)) != tenant_id:
+    canvas = await db.scalar(select(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == tenant_id))
+    if canvas is None or is_ingestion_canvas(canvas.canvas_category, canvas.dsl):
         return get_error_data_result(retmsg="Agent not found.")
+    del canvas
     req = body.model_dump()
     req["share_scope"] = AgentShareScope(tenant_id, agent_id)
     if release is not None and req.get("release") is None:
@@ -778,29 +780,20 @@ async def agent_bot_logs(
     tenant_id: str = Depends(async_beta_token_required),
 ) -> JSONResponse:
     """Expose only the public tool timeline for this share's own execution."""
-    from core.utils.redis_conn import REDIS_CONN
-
-    if await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id)) != tenant_id:
+    canvas = await db.scalar(select(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == tenant_id))
+    if canvas is None:
         return get_error_data_result(retmsg="Agent not found.")
     try:
-        redis = REDIS_CONN.REDIS
-        if redis is None:
-            raise RuntimeError("Agent log storage is unavailable.")
-        # Task IDs change on every turn. Only the server-created mapping
-        # selects a task. Never read an arbitrary key supplied by a visitor.
-        index = await asyncio.to_thread(redis.get, f"agent-log-task:{agent_id}:{message_id}")
-        raw = await asyncio.to_thread(redis.get, f"{json.loads(index)}-{message_id}-logs") if index else None
-        timeline = []
-        if raw:
-            for step in json.loads(raw):
-                calls = [{key: call[key] for key in ("path", "tool_name", "elapsed_time") if key in call} for call in step["trace"]]
-                timeline.append({"component_id": step["component_id"], "trace": calls})
-        response = get_result(data=timeline or {})
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        response = get_result(data=await read_canvas_logs(canvas, message_id, shared=True))
+    except PermissionError:
+        response = get_error_data_result(retmsg="Agent not found.")
+    except InvalidLogMessageID:
+        response = get_error_data_result(retmsg="Invalid message ID.")
     except Exception:
         logging.exception("Failed to read shared agent logs")
-        return get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Agent log storage is unavailable.")
+        response = get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Agent log storage is unavailable.")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @attachment_router.get("/agentbots/{agent_id}/attachments/{attachment_id}", summary="下载公开 Agent 附件")

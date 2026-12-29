@@ -108,6 +108,20 @@ def test_dataflow_response_and_terminal(pipeline_api: dict[str, Any], monkeypatc
             assert client.post(f"{base}/tasks/{task_id}/cancel", timeout=30).json()["retcode"] == 0
             assert not redis.exists(task_id + "-cancel")
         assert not client.get(logs, headers={"Authorization": "Bearer " + env["foreign_jwt"]}, timeout=30).json().get("data")
+        assert redis.expire(key, 0)
+        expired = client.get(logs, timeout=30)
+        assert expired.json()["retcode"] == 0 and expired.json()["data"] == {} and expired.headers["Cache-Control"] == "no-store"
+        with monkeypatch.context() as failure:
+            original_get = redis.get
+
+            def fail_read(name: str) -> Any:
+                if name == key:
+                    raise ConnectionError("private diagnostic")
+                return original_get(name)
+
+            failure.setattr(redis, "get", fail_read)
+            unavailable = client.get(logs, timeout=30)
+            assert unavailable.json()["retcode"] != 0 and "private diagnostic" not in unavailable.text
         with Session(env["engine"]) as reader:
             task = reader.get(Task, task_id)
             assert task.progress == end["progress"] and payload.decode() not in task.progress_msg
