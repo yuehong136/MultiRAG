@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -1039,5 +1040,49 @@ func TestSpeechSkipsEmptyAnswersBeforeModelResolution(t *testing.T) {
 	cancel()
 	if _, err := pipeline.attachSpeech(ctx, dialog, AnswerFrame{Answer: "text"}); err != context.Canceled {
 		t.Fatal(err)
+	}
+}
+
+func TestChatPipelineVisionOnlyRegistration(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	const id = "ae141516171819102122232425262728"
+	manager, err := models.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model       string   `json:"model"`
+			Temperature *float64 `json:"temperature"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != "vision-only" || r.Header.Get("Authorization") != "Bearer fixture" || req.Temperature == nil || *req.Temperature != 0 {
+			t.Error("wrong registration or settings")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"vision result"}}]}`)
+	}))
+	manager.FindProvider("OpenAI").URL["fixture"] = fixture.URL
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance").Update("extra", `{"region":"fixture"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.TenantModel{ID: id, ProviderID: "provider", InstanceID: "instance", ModelName: "vision-only", ModelType: int(entity.ModelTypeImage2Text), Status: "active", Extra: `{"max_tokens":4096}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	provider := NewModelProviderServiceWithCatalog(manager, nil)
+	svc := &ChatPipelineService{modelProviderService: provider}
+	model := id
+	dialog := &entity.Chat{TenantID: "user-1", LLMID: id, TenantLLMID: &model, LLMSetting: entity.JSONMap{"temperature": 0.0, "model_type": "vision"}}
+	answer, err := svc.AsyncChat(t.Context(), "user-1", dialog, []map[string]any{{"role": "user", "content": "describe"}}, map[string]any{}, nil)
+	if err != nil || answer.Answer != "vision result" {
+		t.Fatalf("vision-only registration: %v %q", err, answer.Answer)
+	}
+	if _, err := provider.GetChatModelByIDWithContext(t.Context(), "user-1", id); err == nil {
+		t.Fatal("unrelated text-only bindings widened")
+	}
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", id).Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.completionModel(t.Context(), dialog); err == nil {
+		t.Fatal("inactive registration allowed")
 	}
 }

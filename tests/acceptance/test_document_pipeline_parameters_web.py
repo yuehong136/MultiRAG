@@ -85,6 +85,28 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
                             panel.get_by_role("button", name="Retry", exact=True).click()
                         expect(size).to_have_value(str(initial))
                         size.fill(str(target))
+                        edit_breaks = panel.locator('button[aria-label$=" TokenChunker"]')
+                        edit_breaks.click()
+                        operator = page.get_by_role("dialog").last
+                        label = "Preferred breaks" if wide else "优先断句位置"
+                        breaks = operator.get_by_role("textbox", name=re.compile("^" + label))
+                        expect(breaks.first).to_have_value("." if wide else r"\n")
+                        if wide:
+                            breaks.first.fill(r"\n")
+                            add = operator.get_by_role("button", name="Add to Preferred breaks")
+                            for index, text in enumerate(["END", "`STOP`"], 1):
+                                add.press("Enter")
+                                expect(breaks.nth(index)).to_be_focused()
+                                breaks.nth(index).fill(text)
+                        else:
+                            expect(breaks).to_have_count(3)
+                            for index in (3, 2, 1):
+                                operator.get_by_role("button", name=f"移除{label} {index}").press("Enter")
+                            expect(breaks).to_have_count(0)
+                            expect(operator).to_contain_text("按内置规则")
+                        delimiters = ["\n", "END", "`STOP`"] if wide else []
+                        view._screenshot(page, "breaks", theme, viewport, status="Preferred breaks before save")
+                        operator.get_by_role("button", name="Confirm" if wide else "确认", exact=True).click()
                         edit_pdf = panel.locator('button[aria-label$=" Parser"]')
                         edit_pdf.click()
                         operator = page.get_by_role("dialog").last
@@ -110,7 +132,7 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
                         lookups.clear()
                         with page.expect_response(lambda res: res.request.method == "PATCH" and urlsplit(res.url).path == path + "/" + doc_id) as result:
                             save.click()
-                        expected = {"parser_config": {"TokenChunker": {"chunk_token_size": target}, "Parser": {"pdf": {"pages": selection}}}}
+                        expected = {"parser_config": {"TokenChunker": {"chunk_token_size": target, "delimiters": delimiters}, "Parser": {"pdf": {"pages": selection}}}}
                         assert sent == [expected] * (2 if wide else 1)
                         saved = response_data(result.value.json(), label="Document PATCH", http_status=result.value.status)
                         expect(save).to_be_hidden()
@@ -120,7 +142,7 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
                         with Session(env["engine"]) as db:
                             doc = db.get_one(Document, doc_id)
                             assert doc.pipeline_id == pipeline and doc.parser_config == readback["parser_config"]
-                            assert doc.parser_config["TokenChunker"] == {"chunk_token_size": target, "delimiters": ["."]}
+                            assert doc.parser_config["TokenChunker"] == {"chunk_token_size": target, "delimiters": delimiters}
                             assert doc.parser_config["Parser"]["pdf"] == {**graph["components"]["Parser"]["obj"]["params"]["setups"]["pdf"], "pages": selection}
                             assert db.get_one(Knowledgebase, client.dataset).parser_config == dataset_config
                             assert db.get_one(UserCanvas, pipeline).dsl == graph
@@ -128,6 +150,15 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
                         open_dialog()
                         panel.locator("summary").click()
                         expect(size).to_have_value(str(target))
+                        edit_breaks.click()
+                        expect(operator.get_by_role("button", name="Add to Preferred breaks" if wide else "添加到优先断句位置")).to_be_visible()
+                        expect(breaks).to_have_count(len(delimiters))
+                        if not wide:
+                            expect(operator).to_contain_text("按内置规则")
+                        if wide:
+                            for index, text in enumerate([r"\n", "END", "`STOP`"]):
+                                expect(breaks.nth(index)).to_have_value(text)
+                        operator.get_by_role("button", name="Cancel" if wide else "取消", exact=True).click()
                         edit_pdf.click()
                         expect(first).to_have_value(str(selection[0][0]))
                         expect(last).to_have_value(str(selection[0][1]))

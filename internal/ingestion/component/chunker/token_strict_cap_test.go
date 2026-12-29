@@ -2,6 +2,7 @@ package chunker
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -97,6 +98,68 @@ func TestTokenMediaContextFromAdjacentParserRows(t *testing.T) {
 		rows := result["chunks"].([]map[string]any)
 		if len(rows) != 3 || rows[1]["context_above"] != "before" || rows[1]["context_below"] != "after" || rows[1]["text"] != items[1]["text"] {
 			t.Errorf("%s: lost media context: %v", kind, rows)
+		}
+	}
+}
+
+func TestTokenBudgetPrefersConfiguredBoundaries(t *testing.T) {
+	sentences := make([]string, 30)
+	for i := range sentences {
+		sentences[i] = fmt.Sprintf("Sentence %02d alpha beta gamma delta epsilon zeta eta theta iota kappa%s.", i, strings.Repeat(" detail", i%5))
+	}
+	for _, tc := range []struct {
+		sep    string
+		delims []string
+		intact bool
+	}{
+		{"\r\n", nil, true}, {"\n", []string{"\n"}, true}, {"END", []string{"END"}, true}, {"END", []string{"OTHER"}, false}, {"。", []string{}, true}, {"。", nil, false},
+	} {
+		text := strings.Join(sentences, tc.sep)
+		if tokenizeStr(text) <= 128 {
+			t.Fatal("test requires a live tokenizer and a multi-chunk input")
+		}
+		config := map[string]any{"delimiter_mode": "token_size", "chunk_token_size": 128}
+		if tc.delims != nil {
+			config["delimiters"] = tc.delims
+		}
+		c, err := NewTokenChunker(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, format := range []string{"text", "markdown", "json", "chunks"} {
+			var input any = text
+			if format == "json" || format == "chunks" {
+				input = []map[string]any{{"text": text}}
+			}
+			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "source.txt", "output_format": format, format: input})
+			if err != nil || out["_ERROR"] != nil {
+				t.Fatalf("%s: %v %v", format, err, out["_ERROR"])
+			}
+			var combined strings.Builder
+			counts := make([]int, len(sentences))
+			rows := out["chunks"].([]map[string]any)
+			for _, row := range rows {
+				body := row["text"].(string)
+				if n := tokenizeStr(body); n <= 0 || n > 128 {
+					t.Fatalf("invalid token count %d", n)
+				}
+				combined.WriteString(body)
+				for i, sentence := range sentences {
+					counts[i] += strings.Count(body, sentence)
+				}
+			}
+			if len(rows) <= 1 || len(rows) >= len(sentences) || combined.String() != strings.ReplaceAll(text, "\r\n", "\n") {
+				t.Fatalf("%s %q: lost text or wrong chunk count %d", format, tc.sep, len(rows))
+			}
+			intact := true
+			for _, n := range counts {
+				if n != 1 {
+					intact = false
+				}
+			}
+			if intact != tc.intact {
+				t.Fatalf("%s delimiter %#v split full sentences unexpectedly: %v", format, tc.delims, counts)
+			}
 		}
 	}
 }

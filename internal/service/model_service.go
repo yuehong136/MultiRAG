@@ -1800,6 +1800,9 @@ func modelTypeMatches(raw string, expected entity.ModelType) bool {
 	if err != nil {
 		return false
 	}
+	if expected == entity.ModelTypeChat|entity.ModelTypeImage2Text {
+		return actual == entity.ModelTypeChat || actual == entity.ModelTypeImage2Text
+	}
 	return actual == expected || expected == entity.ModelTypeChat && actual == entity.ModelTypeImage2Text
 }
 
@@ -2039,7 +2042,11 @@ func (m *ModelProviderService) GetChatModelByIDWithContext(ctx context.Context, 
 }
 
 func (m *ModelProviderService) getChatModelByID(ctx context.Context, db *gorm.DB, tenantID, id string) (*modelModule.ChatModel, error) {
-	driver, name, config, err := m.getModelConfigByID(ctx, db, tenantID, id, entity.ModelTypeChat, nil)
+	return m.chatModelForCapabilities(ctx, db, tenantID, id, entity.ModelTypeChat)
+}
+
+func (m *ModelProviderService) chatModelForCapabilities(ctx context.Context, db *gorm.DB, tenantID, id string, capabilities entity.ModelType) (*modelModule.ChatModel, error) {
+	driver, name, config, err := m.getModelConfigByID(ctx, db, tenantID, id, capabilities, nil)
 	if err != nil {
 		return nil, err
 	}

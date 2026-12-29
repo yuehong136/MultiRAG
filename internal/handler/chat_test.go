@@ -86,10 +86,17 @@ func TestPatchChatHandlerSuccess(t *testing.T) {
 	createChatHandlerTestChat(t, db, "chat-1", "user-1")
 
 	h := NewChatHandler(service.NewChatService(), service.NewUserService())
-	c, w := setupRESTChatContextWithUser("PATCH", "/api/v1/chats/chat-1", `{"name":" updated chat "}`)
+	c, w := setupRESTChatContextWithUser("PATCH", "/api/v1/chats/chat-1", `{"name":" updated chat ","tenant_llm_id":"other","tenant_rerank_id":"other"}`)
 	c.Params = []gin.Param{{Key: "chat_id", Value: "chat-1"}}
 
 	h.PatchChat(c)
+	var row entity.Chat
+	if err := db.First(&row, "id = ?", "chat-1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.LLMID != "model-a" || row.TenantLLMID != nil || row.TenantRerankID != nil {
+		t.Fatal("client set internal model binding")
+	}
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())

@@ -54,7 +54,7 @@ from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
 from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
-from api.utils.tenant_utils import chat_model_type, ensure_tenant_model_id_for_params
+from api.utils.tenant_utils import chat_model_type
 from common.constants import LLMType, RetCode, StatusEnum
 from common.misc_utils import get_uuid
 from core.prompts.generator import chunks_format
@@ -489,20 +489,32 @@ def _normalize_search_mode_field(req: dict[str, Any]) -> str | None:
     return None
 
 
-def _validate_llm_id(db: Session, tenant_id: str, llm_id: str | None, llm_setting: dict[str, Any] | None) -> str | None:
-    if not llm_id:
-        return None
-    if TenantLLMService.get_api_key(db, tenant_id, llm_id, chat_model_type(llm_setting)):
-        return None
-    return f"`llm_id` {llm_id} doesn't exist"
-
-
-def _validate_rerank_id(db: Session, tenant_id: str, rerank_id: str | None) -> str | None:
-    if not rerank_id:
-        return None
-    if TenantLLMService.get_api_key(db, tenant_id, rerank_id, "rerank"):
-        return None
-    return f"`rerank_id` {rerank_id} doesn't exist"
+def _bind_chat_models(db: Session, tenant_id: str, req: dict[str, Any], current: dict[str, Any] | None = None) -> str | None:
+    """Bind only submitted references, using the effective settings after a PATCH."""
+    previous = (current or {}).get("llm_setting")
+    capability = chat_model_type(req.get("llm_setting", previous))
+    for field, kind in (("llm_id", capability), ("rerank_id", LLMType.RERANK)):
+        column = f"tenant_{field}"
+        req.pop(column, None)
+        if field not in req:
+            # A capability change cannot turn the saved model into a vision model.
+            if field == "llm_id" and current and capability != chat_model_type(previous):
+                existing = current.get(field)
+                if existing and not TenantLLMService.get_api_key(db, tenant_id, existing, kind):
+                    return f"`{field}` does not support the selected model type"
+            continue
+        reference = req[field]
+        if reference is None or reference == "":
+            req[field] = ""
+            req[column] = None
+            continue
+        if not isinstance(reference, str):
+            return f"`{field}` should be a string"
+        model = TenantLLMService.get_api_key(db, tenant_id, reference, kind)
+        if not model:
+            return f"`{field}` {reference} doesn't exist"
+        req[column] = model.id
+    return None
 
 
 def _validate_dataset_ids(db: Session, tenant_id: str, dataset_ids: list[str] | None) -> list[str] | str:
@@ -592,10 +604,8 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if err := _normalize_search_mode_field(req):
         return False, err
 
-    if not req.get("llm_id"):
+    if req.get("llm_id") in (None, ""):
         req["llm_id"] = tenant.tenant_llm_id or ""
-    if err := _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting")):
-        return False, err
 
     req.setdefault("description", "A helpful Assistant")
     req.setdefault("icon", "")
@@ -607,10 +617,8 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     req.setdefault("vector_similarity_weight", 0.3)
     req.setdefault("do_refer", "1")
 
-    if req.get("rerank_id"):
-        err = _validate_rerank_id(db, tenant_id, req.get("rerank_id"))
-        if err:
-            return False, err
+    if err := _bind_chat_models(db, tenant_id, req):
+        return False, err
 
     if "prompt_config" in req and not isinstance(req["prompt_config"], dict):
         return False, "`prompt_config` should be an object"
@@ -623,7 +631,6 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if DialogService.name_conflicts(db, tenant_id, req["name"]):
         return False, "duplicated chat name in creating chat"
 
-    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     req = _filter_persisted(req)
     req["id"] = get_uuid()
     req["tenant_id"] = tenant_id
@@ -689,15 +696,6 @@ def _prepare_update_payload(
             return False, "`llm_setting` should be an object"
     if err := _normalize_search_mode_field(req):
         return False, err
-    if "llm_id" in req:
-        err = _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting"))
-        if err:
-            return False, err
-
-    if "rerank_id" in req:
-        err = _validate_rerank_id(db, tenant_id, req.get("rerank_id"))
-        if err:
-            return False, err
 
     if "prompt_config" in req:
         if not isinstance(req["prompt_config"], dict):
@@ -719,7 +717,8 @@ def _prepare_update_payload(
     if "name" in req and req["name"] != current.get("name") and DialogService.name_conflicts(db, tenant_id, req["name"], exclude_id=chat_id):
         return False, "duplicated chat name"
 
-    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
+    if err := _bind_chat_models(db, tenant_id, req, current):
+        return False, err
     return True, _filter_persisted(req)
 
 
