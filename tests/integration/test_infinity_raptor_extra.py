@@ -257,7 +257,7 @@ async def test_actual_raptor_generation_writes_native_history(extra_store: tuple
     monkeypatch.setattr(task_executor, "_raptor_history", history)
     monkeypatch.setitem(vars(task_executor.settings), "DOC_ENGINE_INFINITY", True)
     monkeypatch.setattr(raptor_module, "RecursiveAbstractiveProcessing4TreeOrganizedRetrieval", ControlledRaptor)
-    config = {"raptor": {"scope": "file", "prompt": "{cluster_content}", "max_token": 32, "threshold": 0.1, "ext": {"tree_builder": "psi"}}}
+    config = {"raptor": {"scope": "file", "prompt": "{cluster_content}", "max_token": 32, "threshold": 0.1, "tree_builder": "psi"}}
     chunks, _, previous = await task_executor.run_raptor_for_kb({"id": "task", "tenant_id": "tenant", "kb_id": "kb", "name": "source.txt"}, config, None, None, dimension, doc_ids=["doc"])
     assert len(chunks) == 1
     prepared = task_executor._prepare_raptor_chunks(chunks, {"fields": []})

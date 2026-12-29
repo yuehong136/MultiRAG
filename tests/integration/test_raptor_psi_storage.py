@@ -37,7 +37,7 @@ async def _generate(env: dict[str, Any], builder: str, scope: str = "file") -> t
         db.commit()
         chunks, _, previous = await task_executor.run_raptor_for_kb(
             {"id": task, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "owned KB", "pagerank": 0},
-            {"raptor": {"scope": scope, "prompt": "{cluster_content}", "max_token": 32, "threshold": 0.1, "random_seed": 0, "ext": {"tree_builder": builder}}},
+            {"raptor": {"scope": scope, "prompt": "{cluster_content}", "max_token": 32, "threshold": 0.1, "random_seed": 0, "tree_builder": builder}},
             SimpleNamespace(max_length=4096),
             None,
             2,
