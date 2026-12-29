@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +44,12 @@ func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APICon
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		// A transport can enforce a shorter budget than the operation.
+		for _, cause := range []error{context.DeadlineExceeded, context.Canceled} {
+			if errors.Is(err, cause) {
+				return nil, cause
+			}
 		}
 		return nil, fmt.Errorf("model request failed")
 	}
