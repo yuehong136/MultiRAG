@@ -244,20 +244,24 @@ async def test_actual_raptor_generation_writes_native_history(extra_store: tuple
     async def history(doc_id: str, *args: Any) -> list[dict[str, Any]]:
         return document_history(store, "multirag_chunks", "kb", doc_id)
 
-    class ControlledRaptor:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
+    raptor = raptor_module.RecursiveAbstractiveProcessing4TreeOrganizedRetrieval
+    prompts: list[str] = []
 
-        async def __call__(self, inputs: list[tuple[str, np.ndarray, str]], *args: Any) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]]:
-            assert [text for text, _, _ in inputs] == ["source 0", "source 1"]
-            source_ids = [item[2] for item in inputs]
-            assert source_ids == ["source-0", "source-1"]
-            return [*inputs, ("generated summary", np.full(dimension, 0.2), source_ids, "")], [(0, 2), (2, 3)]
+    async def chat(self: Any, system: str, messages: list[dict[str, str]], config: dict[str, Any]) -> str:
+        assert "512 tokens" in system
+        prompts.append(messages[0]["content"])
+        return "generated summary"
 
+    async def embedding(self: Any, text: str) -> np.ndarray:
+        assert text == "generated summary"
+        return np.full(dimension, 0.2)
+
+    monkeypatch.setattr(raptor_module, "has_canceled", lambda _: False)
+    monkeypatch.setattr(raptor, "_chat", chat)
+    monkeypatch.setattr(raptor, "_embedding_encode", embedding)
     monkeypatch.setattr(task_executor, "_raptor_history", history)
     monkeypatch.setitem(vars(task_executor.settings), "DOC_ENGINE_INFINITY", True)
-    monkeypatch.setattr(raptor_module, "RecursiveAbstractiveProcessing4TreeOrganizedRetrieval", ControlledRaptor)
-    config = {"raptor": {"scope": "file", "prompt": "{cluster_content}", "max_token": 32, "threshold": 0.1, "tree_builder": "psi"}}
+    config = {"raptor": {"scope": "file", "prompt": "{cluster_content}", "max_token": 512, "clustering_threshold": 0, "clustering_ratio": 1}}
     chunks, _, previous = await task_executor.run_raptor_for_kb({"id": "task", "tenant_id": "tenant", "kb_id": "kb", "name": "source.txt"}, config, None, None, dimension, doc_ids=["doc"])
     assert len(chunks) == 1
     prepared = task_executor._prepare_raptor_chunks(chunks, {"fields": []})
@@ -267,5 +271,9 @@ async def test_actual_raptor_generation_writes_native_history(extra_store: tuple
         assert rows[identifier] == row
     summary = rows[chunks[0]["id"]]
     assert summary["content"] == "generated summary" and summary["raptor_layer_int"] == 1
-    assert json.loads(summary["extra"]) == {"raptor_method": "psi", "raptor_clustering_method": "gmm", "source_chunk_ids": ["source-0", "source-1"]}
-    assert collect_raptor_methods(rows) == {"psi"}
+    assert prompts == ["source 0\nsource 1"]
+    extra = json.loads(summary["extra"])
+    signature = extra.pop("raptor_sources")
+    assert len(signature) == 32 and int(signature, 16) != 0
+    assert extra == {"raptor_method": "raptor", "raptor_clustering_method": "watershed", "source_chunk_ids": ["source-0", "source-1"], "raptor_summary_count": 1, "raptor_summary_index": 0}
+    assert collect_raptor_methods(rows) == {"raptor"}
