@@ -747,8 +747,12 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if fields := readFields(); !reflect.DeepEqual(fields, want) {
 			t.Fatal("full replacement retained old fields", fields)
 		}
-		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0,\"kind\":\"a\",\"enabled\":false}"}`, 0)
-		want["enabled"], want["kind"] = false, "a"
+		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0,\"kind\":\"a\",\"enabled\":false}"}`, 1)
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("invalid boolean changed metadata", fields)
+		}
+		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0,\"kind\":\"a\",\"enabled\":0}"}`, 0)
+		want["enabled"], want["kind"] = json.Number("0"), "a"
 		if fields := readFields(); !reflect.DeepEqual(fields, want) {
 			t.Fatal("full replacement lost values", fields)
 		}
@@ -769,7 +773,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		}
 		run(`DELETE METADATA OF DOCUMENT 'doc-a' KEYS '["rank"]';`)
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"a.b'[]\"]"}`, 0)
-		if fields := readFields(); !reflect.DeepEqual(fields, map[string]any{"enabled": false, "kind": "a"}) {
+		if fields := readFields(); !reflect.DeepEqual(fields, map[string]any{"enabled": json.Number("0"), "kind": "a"}) {
 			t.Fatal("partial key deletion wrong", fields)
 		}
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"absent\"]"}`, 0)
