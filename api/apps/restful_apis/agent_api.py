@@ -47,6 +47,7 @@ from api.db.services.canvas_service import (
     UserCanvasService,
     agent_event_error,
     completion_openai,
+    is_ingestion_canvas,
     prepare_agent_run,
     require_agent_access,
 )
@@ -747,6 +748,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         replica_payload = await asyncio.to_thread(CanvasReplicaService.load_for_run, canvas_id=req["id"], tenant_id=tenant_id, runtime_user_id=user_id)
         if stored_category != CanvasCategory.DataFlow:
             runtime_dsl = replica_payload["dsl"] if replica_payload is not None else draft_dsl
+            if is_ingestion_canvas(stored_category, runtime_dsl):
+                return get_data_error_result(retmsg="Document processing requires a dataflow preview.")
             files, inputs = await FileService.resolve_agent_runtime_inputs(user.id, files, inputs, dsl=runtime_dsl)
         if replica_payload is None:
             replica_payload = await asyncio.to_thread(
@@ -773,6 +776,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         try:
             # Bootstrap can observe a concurrently created replica. Validate the
             # executable snapshot as well before creating or scheduling Canvas.
+            if is_ingestion_canvas(stored_category, replica_dsl):
+                return get_data_error_result(retmsg="Document processing requires a dataflow preview.")
             await asyncio.to_thread(FileService.validate_agent_file_inputs, user.id, inputs, replica_dsl)
         except RuntimeAttachmentError as error:
             return get_data_error_result(retmsg=str(error))
@@ -1420,9 +1425,12 @@ async def debug(
         return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
 
     try:
-        dsl_str, stored_canvas_id = await db.run_sync(  # TODO(async-phase4)
-            lambda s: (lambda cvs: (json.dumps(cvs.dsl), cvs.id))(UserCanvasService.get_by_id(s, req["id"]))
-        )
+        stored = await db.get(UserCanvas, agent_id)
+        if stored is None:
+            return get_data_error_result(retmsg="Canvas not found.")
+        if is_ingestion_canvas(stored.canvas_category, stored.dsl):
+            return get_data_error_result(retmsg="Document processing requires a dataflow preview.")
+        dsl_str, stored_canvas_id = json.dumps(stored.dsl), stored.id
 
         from agent.canvas import Canvas
         from agent.component.llm import LLM
@@ -2056,7 +2064,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg="Canvas not found.")
 
     # 2. Check canvas category
-    if cvs.canvas_category == CanvasCategory.DataFlow:
+    if is_ingestion_canvas(cvs.canvas_category, cvs.dsl):
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg="Dataflow can not be triggered by webhook.")
 
     # 3. Load DSL from canvas

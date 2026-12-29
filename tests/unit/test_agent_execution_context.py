@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.db import CanvasCategory
 from api.db.db_models import AgentExecutionOrigin, API4Conversation, UserCanvas, UserCanvasVersion
 from api.db.services.agent_execution_service import execution_context, restore_execution_snapshot, snapshot_digest
 from api.db.services.canvas_service import prepare_agent_run
@@ -63,7 +64,7 @@ class ExecutionSession(AsyncSession):
         self.origin = origin
         self.caller_id = caller_id
         self.version_available = version_available
-        self.canvas = UserCanvas(user_id="owner", permission="team", dsl={"components": {}}, id="agent")
+        self.canvas = UserCanvas(user_id="owner", permission="team", canvas_category=CanvasCategory.Agent, dsl={"components": {}}, id="agent")
 
     async def scalar(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
         if "user_tenant" in str(statement):
