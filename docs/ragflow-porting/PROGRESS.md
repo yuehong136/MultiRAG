@@ -3,6 +3,12 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-29 · 第二十五批本地组合验收
+
+[第二十五批](batch-after-38cb3f13.md)从 `75ac8cec2e6c33062bb6e60445fca855a62bd26b` 到 `5ba8c4febb5546f1a5b2c843f4521361d70afa87`，共 20 项、75 个子项。累计连续本地验收 500 项、1203 个子项，352 项核对固定 Web。受验后端 `a29007e6535408c459ec79fda5ebfcd7af55c128`，固定 Web `6060e1ab36a3b826e01cccefec3d0e692dd5cc27`。
+
+知识编译、REST 接口与消费者、画布保存、多模型对比、渠道与模型用量已完成相关回归。扩展检查的基线失败和迁移注意事项见批次记录。
+
 ## 2026-12-29 · 第二十四批本地组合验收
 
 [第二十四批](batch-after-33e581a8.md)从 `3da7fe18f0517726fcfa44fde0220daf3716fcf5` 到 `38cb3f13de2de100749e7fbf98e8061028abaeb9`，共 20 项、54 个子项。累计连续本地验收 480 项、1128 个子项，338 项核对固定 Web。受验后端 `5f509e7c7b2982bffb1c3480c8fd2c5ee0956786`，固定 Web `51c79461613fcab9fcd9fdd728fdda65dbe88bfd`。
