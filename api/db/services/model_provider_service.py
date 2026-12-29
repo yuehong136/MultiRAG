@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -188,9 +189,72 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
     return sorted(merged.values(), key=lambda item: item.model_name)
 
 
+# Only these non-credential settings may leave the owner-scoped instance API.
+# Project IDs, account IDs and paired secrets are private even in the editor.
+_INSTANCE_FIELDS = {
+    "MiniMax": ("group_id",),
+    "Azure-OpenAI": ("api_version",),
+    "OpenRouter": ("provider_order",),
+    "Fish Audio": ("fish_audio_refid",),
+    "XunFei Spark": ("spark_app_id",),
+    "MinerU": ("mineru_apiserver", "mineru_output_dir", "mineru_backend", "mineru_server_url"),
+    "PaddleOCR": ("paddleocr_base_url", "paddleocr_api_url", "paddleocr_algorithm"),
+    "OpenDataLoader": ("opendataloader_apiserver", "opendataloader_timeout"),
+}
+_PRIVATE_INDICATORS = {
+    "Google Cloud": ("google_project_id", "has_project"),
+    "Tencent Cloud": ("TencentCloud_sid", "has_secret_id"),
+    "BaiduYiyan": ("yiyan_ak", "has_access_id"),
+    "XunFei Spark": ("spark_api_key", "has_speech_credentials"),
+    "PaddleOCR": ("paddleocr_access_token", "has_token"),
+    "OpenDataLoader": ("opendataloader_api_key", "has_token"),
+}
+
+
+def _instance_settings(provider: str, credential: str) -> dict[str, str | bool]:
+    if provider not in _INSTANCE_FIELDS and provider not in _PRIVATE_INDICATORS:
+        return {}
+    try:
+        envelope = json.loads(credential)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(envelope, dict):
+        return {}
+    values = envelope["api_key"] if isinstance(envelope.get("api_key"), dict) else envelope
+    result: dict[str, str | bool] = {}
+    for field in _INSTANCE_FIELDS.get(provider, ()):
+        value = values.get(field, values.get(field.upper()))
+        if field == "provider_order" and isinstance(value, list) and all(isinstance(item, str) for item in value):
+            value = ",".join(value)
+        if field == "opendataloader_timeout" and type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip() or len(value) > 2048 or any(ord(c) < 32 for c in value):
+            continue
+        if field.endswith(("_url", "_apiserver")):
+            try:
+                url = urlsplit(value)
+                if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment or "\\" in value:
+                    continue
+            except ValueError:
+                continue
+        result[field] = value.strip()
+    if provider == "MinerU":
+        delete = values.get("mineru_delete_output")
+        if isinstance(delete, (str, int)) and str(delete).lower() in {"true", "false", "0", "1"}:
+            result["mineru_delete_output"] = str(delete).lower() in {"true", "1"}
+    if provider in _PRIVATE_INDICATORS:
+        secret, indicator = _PRIVATE_INDICATORS[provider]
+        private = values.get(secret, values.get(secret.upper()))
+        if isinstance(private, str) and private.strip():
+            result[indicator] = True
+    return result
+
+
 def instance_projection(instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
     label = catalog_label(provider.provider_name)
+    fields = _instance_settings(label, instance.api_key)
     return {
+        **({"provider_settings": fields} if fields else {}),
         "id": instance.id,
         "provider_id": provider.id,
         "provider_name": provider.provider_name,
