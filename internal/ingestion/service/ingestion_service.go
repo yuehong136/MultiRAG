@@ -31,6 +31,7 @@ import (
 const defaultHeartbeatInterval = 10 * time.Second
 
 type Ingestor struct {
+	queue             engine.MessageQueue
 	heartbeatInterval time.Duration
 	started           atomic.Bool
 	startOnce         sync.Once
@@ -82,7 +83,10 @@ func (e *Ingestor) Start() error {
 	if e.ctx.Err() != nil {
 		return nil
 	}
-	queue := engine.GetMessageQueueEngine()
+	queue := e.queue
+	if queue == nil {
+		queue = engine.GetMessageQueueEngine()
+	}
 	if queue == nil {
 		return fmt.Errorf("message queue is not initialized")
 	}
@@ -94,7 +98,7 @@ func (e *Ingestor) Start() error {
 	if err != nil {
 		return err
 	}
-	defer join()
+	defer func() { e.cancel(); join() }()
 	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject), zap.String("ingestor_id", e.ID()))
 
 	return e.consume(queue)
