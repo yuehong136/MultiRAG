@@ -24,6 +24,7 @@ var (
 )
 
 const (
+	TaskTypeMemory         = "memory"
 	TaskTypeIngestionTask  = "ingestion_task"
 	IngestionTaskSubject   = "tasks.MULTIRAG"
 	IngestionTaskCreated   = "CREATED"

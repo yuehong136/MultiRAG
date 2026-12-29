@@ -199,6 +199,7 @@ func migrateDatabase(ctx context.Context) error {
 		&entity.SyncLogs{},
 		&entity.MCPServer{},
 		&entity.Memory{},
+		&entity.MemoryTask{},
 		&entity.Search{},
 		&entity.PipelineOperationLog{},
 		&entity.EvaluationDataset{},
