@@ -18,7 +18,7 @@ func TestTokenBudgetChecksBothRunningAndJoinedCosts(t *testing.T) {
 		{"fused newlines", []string{"a\n", "\nb"}, 3, 4, 3, []string{"a\n", "\nb"}},
 		{"new separator", []string{"foo", "bar"}, 2, 2, 3, []string{"foo", "bar"}},
 		{"at budget", []string{"foo", "bar"}, 3, 2, 3, []string{"foo\nbar"}},
-		{"sum survives a cheaper merge", []string{"a\n", "\nb\n", "\nc"}, 6, 7, 5, []string{"a\n\n\nb\n", "\nc"}},
+		{"sum survives a cheaper merge", []string{"a\n", "\nb\n", "\nc"}, 6, 7, 5, []string{"a\n\nb\n", "\nc"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sum := 0

@@ -29,7 +29,7 @@ from core.flow.parser.pdf_chunk_metadata import (
     restore_pdf_text_previews,
 )
 from core.nlp import TextSpan, merge_paragraphs, split_records
-from core.nlp.delim import DelimiterPattern, compile_delimiter_pattern, normalize_text_newlines
+from core.nlp.delim import DelimiterPattern, compile_delimiter_pattern, join_paragraphs, normalize_text_newlines
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
 
@@ -351,7 +351,8 @@ def split_json_payload(
 ) -> list[dict[str, Any]]:
     if mode == "one":
         parts = [row.get("text") if isinstance(row.get("text"), str) else row.get("content_with_weight") for row in rows]
-        body = "\n".join(text for text in parts if isinstance(text, str) and text.strip())
+        sources = [text for text in parts if isinstance(text, str) and text.strip()]
+        body = "\n".join(sources) if chapters else join_paragraphs(sources)
         return [{"text": body}] if body else []
     records, sentences = _split_patterns(mode, delimiters)
     chunks = _build_json_chunks(rows, keep_whitespace=length is not None or records is not None, length=length)

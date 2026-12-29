@@ -385,6 +385,10 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 	out := make([]lineRecord, 0, len(items))
 	for _, it := range items {
 		text := itemTextOrFallback(it)
+		// Heading and group formatting supplies its own line endings.
+		if itemDocType(it) == "text" {
+			text = strings.TrimRight(text, "\r\n")
+		}
 		if text == "" {
 			continue
 		}

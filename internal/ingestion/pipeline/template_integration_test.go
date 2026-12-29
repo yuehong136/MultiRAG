@@ -43,6 +43,7 @@ import (
 	componentpkg "multirag/internal/ingestion/component"
 	_ "multirag/internal/ingestion/component/chunker"
 	"multirag/internal/storage"
+	"multirag/internal/testsupport/modelhttp"
 	"multirag/internal/tokenizer"
 )
 
@@ -77,7 +78,7 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	// The shipped template coalesces short paragraphs under its token budget.
 	// Switching only the mode must turn the same delimiters into hard splits.
 	t.Run("token budget", func(t *testing.T) {
-		runGeneralTemplate(t, templateBytes, terminalIDs[0], []string{"Alpha paragraph.\nBeta paragraph."})
+		runGeneralTemplate(t, templateBytes, terminalIDs[0], []string{"Alpha paragraph.\n\nBeta paragraph."})
 	})
 	t.Run("explicit delimiter", func(t *testing.T) {
 		var tpl map[string]any
@@ -94,7 +95,7 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		runGeneralTemplate(t, hard, terminalIDs[0], []string{"Alpha paragraph.", "Beta paragraph."})
+		runGeneralTemplate(t, hard, terminalIDs[0], []string{"Alpha paragraph.\n\n", "Beta paragraph."})
 	})
 }
 
@@ -144,8 +145,8 @@ func runGeneralTemplate(t *testing.T, templateBytes []byte, terminalID string, w
 			t.Fatalf("chunks[%d].content_sm_ltks missing or empty: %v", i, chunks[i]["content_sm_ltks"])
 		}
 		vec := floatSliceFromAny(t, chunks[i]["q_4_vec"])
-		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, wantText) {
-			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, wantText))
+		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, strings.TrimSpace(wantText)) {
+			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, strings.TrimSpace(wantText)))
 		}
 		totalTokens += len(strings.TrimSpace(wantText))
 	}
@@ -211,8 +212,8 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
 
-	wantTexts := []string{"Alpha paragraph.", "Beta paragraph."}
-	wantMergedText := "Alpha paragraph.\nBeta paragraph."
+	wantTexts := []string{"Alpha paragraph.\n\n", "Beta paragraph."}
+	wantMergedText := "Alpha paragraph.\n\nBeta paragraph."
 	assertTokenizerTerminalChunk(t, payload, filename, wantMergedText)
 
 	state := stateFromRunOutput(t, out)
@@ -338,7 +339,7 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 	if !ok || len(jsonItems) != 6 {
 		t.Fatalf("parser json = %T/%v, want 6 items", parserState["json"], parserState["json"])
 	}
-	wantParserTexts := []string{"PART ONE", "Intro paragraph.", "Section 1", "Detail paragraph.", "PART TWO", "Tail paragraph."}
+	wantParserTexts := strings.SplitAfter(content, "\n\n")
 	for i, wantText := range wantParserTexts {
 		if got := jsonItems[i]["text"]; got != wantText {
 			t.Fatalf("parser json[%d].text = %v, want %q", i, got, wantText)
@@ -606,6 +607,7 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 func TestResumeTemplateChatEndpoint(t *testing.T) { runResumeTemplateEndpoint(t) }
 
 func runResumeTemplateEndpoint(t *testing.T) {
+	t.Cleanup(modelhttp.RouteFixtures())
 	requireTokenizerPool(t)
 	var seen atomic.Bool
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

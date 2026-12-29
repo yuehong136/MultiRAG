@@ -332,3 +332,11 @@ async def test_pipeline_text_parser_defers_delimiter_removal(graph: Graph, fmt: 
     param.update({"delimiter_mode": "delimiter", "delimiters": ["`END`"]})
     result = await TokenChunker(graph, "token", param).invoke(name="data.txt", output_format=fmt, **{fmt: source})
     assert [doc["text"] for doc in result["chunks"]] == ["first", "second", "last"]
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("one", ["Alpha\n\nBeta"]), ("token_size", ["Alpha\n\nBeta"]), ("delimiter", ["Alpha\n\n", "Beta"])])
+async def test_parser_newlines_are_not_inserted_twice(graph: Graph, mode: str, expected: list[str]) -> None:
+    param = TokenChunkerParam()
+    param.update({"delimiter_mode": mode, "delimiters": ["\n"]})
+    result = await TokenChunker(graph, "token", param).invoke(name="doc.txt", output_format="json", json=[{"text": "Alpha\n\n"}, {"text": "Beta"}])
+    assert [row["text"] for row in result["chunks"]] == expected

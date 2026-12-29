@@ -130,12 +130,18 @@ func (p *DelimiterPattern) Split(text string) [][2]int {
 
 // JoinParagraphs returns the joined text and the byte start of each source.
 // Newlines between parser rows must not break a literal split by a byte limit.
-func (p *DelimiterPattern) JoinParagraphs(rows []string) (string, []int) {
-	raw := strings.Join(rows, "")
-	matches := p.re.FindAllStringIndex(raw, -1)
+func JoinParagraphs(rows []string, p *DelimiterPattern) (string, []int) {
+	var matches [][]int
+	size := 0
+	for _, row := range rows {
+		size += len(row)
+	}
+	if p != nil {
+		matches = p.re.FindAllStringIndex(strings.Join(rows, ""), -1)
+	}
 	starts := make([]int, len(rows))
 	var text strings.Builder
-	text.Grow(len(raw))
+	text.Grow(size)
 	cursor := 0
 	for i, row := range rows {
 		for len(matches) > 0 && matches[0][1] <= cursor {

@@ -1,7 +1,7 @@
 """Literal delimiters used by document fields and by independent canvas items."""
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 _WRAPPED = re.compile(r"`([^`]+)`")
@@ -9,6 +9,18 @@ _WRAPPED = re.compile(r"`([^`]+)`")
 
 def normalize_text_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def join_paragraphs(texts: Iterable[str]) -> str:
+    """Keep existing parser line endings and separate independent paragraphs."""
+    parts: list[str] = []
+    for text in texts:
+        if not text:
+            continue
+        if parts and not parts[-1].endswith("\n") and not text.startswith("\n"):
+            parts.append("\n")
+        parts.append(text)
+    return "".join(parts)
 
 
 def parse_delimiter_field(value: str) -> list[str]:

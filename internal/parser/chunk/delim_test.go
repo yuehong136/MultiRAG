@@ -47,7 +47,7 @@ func TestLiteralDelimiterSpans(t *testing.T) {
 
 func TestJoinParagraphsPreservesSplitLiterals(t *testing.T) {
 	pattern := CompileDelimiterPatternList([]string{"`中🧪好`", "`中`"})
-	body, starts := pattern.JoinParagraphs([]string{"abc中", "🧪", "好def", "tail", "\nend"})
+	body, starts := JoinParagraphs([]string{"abc中", "🧪", "好def", "tail", "\nend"}, pattern)
 	if body != "abc中🧪好def\ntail\nend" || !slices.Equal(starts, []int{0, 6, 10, 17, 21}) {
 		t.Fatalf("body %q offsets %v", body, starts)
 	}

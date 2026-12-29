@@ -1239,7 +1239,7 @@ def merge_paragraphs(paragraphs: list[str], budget: int, pattern: DelimiterPatte
             continue
         for start, end in _paragraph_spans(text, target, pattern):
             piece = text[start:end]
-            joiner = "\n" if spans and spans[-1].source != index else ""
+            joiner = "\n" if spans and spans[-1].source != index and not current.endswith("\n") and not piece.startswith("\n") else ""
             # A BPE merge can make the combined count smaller than the sum.
             # Keep a stable piece budget and separately account for joiners.
             piece_tokens = _count_tokens(piece)
@@ -1258,7 +1258,7 @@ def merge_paragraphs(paragraphs: list[str], budget: int, pattern: DelimiterPatte
                 if keep:
                     projected = current[-keep:] + joiner + piece
                     for span in reversed(previous):
-                        if spans and spans[-1].source != span.source:
+                        if spans and spans[-1].source != span.source and not paragraphs[span.source].endswith("\n") and not paragraphs[spans[-1].source].startswith("\n"):
                             keep -= 1
                         if keep <= 0:
                             break

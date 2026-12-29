@@ -9,6 +9,7 @@ from markdown import markdown
 
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.chunker.schema import TokenChunkerFromUpstream
+from core.nlp.delim import join_paragraphs
 
 _Row = dict[str, Any]
 
@@ -152,7 +153,7 @@ class OneChunker(_Builtin):
     def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
         rows = data.json_result or data.chunks or []
         flat = data.output_format in {"text", "markdown", "html"}
-        body = getattr(data, f"{data.output_format}_result") or "" if flat else "\n".join(filter(None, map(_text, rows)))
+        body = getattr(data, f"{data.output_format}_result") or "" if flat else join_paragraphs(map(_text, rows))
         image = None if flat else next((row["image"] for row in rows if row.get("image")), None)
         if not body.strip() and not image:
             return []

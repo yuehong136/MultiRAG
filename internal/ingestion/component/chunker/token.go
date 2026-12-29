@@ -332,6 +332,10 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 		if len(sections) == 0 {
 			return emptyOutputs()
 		}
+		if rawJSON {
+			body, _ := chunk.JoinParagraphs(sections, nil)
+			return chunkOutputs([]schema.ChunkDoc{{Text: body}})
+		}
 		return chunkOutputs([]schema.ChunkDoc{{Text: strings.Join(sections, "\n")}})
 	}
 	workers := 4
@@ -452,7 +456,7 @@ func splitRecords(rows []schema.ChunkDoc, pattern *chunk.DelimiterPattern) []sch
 			rows = rows[1:]
 			continue
 		}
-		text, starts := pattern.JoinParagraphs(texts)
+		text, starts := chunk.JoinParagraphs(texts, pattern)
 		// Spans are ordered. Advance the UTF-8 cursor once per source even
 		// when a single long page yields many small records.
 		first, byteOffset, runeOffset, total := 0, 0, 0, 0
@@ -763,7 +767,7 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 			for _, piece := range tokenPieces(row.Text, target, pattern) {
 				part := textSlice(row, piece, start, total)
 				join := ""
-				if start == 0 {
+				if start == 0 && !strings.HasSuffix(current.Text, "\n") && !strings.HasPrefix(piece, "\n") {
 					join = "\n"
 				}
 				start += utf8.RuneCountInString(piece)
