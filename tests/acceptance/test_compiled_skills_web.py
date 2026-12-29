@@ -5,7 +5,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import pytest
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Page, Request, expect, sync_playwright
 from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -29,42 +29,56 @@ def _progress(env: dict[str, Any], value: float) -> None:
 def _narrow(page: Page, view: WebAcceptance, env: dict[str, Any]) -> None:
     _progress(env, 0.5)
     view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
-    page.get_by_role("button", name="技能", exact=True).click()
-    remove = page.get_by_role("button", name="删除 root/北 #1", exact=True)
+    page.get_by_role("radio", name="技能", exact=True).click()
+    remove = page.get_by_role("button", name="删除这个技能", exact=True)
     expect(remove).to_be_disabled()
-    expect(page.get_by_role("button", name="删除全部技能页面")).to_be_disabled()
-    search = page.get_by_role("searchbox", name="查找技能页面")
+    actions = page.get_by_role("button", name="更多操作", exact=True)
+    actions.click()
+    expect(page.get_by_role("menuitem", name="删除全部技能", exact=True)).to_be_disabled()
+    page.keyboard.press("Escape")
+    directory = page.get_by_role("button", name="技能目录", exact=True)
+    directory.click()
+    sheet = page.get_by_role("dialog")
+    search = sheet.get_by_role("searchbox", name="查找技能", exact=True)
     search.fill("UNRELATED")
-    expect(page.get_by_role("button", name="alternate", exact=True)).to_be_hidden()
-    item = page.get_by_role("button", name="unrelated-name", exact=True)
+    expect(sheet.get_by_role("link", name="alternate", exact=True)).to_be_hidden()
+    item = sheet.get_by_role("link", name="unrelated-name", exact=True)
+    expect(item).to_be_visible()
+    view._screenshot(page, "filtered", "dark", (390, 844), status="Matching path in the narrow skills directory")
     item.press("Enter")
-    expect(item).to_have_attribute("aria-current", "page")
+    expect(sheet).to_be_hidden()
     expect(page.locator("article")).to_contain_text("unrelated-name preview")
     expect(page.locator("article").get_by_role("heading", name="Overview", exact=True)).to_be_visible(timeout=15000)
     expect(page.locator("article")).not_to_contain_text("num_documents:")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    view._screenshot(page, "filtered", "dark", (390, 844), status="Running build, matching path and selected leaf")
+    view._screenshot(page, "preview", "dark", (390, 844), status="Running generation disables deletion while reading the selected leaf")
+    directory.click()
+    expect(item).to_have_attribute("aria-current", "page")
+    sheet.get_by_role("link", name="root/北 #1", exact=True).click()
     _progress(env, 1)
-    page.get_by_role("button", name="刷新", exact=True).click()
+    actions.click()
+    page.get_by_role("menuitem", name="刷新", exact=True).click()
     expect(remove).to_be_enabled()
     remove.click()
     dialog = page.get_by_role("alertdialog")
     expect(dialog).to_contain_text("root/北 #1")
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
-    expect(item).to_have_attribute("aria-current", "page")
-    page.get_by_role("button", name="百科", exact=True).click()
-    expect(page.get_by_role("button", name="Overview", exact=True)).to_be_visible()
-    page.get_by_role("button", name="技能", exact=True).click()
+    expect(page.locator("article h2").first).to_have_text("root/北 #1")
+    page.get_by_role("radio", name="百科", exact=True).click()
+    expect(page.locator("article h2").first).to_have_text("Overview")
+    page.get_by_role("radio", name="技能", exact=True).click()
+    expect(page.locator("article h2").first).to_have_text("root/北 #1")
+    directory.click()
     expect(search).to_have_value("")
-    expect(page.locator("article")).to_have_count(0)
+    page.keyboard.press("Escape")
 
 
 def _delete(page: Page, view: WebAcceptance, env: dict[str, Any], errors: list[str]) -> None:
     kb_id = env["dataset"]
     view._navigate(page, f"/knowledge/{kb_id}/compilation")
-    page.get_by_role("button", name="Skills", exact=True).click()
-    leaf = page.get_by_role("button", name="unrelated-name", exact=True)
+    page.get_by_role("radio", name="Skills", exact=True).click()
+    leaf = page.get_by_role("link", name="unrelated-name", exact=True)
     leaf.click()
     expect(page.locator("article")).to_contain_text("unrelated-name preview")
     expect(page.locator("article").get_by_role("heading", name="Overview", exact=True)).to_be_visible(timeout=15000)
@@ -73,17 +87,21 @@ def _delete(page: Page, view: WebAcceptance, env: dict[str, Any], errors: list[s
         page.get_by_role("button", name="Download Markdown").click()
     assert download.value.suggested_filename == "unrelated-name.md"
     assert download.value.path().read_text(encoding="utf-8-sig").startswith("---\nname: unrelated-name\n")
-    split = page.get_by_role("separator", name="Resize the page list")
-    expect(split).to_be_visible()
-    start = split.get_attribute("aria-valuenow")
-    split.press("ArrowRight")
-    assert start
-    expect(split).not_to_have_attribute("aria-valuenow", start)
-    view._screenshot(page, "reading", "light", (1400, 960), status="Directory and read-only Markdown, keyboard-adjusted width")
-    page.get_by_role("button", name="Delete root/北 #1", exact=True).click()
+    toggle = page.get_by_role("button", name="Show or hide the skills under root/北 #1", exact=True)
+    toggle.press("Enter")
+    expect(leaf).to_be_hidden()
+    toggle.press("Enter")
+    expect(leaf).to_have_attribute("aria-current", "page")
+    view._screenshot(page, "reading", "light", (1400, 960), status="Keyboard directory navigation and the selected Markdown skill")
+    branch = page.get_by_role("link", name="root/北 #1", exact=True)
+    branch.click()
+    page.reload(wait_until="networkidle")
+    expect(branch).to_have_attribute("aria-current", "page")
+    page.get_by_role("button", name="Delete this skill", exact=True).click()
     dialog = page.get_by_role("alertdialog")
     confirm = dialog.get_by_role("button", name="Delete", exact=True)
-    expect(dialog).to_contain_text("nested")
+    expect(dialog).to_contain_text("all skills under it")
+    expect(dialog).to_contain_text("root/北 #1")
     # A compiler wins the dataset lock after confirmation was opened.
     _progress(env, 0.25)
     with page.expect_response(lambda r: r.request.method == "DELETE") as blocked:
@@ -95,30 +113,50 @@ def _delete(page: Page, view: WebAcceptance, env: dict[str, Any], errors: list[s
     assert len(published_skills(env)) == 6
     view._screenshot(page, "conflict", "light", (1400, 960), status="Concurrent compile rejected, retry available")
     _progress(env, 1)
+    read_details: list[str] = []
+
+    def observe(request: Request) -> None:
+        path = unquote(urlsplit(request.url).path)
+        # The rejected delete refreshed the live reader when compilation ended.
+        # From the retry onward, the client must only request the next page.
+        if request.method == "DELETE":
+            read_details.clear()
+        elif request.method == "GET" and f"/datasets/{kb_id}/skills/" in path:
+            read_details.append(path)
+
+    page.on("request", observe)
     with page.expect_response(lambda r: r.request.method == "DELETE") as deleted:
         confirm.click()
     assert deleted.value.status == 200 and deleted.value.json()["data"] == {"deleted": 2}
     expect(dialog).to_be_hidden()
-    expect(page.get_by_role("heading", name="Skill pages (3)")).to_be_focused()
+    selected = page.get_by_role("navigation", name="Skills", exact=True).get_by_role("link", name="root", exact=True)
+    expect(selected).to_be_focused()
+    expect(selected).to_have_attribute("aria-current", "page")
     expect(leaf).to_have_count(0)
-    expect(page.locator("article")).to_have_count(0)
-    sibling = page.get_by_role("button", name="root/北 #1-more", exact=True)
+    expect(page.locator("article h2").first).to_have_text("root")
+    sibling = page.get_by_role("link", name="root/北 #1-more", exact=True)
     expect(sibling).to_be_visible()
+    assert read_details == [f"/api/v1/datasets/{kb_id}/skills/root"]
     current = published_skills(env)
     assert len(current) == 4 and skill_parts(env) == {part for row in current for part in row["parts"]}
     # Imported trees may outlive their job ID.
     with env["engine"].begin() as db:
         db.execute(update(Knowledgebase).where(Knowledgebase.id == kb_id).values(skill_task_id=None))
     page.reload(wait_until="networkidle")
-    page.get_by_role("button", name="Skills", exact=True).click()
+    page.get_by_role("radio", name="Skills", exact=True).click()
     expect(page.get_by_role("button", name="Delete results", exact=True)).to_have_count(0)
-    page.get_by_role("button", name="Delete all skill pages").click()
+    more = page.get_by_role("button", name="More actions", exact=True)
+    more.click()
+    page.get_by_role("menuitem", name="Delete all skills", exact=True).click()
+    confirm = dialog.get_by_role("button", name="Confirm", exact=True)
     with page.expect_response(lambda r: r.request.method == "DELETE") as cleared:
         confirm.click()
     assert cleared.value.status == 200 and cleared.value.json()["data"] == {"deleted": 4}
     expect(dialog).to_be_hidden()
-    expect(page.get_by_role("heading", name="Skill pages (0)")).to_be_focused()
-    expect(page.get_by_text("No results yet.", exact=True)).to_be_visible()
+    expect(more).to_be_focused()
+    expect(page.get_by_text("Turn your documents into skills", exact=True)).to_be_visible()
+    assert not read_details
+    page.remove_listener("request", observe)
     assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)
     with Session(env["engine"]) as db:
         dataset = db.get(Knowledgebase, kb_id)
