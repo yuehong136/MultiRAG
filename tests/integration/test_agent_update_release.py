@@ -93,6 +93,43 @@ def test_same_dsl_renames_draft_without_mutating_published_history(release_api: 
     assert {row["id"]: row["title"] for row in history["data"]} == {renamed["id"]: renamed["title"], published["id"]: published["title"]}
 
 
+def test_http_agent_release_times_distinguish_publications_from_drafts(release_api: dict[str, Any]) -> None:
+    env = release_api
+    agents = f"{env['base']}/api/v1/agents"
+    response = env["client"].post(agents, json={"title": "Publication times", "dsl": message_dsl("initial")}, timeout=30)
+    assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+    agent_id = response.json()["data"]["id"]
+
+    def assert_times(created: int | None, published: int | None, released: bool) -> None:
+        listing = env["client"].get(agents, params={"canvas_category": "agent_canvas"}, timeout=30).json()
+        assert listing["retcode"] == 0
+        [agent] = [item for item in listing["data"]["canvas"] if item["id"] == agent_id]
+        assert agent["release_time"] == created
+        detail = env["client"].get(f"{agents}/{agent_id}", timeout=30).json()
+        assert detail["retcode"] == 0 and detail["data"]["release"] is released
+        assert detail["data"]["last_publish_time"] == published
+
+    assert_times(None, None, False)
+    update(env, agent_id, {"release": " 1 "})
+    # A saved draft can be promoted at a later time. Use distinct timestamps
+    # without relying on HTTP requests landing in different milliseconds.
+    with Session(env["engine"]) as db:
+        version = db.scalars(sa.select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id)).one()
+        assert version.release is True
+        version.create_time = 100
+        version.update_time = 200
+        db.commit()
+    assert_times(100, 200, True)
+    update(env, agent_id, {"release": "0", "dsl": message_dsl("new draft")})
+    assert_times(100, 200, False)
+    update(env, agent_id, {"release": True})
+    with Session(env["engine"]) as db:
+        versions = db.scalars(sa.select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time)).all()
+        first, latest = versions
+        assert first.release and latest.release and latest.create_time > first.create_time and latest.update_time > first.update_time
+        assert_times(latest.create_time, latest.update_time, True)
+
+
 def test_http_agent_publish_draft_and_readback(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = release_api
     response = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "Release contract", "dsl": message_dsl("published-v1")}, timeout=30)

@@ -17,6 +17,32 @@ import (
 	"multirag/internal/utility"
 )
 
+// AgentRelease accepts explicit boolean spellings used by the editor and SDK.
+// In particular, a non-empty "false" must never publish a draft.
+type AgentRelease bool
+
+func (r *AgentRelease) UnmarshalJSON(raw []byte) error {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	switch v := value.(type) {
+	case bool:
+		*r = AgentRelease(v)
+		return nil
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1":
+			*r = true
+			return nil
+		case "false", "0", "":
+			*r = false
+			return nil
+		}
+	}
+	return errors.New("release must be a boolean or true/false/1/0 string")
+}
+
 // SaveAgentRequest has no caller-controlled owner or primary key.
 type SaveAgentRequest struct {
 	Title          *string         `json:"title,omitempty"`
@@ -26,6 +52,7 @@ type SaveAgentRequest struct {
 	Permission     *string         `json:"permission,omitempty"`
 	CanvasType     *string         `json:"canvas_type,omitempty"`
 	DSL            json.RawMessage `json:"dsl,omitempty"`
+	Release        *AgentRelease   `json:"release,omitempty"`
 }
 
 func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, error) {
@@ -190,7 +217,9 @@ func (s *AgentService) PublishAgent(ctx context.Context, actorID, canvasID strin
 		if err != nil {
 			return err
 		}
-		version, err = s.saveOrReplaceVersion(ctx, tx, actorID, row.ID, dsl.NormalizeForCanvas(stored), row.Title, row.Description, true)
+		version, err = s.saveOrReplaceVersion(ctx, tx, actorID, row.Title, dao.SaveOrReplaceLatestVersionOptions{
+			UserCanvasID: row.ID, DSL: dsl.NormalizeForCanvas(stored), Description: row.Description, Release: true,
+		})
 		if err != nil {
 			return err
 		}
