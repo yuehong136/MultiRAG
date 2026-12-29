@@ -187,7 +187,9 @@ def test_real_store_sql_failure_and_compensation(status_api: dict[str, Any], mon
     try:
         response = change(env, [env["doc"], env["second"]], 0).json()
         assert response["code"] == 500 and "error" in response["data"][env["doc"]]
-        assert "secret" not in json.dumps(response) and "3022" not in json.dumps(response)
+        # The random document IDs in the reply may contain 3022 themselves.
+        shown = json.dumps(response).replace(env["doc"], "").replace(env["second"], "")
+        assert "secret" not in shown and "3022" not in shown
         assert sql_rows(env)[env["doc"]] == before[0][env["doc"]]
         assert index_rows(env, env["doc"]) == [row for row in before[1] if row["doc_id"] == env["doc"]]
         if fault != "sql":
