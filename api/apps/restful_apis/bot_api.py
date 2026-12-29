@@ -59,7 +59,7 @@ from api.utils.api_utils import (
     server_error_response,
     token_required,
 )
-from api.utils.pagination_utils import validate_pagination
+from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_pagination
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata_async, resolve_reference_metadata_preferences
 from common import settings
 from common.constants import LLMType, RetCode, StatusEnum
@@ -207,8 +207,8 @@ class SearchBotRetrievalTestRequest(BaseModel):
     reference_metadata: ReferenceMetadata | None = None
     kb_id: str | list[str]
     question: str
-    page: int = 1
-    size: int = 30
+    page: int = Field(default=1, ge=1, strict=True)
+    size: int = Field(default=30, ge=1, le=REST_API_MAX_PAGE_SIZE, strict=True)
     similarity_threshold: float | None = 0.0
     vector_similarity_weight: float | None = 0.3
     use_kg: bool | None = False

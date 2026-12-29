@@ -27,6 +27,16 @@ def test_retired_custom_endpoints_are_absent(client: TestClient) -> None:
     assert "/api/v1/agentbots/{agent_id}/inputs" in paths
 
 
+def test_shared_retrieval_schema_documents_the_strict_json_window(client: TestClient) -> None:
+    spec = client.app.openapi()
+    ref = spec["paths"]["/api/v1/searchbots/retrieval"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    fields = spec["components"]["schemas"][ref.split("/")[-1]]["properties"]
+    assert fields["page"]["minimum"] == fields["page"]["default"] == 1
+    assert fields["size"]["minimum"] == 1 and fields["size"]["maximum"] == 100 and fields["size"]["default"] == 30
+    assert fields["page"]["type"] == fields["size"]["type"] == "integer"
+    assert "page_size" not in fields
+
+
 @pytest.mark.parametrize("membership_role", [None, "invite", "unknown"])
 @pytest.mark.parametrize(
     ("method", "path", "body"),
