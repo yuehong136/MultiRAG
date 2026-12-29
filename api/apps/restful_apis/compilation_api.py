@@ -20,7 +20,7 @@ from api.db.services.compilation_service import can_write_dataset, dataset, docu
 from api.db.services.compilation_template_group_service import saved_template_names
 from api.db.services.compiled_navigation_service import delete_navigation, navigation_item, navigation_rows, revision_of
 from api.db.services.compiled_skill_service import delete_skills
-from api.db.services.dataset_structure_service import structure_kind, visible_graph_sources, visible_graphs
+from api.db.services.dataset_structure_service import structure_documents, structure_kind, visible_graph_sources
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
@@ -252,23 +252,38 @@ async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int
     return success({"total": total, "items": [page_payload(row, detail=False) for row in await _read(kb, list(await db.scalars(query)))]})
 
 
-@router.get("/artifacts/alteration")
-async def wiki_alteration(db: DB, kb: Read, user: User, response: Response) -> Data:
-    response.headers["Cache-Control"] = "private, no-store"
-    docs = await db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value))
-    selected = await db.run_sync(wiki_sources.bindings, kb, list(docs), user=user)
+async def _wiki_documents(db: DB, kb: Knowledgebase) -> set[str]:
     query = select(Row.payload).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.id)
-    manifests = list(await db.scalars(query))
-    pages = [item for item in manifests if "source_doc_ids" in item]
-    historical = [item for item in manifests if "source_doc_ids" not in item and "parts" in item]
-    if historical:
-        try:
-            pages.extend(await _read(kb, historical))
-        except (KeyError, ValueError, RuntimeError) as exc:
-            raise CommitError(503, "Wiki source records unavailable") from exc
-    if not await dataset(db, kb.id, user) or (historical and manifests != list(await db.scalars(query))):
-        raise CommitError(409, "Wiki changed. Please refresh.")
-    return success(wiki_sources.alteration(set(selected), pages))
+    involved = set()
+    rows = await db.stream_scalars(query.execution_options(yield_per=1000))
+    async for batch in rows.partitions():
+        pages = [item for item in batch if "source_doc_ids" in item]
+        historical = [item for item in batch if "source_doc_ids" not in item and "parts" in item]
+        if historical:
+            try:
+                pages.extend(await _read(kb, historical))
+            except (KeyError, ValueError, RuntimeError) as exc:
+                raise CommitError(503, "Wiki source records unavailable") from exc
+            if historical != list(await db.scalars(query.where(Row.id.in_([item["id"] for item in historical])))):
+                raise CommitError(409, "Wiki changed. Please refresh.")
+        involved.update(source for page in pages for source in wiki_sources.identifiers(page.get("source_doc_ids")))
+    return involved
+
+
+@router.get("/artifacts/alteration")
+async def compilation_alteration(db: DB, kb: Read, user: User, response: Response, kind: str = "wiki") -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    kind = (kind or "wiki").strip().lower()
+    if kind not in {"wiki", "graph", "mindmap", "timeline", "tree"}:
+        raise CommitError(400, "Expected wiki, graph, mindmap, timeline or tree.")
+    resolved = structure_kind(kind) or kind
+    accepted = {"tree", "page_index"} if kind == "tree" else {resolved}
+    docs = list(await db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1")))
+    selected = await db.run_sync(wiki_sources.template_bindings, kb, docs, accepted, user=user)
+    involved = await _wiki_documents(db, kb) if kind == "wiki" else await structure_documents(db, kb, resolved)
+    if not await dataset(db, kb.id, user):
+        raise CommitError(409, "Dataset changed. Please refresh.")
+    return success(wiki_sources.alteration({doc.id for doc in docs}, set(selected), involved))
 
 
 @router.get("/artifacts/structure")
@@ -277,8 +292,8 @@ async def dataset_structure(db: DB, kb: Read, user: User, response: Response, ki
     resolved = structure_kind(kind)
     if not resolved:
         raise CommitError(400, "Expected graph, mindmap, timeline, session_graph or session_essence.")
-    manifests, stale, sources = await visible_graph_sources(db, kb, resolved)
-    ids = {row["compilation_template_ids"][0] for row in manifests}
+    manifests, stale, sources = await visible_graph_sources(db, kb, resolved, user)
+    ids = set(sources)
     names = await saved_template_names(db, kb.tenant_id, ids)
     try:
         templates = await graphs_service.display(_index(kb), kb, manifests, sources, names, keywords, aggregate=True)
@@ -300,8 +315,12 @@ async def dataset_structure(db: DB, kb: Read, user: User, response: Response, ki
             raise CommitError(409, "Structure sources changed. Please refresh.")
         for source in citations:
             source["document_name"] = labels[source["document_id"]]
-    if not await dataset(db, kb.id, user) or (manifests, stale) != await visible_graphs(db, kb, resolved):
+    if not await dataset(db, kb.id, user) or (manifests, stale, sources) != await visible_graph_sources(db, kb, resolved, user):
         raise CommitError(409, "Structure changed. Please refresh.")
+    published = {row["compilation_template_ids"][0] for row in manifests}
+    for item in templates:
+        if item["template_id"] not in published:
+            item["document_preview"] = True
     return success({"kind": resolved, "templates": templates, "stale": stale, "can_write": await can_write_dataset(db, kb.id, user)})
 
 

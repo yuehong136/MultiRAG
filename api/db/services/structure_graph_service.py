@@ -153,7 +153,7 @@ def prepare(index: CompilationIndex, manifests: list[Data], sources: dict[str, l
         first = graph or rows[0]
         kind = "raptor" if key == "raptor" else first.get("compilation_template_kind_kwd") or first["compile_kwd"]
         label = names.get(key) or first.get("template_name") or key
-        if key in published and len(rows) < GRAPH_FULL_THRESHOLD:
+        if aggregate and not graph and len(rows) < GRAPH_FULL_THRESHOLD:
             data = _project(_read(index, rows), True)
             result.append(Bucket(key, kind, label, rows, data["entities"], data["relations"], True))
             continue

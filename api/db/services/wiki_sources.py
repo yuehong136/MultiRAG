@@ -1,4 +1,4 @@
-"""Resolve the same tenant-scoped Wiki sources for the UI, worker and publisher."""
+"""Resolve tenant-scoped compilation sources for the UI, worker and publisher."""
 
 from __future__ import annotations
 
@@ -59,7 +59,13 @@ def _groups(params: Data) -> list[str]:
 
 
 def bindings(db: Session, kb: Knowledgebase, documents: Iterable[Document], *, user: str | None = None, lock: bool = False) -> dict[str, Binding]:
-    """Batch by canvas and group. An explicit document binding takes priority."""
+    """The first eligible Wiki binding wins, with document settings first."""
+    selected = template_bindings(db, kb, documents, {"wiki"}, user=user, lock=lock)
+    return {key: matches[0] for key, matches in selected.items()}
+
+
+def template_bindings(db: Session, kb: Knowledgebase, documents: Iterable[Document], kinds: set[str], *, user: str | None = None, lock: bool = False) -> dict[str, list[Binding]]:
+    """Batch by canvas and group. Keep every active template for structure previews."""
     docs = [doc for doc in documents if doc.kb_id == kb.id and doc.status == "1" and doc.run == TaskStatus.DONE.value]
     flows = {doc.id: resolve_pipeline_id(doc.pipeline_id, kb.pipeline_id) for doc in docs}
     flow_ids = set(flows.values()) - {""}
@@ -89,17 +95,14 @@ def bindings(db: Session, kb: Knowledgebase, documents: Iterable[Document], *, u
     query = select(CompilationTemplateGroup).where(CompilationTemplateGroup.tenant_id == kb.tenant_id, CompilationTemplateGroup.id.in_(groups)).order_by(CompilationTemplateGroup.id)
     if lock:
         query = query.with_for_update(read=True).execution_options(populate_existing=True)
-    templates = {g.id: t for g in db.scalars(query) for t in g.templates if t.get("kind") == "wiki" and t.get("id")}
-    resolved = {}
+    templates = {g.id: [t for t in g.templates if t.get("kind") in kinds and t.get("id")] for g in db.scalars(query)}
+    resolved: dict[str, list[Binding]] = {}
     for doc in docs:
         for group, flow, visibility, model in options[doc.id]:
-            if group not in templates:
-                continue
-            template = templates[group]
-            if isinstance(model, str) and model.strip():
-                template = {**template, "pipeline_model": model.strip()}
-            resolved[doc.id] = Binding(template, (doc.update_time, group, flow, visibility))
-            break
+            for template in templates.get(group, []):
+                if isinstance(model, str) and model.strip():
+                    template = {**template, "pipeline_model": model.strip()}
+                resolved.setdefault(doc.id, []).append(Binding(template, (doc.update_time, group, flow, visibility)))
     return resolved
 
 
@@ -114,9 +117,9 @@ def identifiers(value: Any) -> list[str]:
     return list(dict.fromkeys(x for x in value if isinstance(x, str) and x)) if isinstance(value, list) else []
 
 
-def alteration(eligible: set[str], pages: list[Data]) -> Data:
-    involved = {source for page in pages for source in identifiers(page.get("source_doc_ids"))}
-    removed = sorted(involved - eligible)
+def alteration(current: set[str], eligible: set[str], involved: set[str]) -> Data:
+    # A pending parse or template change does not remove a document from the dataset.
+    removed = sorted(involved - current)
     new = sorted(eligible - involved)
     return {"involved_doc_ids": sorted(involved), "eligible_doc_ids": sorted(eligible), "newly_uploaded_doc_ids": new, "removed_doc_ids": removed, "newly_uploaded": len(new), "removed": len(removed)}
 

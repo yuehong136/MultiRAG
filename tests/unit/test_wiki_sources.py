@@ -30,4 +30,4 @@ def test_wiki_sources_are_arrays_across_legacy_and_sql_manifests() -> None:
     assert rows["draft"]["source_chunk_ids"] == keys
     assert set(rows["topic"]["source_chunk_ids"]) == set(keys)
     assert rows["unknown"]["source_doc_ids"] == []
-    assert wiki_sources.alteration({name, "new"}, [rows["article"]])["removed_doc_ids"] == ["other"]
+    assert wiki_sources.alteration({name, "new"}, {"new"}, set(rows["article"]["source_doc_ids"]))["removed_doc_ids"] == ["other"]
