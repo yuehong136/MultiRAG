@@ -3,7 +3,7 @@
 import asyncio
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -23,6 +23,7 @@ from api.db.services.compilation_template_group_service import (
     save_group,
 )
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 
 router = APIRouter()
 DB = Annotated[AsyncSession, Depends(get_async_db)]
@@ -41,14 +42,14 @@ async def list_wiki_presets(tenant: TenantID) -> Response:
     return get_result(data=await asyncio.to_thread(load_wiki_presets_from_files))
 
 
-@router.get(GROUPS)
+@router.get(GROUPS, dependencies=[Depends(parse_pagination)])
 async def groups(
     db: DB,
     tenant: TenantID,
     keywords: str = "",
     scope: Literal["", "file", "dataset"] = "",
-    page: int = Query(0, ge=0),
-    page_size: int = Query(0, ge=0, le=1000),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = "create_time",
     desc: bool = True,
 ) -> Response:
@@ -60,8 +61,7 @@ async def groups(
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     column = getattr(Group, orderby) if orderby in ("name", "create_time", "update_time") else Group.create_time
     query = query.order_by(column.desc() if desc else column.asc(), Group.id)
-    if page and page_size:
-        query = query.offset((page - 1) * page_size).limit(page_size)
+    query = query.offset((page - 1) * page_size).limit(page_size)
     model = await default_model(db, tenant)
     return get_result(data={"groups": [render_group(group, model) for group in await db.scalars(query)], "total": total})
 

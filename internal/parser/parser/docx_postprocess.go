@@ -88,14 +88,13 @@ func isDOCXBodyBlock(item map[string]any) bool {
 	return item["ck_type"] == "heading" || item["layout_type"] == "table" || item["image"] != nil
 }
 
-func removeDOCXTOC(items []map[string]any) []map[string]any {
+func removeDOCXTOC(items []map[string]any, english bool) []map[string]any {
 	var titles []string
 	for _, item := range items {
 		if text := itemText(item); item["ck_type"] == "heading" && text != "" && !isTOCHeading(text) {
 			titles = append(titles, strings.ToLower(text))
 		}
 	}
-	english := isEnglishItems(items)
 	out := items[:0]
 	for i := 0; i < len(items); {
 		if !isTOCHeading(itemText(items[i])) {
@@ -149,6 +148,18 @@ func removeDOCXTOC(items []map[string]any) []map[string]any {
 // plus 128 non-empty lines past a contents heading. Copy retained lines
 // verbatim so fenced blocks, table syntax and heading levels survive.
 func removeDOCXMarkdownTOC(markdown string) string {
+	// Classify the document once. A short, multilingual contents window
+	// can give a different answer for each occurrence of the same heading.
+	sample := make([]string, 0, tocLanguageSampleSize)
+	for line := range strings.SplitSeq(markdown, "\n") {
+		if text := strings.TrimSpace(line); text != "" {
+			sample = append(sample, text)
+			if len(sample) == tocLanguageSampleSize {
+				break
+			}
+		}
+	}
+	english := isEnglishTexts(sample)
 	var out strings.Builder
 	for len(markdown) > 0 {
 		line, after, found := strings.Cut(markdown, "\n")
@@ -183,7 +194,7 @@ func removeDOCXMarkdownTOC(markdown string) string {
 				break
 			}
 		}
-		kept := removeDOCXTOC(window)
+		kept := removeDOCXTOC(window, english)
 		if len(kept) > 0 {
 			remaining = after[len(after)-kept[0]["offset"].(int):]
 		}

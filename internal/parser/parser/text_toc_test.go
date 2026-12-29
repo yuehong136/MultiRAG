@@ -48,3 +48,36 @@ func TestTextTOCLimitAndUnmatched(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestEnglishTextSampling(t *testing.T) {
+	for _, tc := range []struct {
+		texts   []string
+		english bool
+	}{
+		{nil, false},
+		{[]string{" ", "\n", "\t"}, false},
+		{[]string{"Part 1", "Title", "1984", "Text", "章节"}, false},
+		{[]string{"Part 1", "  ", "Title", "1984", "Text", "(b) ...", "章节"}, true},
+		{[]string{"章节", "索引"}, false},
+	} {
+		if got := isEnglishTexts(tc.texts); got != tc.english {
+			t.Errorf("%v got %v", tc.texts, got)
+		}
+	}
+	for _, count := range []int{160, 161} {
+		texts := make([]string, 265)
+		items := make([]map[string]any, len(texts))
+		for i := range texts {
+			if i >= 64 {
+				texts[i] = "中文"
+				if i-64 < count || i == 264 {
+					texts[i] = "Title"
+				}
+			}
+			items[i] = map[string]any{"text": texts[i]}
+		}
+		if isEnglishTexts(texts) != (count == 161) || isEnglishItems(items) != (count == 161) {
+			t.Fatalf("bad sample with %d English lines", count)
+		}
+	}
+}

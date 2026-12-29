@@ -267,3 +267,21 @@ def test_html_toc_precedes_chunking_and_preserves_heading(enabled: bool, title: 
     assert (title in text) is not enabled
     assert (second in text) is not enabled
     assert text.count(first) == (1 if enabled else 2)
+
+
+def test_toc_language_sampling_is_repeatable_and_ignores_blank_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.flow.parser.utils import _is_english
+
+    def reject_random(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("TOC language detection must not choose different paragraphs on a retry")
+
+    monkeypatch.setattr("random.choices", reject_random)
+    for rows, expected in [
+        ([], False),
+        ([" ", "\t"], False),
+        (["Page 1", "Article", "Title", "Subject", "中文"], False),
+        (["Part 1", "(Part 2)", "3.4", "Title", "End", "中文"], True),
+        ([" "] * 240 + ["Appendix"] * 161 + ["非英文"] * 500, True),
+        (["Appendix"] * 160 + ["非英文"] * 40 + ["Title"] * 500, False),
+    ]:
+        assert _is_english([(text, i) for i, text in enumerate(rows)]) is expected

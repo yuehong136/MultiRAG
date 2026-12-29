@@ -151,7 +151,7 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, name string, data []by
 		out.OutputFormat, out.Markdown = "json", ""
 		out.JSON = body.items
 		if p.removeTOC {
-			out.JSON = removeDOCXTOC(out.JSON)
+			out.JSON = removeDOCXTOC(out.JSON, isEnglishItems(out.JSON))
 		}
 		if len(out.JSON) == 0 {
 			out.JSON = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
