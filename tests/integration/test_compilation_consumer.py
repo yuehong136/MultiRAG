@@ -278,7 +278,15 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
     assert request(env, "HEAD", "/skills", token="invalid").status_code in (401, 403)
     denied = request({**env, "dataset": env["foreign"]}, "HEAD", "/skills")
     assert denied.status_code == 404 and denied.content == b"" and denied.headers["Cache-Control"] == "private, no-store"
-    assert request(env, "GET", "/skills").json()["data"]["can_delete"] is True
+    directory = request(env, "GET", "/skills").json()["data"]
+    assert directory["can_delete"] is True and directory["total"] == 5 and "skill_with_weight" not in directory
+    filtered = request(env, "GET", "/skills", params={"kwd": "root/北 #1"}).json()["data"]
+    assert filtered["total"] == 1 and [r["kwd"] for r in filtered["tree"]] == ["root/北 #1"]
+    assert filtered["tree"][0]["inlinks"] == filtered["tree"][0]["outlinks"] == 1
+    assert request(env, "GET", "/skills", params={"kwd": "root/北"}).json()["data"]["tree"] == []
+    detail = request(env, "GET", env["branch"]).json()["data"]
+    assert detail["kwd"] == "root/北 #1" and detail["inlinks"] == ["root"] and detail["outlinks"] == ["unrelated-name"]
+    assert detail["source_doc_ids"] == [env["doc"]] and not ({"skill_kwd", "md_with_weight", "children_kwd"} & detail.keys())
     assert request({**env, "dataset": env["foreign"]}, "DELETE", "/skills").status_code == 404
     assert request(env, "DELETE", env["branch"], token="invalid").status_code in (401, 403)
     with Session(env["engine"]) as db:
@@ -317,15 +325,16 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
         finally:
             resume.set()
         stale = fetch.result(timeout=10)
-        assert stale.status_code == 200 and stale.json()["data"] is None
+        assert stale.status_code == 404 and stale.json()["data"] is None
     assert request(env, "DELETE", env["branch"]).json()["data"] == {"deleted": 0}
-    assert request(env, "GET", env["branch"]).json()["data"] is None
-    tree = request(env, "GET", "/skills").json()["data"]["skill_with_weight"]
-    assert [r["skill_kwd"] for r in tree] == ["root", "alternate"]
-    assert [r["skill_kwd"] for r in tree[0]["children_kwd"]] == ["root/北 #1-more"]
+    missing = request(env, "GET", env["branch"])
+    assert missing.status_code == 404 and missing.headers["Cache-Control"] == "private, no-store"
+    tree = request(env, "GET", "/skills").json()["data"]["tree"]
+    assert [r["kwd"] for r in tree] == ["root", "alternate"]
+    assert [r["kwd"] for r in tree[0]["children"]] == ["root/北 #1-more"]
     page = request(env, "GET", "/skills/root").json()["data"]
-    assert page["children_kwd"] == ["root/北 #1-more"]
-    assert "- **root/北 #1/**" not in page["md_with_weight"] and "- **root/北 #1-more/**" in page["md_with_weight"]
+    assert page["outlinks"] == ["root/北 #1-more"]
+    assert "- **root/北 #1/**" not in page["content_md"] and "- **root/北 #1-more/**" in page["content_md"]
     current = published_skills(env)
     receipt = next(row for row in current if row["compile_kwd"] == "skill_all")
     assert receipt["input_document_ids"] == [env["doc"]]
@@ -340,7 +349,7 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
     assert request(env, "DELETE", "/skills/alternate").json()["data"] == {"deleted": 2}
     probe = request(env, "HEAD", "/skills")
     assert probe.status_code == 404 and probe.content == b"" and probe.headers["Cache-Control"] == "private, no-store"
-    assert request(env, "GET", "/skills").json()["data"] is None
+    assert request(env, "GET", "/skills").json()["data"] == {"kb_id": env["dataset"], "total": 0, "tree": [], "can_delete": False}
     assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)
     with Session(env["engine"]) as db:
         dataset = db.get(Knowledgebase, kb)
@@ -367,7 +376,7 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
         assert skill_parts(env) == original
         assert {row["id"] for row in published_skills(env)} == original_ids
         assert not published_skills(env, "skill_retired")
-        assert request(env, "GET", env["branch"]).json()["data"]["md_with_weight"].endswith("長" * 18000)
+        assert request(env, "GET", env["branch"]).json()["data"]["content_md"].endswith("長" * 18000)
 
     # If COMMIT reached SQL before its acknowledgement was lost, the new
     # immutable keys are now active. Compensation must not delete them.
@@ -382,7 +391,7 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
         assert request(env, "DELETE", env["branch"]).status_code == 503
     published = published_skills(env)
     assert len(published) == 4 and len(published_skills(env, "skill_retired")) == 1
-    assert request(env, "GET", "/skills/root").json()["data"]["children_kwd"] == ["root/北 #1-more"]
+    assert request(env, "GET", "/skills/root").json()["data"]["outlinks"] == ["root/北 #1-more"]
     assert request(env, "DELETE", env["branch"]).json()["data"] == {"deleted": 0}
     original = {key for row in published for key in row["parts"]}
     assert skill_parts(env) == original
@@ -395,7 +404,7 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
     assert not published_skills(env) and skill_parts(env) == original
     (receipt,) = published_skills(env, "skill_retired")
     assert set(receipt) == {"parts"} and set(receipt["parts"]) == original
-    assert request(env, "GET", "/skills").json()["data"] is None
+    assert request(env, "GET", "/skills").json()["data"] == {"kb_id": env["dataset"], "total": 0, "tree": [], "can_delete": False}
     # A new compilation can publish the same logical names before a retry.
     # Drain precisely the old immutable keys and leave the new tree intact.
     index = env["index"]
@@ -407,6 +416,6 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
     assert request(env, "DELETE", "/skills").json()["data"] == {"deleted": 0}
     assert not published_skills(env, "skill_retired")
     assert skill_parts(env) == {key for entry in restored for key in entry["parts"]}
-    assert request(env, "GET", "/skills").json()["data"]["skill_with_weight"]
+    assert request(env, "GET", "/skills").json()["data"]["tree"]
     assert request(env, "DELETE", "/skills").json()["data"] == {"deleted": 4}
     assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)

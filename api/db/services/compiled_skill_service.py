@@ -21,6 +21,30 @@ Data = dict[str, Any]
 _RETIRED = "skill_retired"
 
 
+def skill_directory(row: Data) -> tuple[list[Data], dict[str, Data], dict[str, str]]:
+    # The published tree, not slash placement in a title, defines ancestry.
+    nodes: dict[str, Data] = {}
+    parents: dict[str, str] = {}
+
+    def visit(records: list[Data], parent: str | None) -> list[Data]:
+        items = []
+        for item in records:
+            key = item["skill_kwd"]
+            if not key or key in nodes:
+                raise CommitError(503, "Invalid compiled skill directory")
+            if parent:
+                parents[key] = parent
+            summary: Data = {"kwd": key, "title": key, "page_type": "skill", "inlinks": int(parent is not None)}
+            nodes[key] = summary
+            children = visit(item.get("children_kwd", []), key)
+            summary.update(children=children, outlinks=len(children))
+            items.append(summary)
+        return items
+
+    tree = visit(json.loads(row["skill_with_weight"]), None)
+    return tree, nodes, parents
+
+
 def _prune(tree: list[Data], target: str) -> tuple[list[Data], set[str], str | None]:
     """Use the tree, never a path prefix, to identify a branch."""
     parent: str | None = None

@@ -21,7 +21,7 @@ from api.db.services import wiki_sources
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
 from api.db.services.compilation_template_group_service import saved_template_names
 from api.db.services.compiled_navigation_service import delete_navigation, navigation_chapter_matches, navigation_item, navigation_rows, revision_of
-from api.db.services.compiled_skill_service import delete_skills
+from api.db.services.compiled_skill_service import delete_skills, skill_directory
 from api.db.services.dataset_structure_service import structure_documents, structure_kind, visible_graph_sources
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
@@ -267,15 +267,17 @@ async def delete_skill_page(db: DB, kb: Write, skill_kwd: str) -> Data:
 
 
 @router.get("/skills")
-async def skills(db: DB, kb: Read, user: User, response: Response) -> Data:
+async def skills(db: DB, kb: Read, user: User, response: Response, kwd: str = "") -> Data:
     response.headers["Cache-Control"] = "private, no-store"
     root = await _skill_root(kb, db)
-    if not root:
-        return success(None)
-    row = await _skill_content(db, kb, user, root, root)
+    row = await _skill_content(db, kb, user, root, root) if root else None
     if not row:
-        return success(None)
-    return success({**{k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd")}, "skill_with_weight": json.loads(row["skill_with_weight"]), "can_delete": await can_write_dataset(db, kb.id, user)})
+        return success({"kb_id": kb.id, "total": 0, "tree": [], "can_delete": False})
+    tree, nodes, _ = skill_directory(row)
+    if kwd:
+        # A keyword identifies one exact page, not a prefix search.
+        tree = [{**nodes[kwd], "children": []}] if kwd in nodes else []
+    return success({"kb_id": kb.id, "total": len(tree) if kwd else len(nodes), "tree": tree, "can_delete": await can_write_dataset(db, kb.id, user)})
 
 
 @router.get("/skills/{skill_kwd:path}")
@@ -284,11 +286,30 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
     root = await _skill_root(kb, db)
     found = await db.scalar(select(Row.payload).where(*_scope(kb), Row.domain == "skill", Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd))
     if not root or not found:
-        return success(None)
+        raise CommitError(404, "Skill not found")
+    snapshot = await _skill_content(db, kb, user, root, root)
+    if not snapshot:
+        raise CommitError(404, "Skill not found")
+    _, nodes, parents = skill_directory(snapshot)
+    if skill_kwd not in nodes:
+        raise CommitError(404, "Skill not found")
     row = await _skill_content(db, kb, user, root, found)
     if not row:
-        return success(None)
-    return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
+        raise CommitError(404, "Skill not found")
+    if row["skill_kwd"] != skill_kwd or row["children_kwd"] != [child["kwd"] for child in nodes[skill_kwd]["children"]]:
+        raise CommitError(503, "Inconsistent skill directory")
+    return success(
+        {
+            "id": row["id"],
+            "kb_id": kb.id,
+            "kwd": skill_kwd,
+            "title": nodes[skill_kwd]["title"],
+            "content_md": row["md_with_weight"],
+            "outlinks": row["children_kwd"],
+            "inlinks": [parents[skill_kwd]] if skill_kwd in parents else [],
+            "source_doc_ids": row["source_doc_ids"],
+        }
+    )
 
 
 @router.get("/artifacts/topics", dependencies=[Depends(parse_pagination)])
