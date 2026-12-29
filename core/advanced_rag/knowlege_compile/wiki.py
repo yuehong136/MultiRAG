@@ -686,55 +686,28 @@ async def _wiki_load_resume_map(
     tenant_id: str,
     kb_id: str,
 ) -> dict[str, str]:
-    """Query ES for chunks that already have a wiki_map_extract row for
-    this doc. Returns ``{chunk_id → chunk_hash}``.
-
-    ``chunk_hash`` may be empty for legacy rows that predate the field —
-    callers treat empty as "definitely re-MAP" (no hash to compare).
-    """
+    """Read all recorded hashes without truncating large or revised documents."""
     from common.doc_store.doc_store_base import OrderByExpr
     from core.utils.compilation_store import current_store
 
     store = current_store()
-    index = kb_id
-    condition = {
-        "compile_kwd": [WIKI_MAP_COMPILE_KWD],
-        "doc_id": [str(doc_id)],
-    }
-    select_fields = ["id", "source_chunk_ids", "chunk_hash_kwd"]
-    try:
-        res = await thread_pool_exec(
-            store.search,
-            select_fields,
-            [],
-            condition,
-            [],
-            OrderByExpr(),
-            0,
-            10000,
-            index,
-            [kb_id],
-        )
-        field_map = store.get_fields(res, select_fields)
-    except Exception:
-        logging.exception("wiki_map: failed to query resume map")
-        raise
-
+    condition = {"compile_kwd": [WIKI_MAP_COMPILE_KWD], "doc_id": [str(doc_id)]}
+    fields = ["id", "source_chunk_ids", "chunk_hash_kwd"]
     seen: dict[str, str] = {}
-    for row in field_map.values():
-        src = row.get("source_chunk_ids") or []
-        hh = row.get("chunk_hash_kwd")
-        if not isinstance(hh, str):
-            hh = ""
-        if isinstance(src, list):
-            for cid in src:
+    offset = 0
+    size = 500
+    while True:
+        result = await thread_pool_exec(store.search, fields, [], condition, [], OrderByExpr().asc("id"), offset, size, kb_id, [kb_id])
+        rows = store.get_fields(result, fields)
+        for row in rows.values():
+            stamp = row.get("chunk_hash_kwd")
+            for cid in row.get("source_chunk_ids") or []:
                 if isinstance(cid, str) and cid:
-                    # First-write-wins is fine: if a doc has two rows for
-                    # the same chunk_id (legacy / dirty state), we treat
-                    # the first as the canonical and let the changed-hash
-                    # path or the deletion sweep clean it up later.
-                    seen.setdefault(cid, hh)
-    return seen
+                    # Recompute ambiguous contributions and remove both old rows.
+                    seen[cid] = stamp if isinstance(stamp, str) and cid not in seen else ""
+        if len(rows) < size:
+            return seen
+        offset += size
 
 
 async def _wiki_delete_map_rows(
@@ -1303,10 +1276,7 @@ async def _wiki_compute_map_input_hash(tenant_id: str, kb_id: str) -> str:
                 kb_id,
                 offset,
             )
-            # Partial scan → cannot trust the resulting hash; return ""
-            # so REDUCE / PLAN fall through to a full re-run rather than
-            # cache-hitting against an incomplete fingerprint.
-            return ""
+            raise
         if not field_map:
             break
         for row in field_map.values():
@@ -1434,6 +1404,8 @@ async def wiki_reduce_from_extracts(
     llm_timeout: int = DEFAULT_WIKI_REDUCE_TIMEOUT,
     force_rerun: bool = False,
     callback: Callable | None = None,
+    *,
+    mode: str | None = None,
 ) -> dict:
     """Phase 2 (REDUCE/Dedup) — KB-scoped.
 
@@ -1481,7 +1453,11 @@ async def wiki_reduce_from_extracts(
     # the upstream chunks haven't changed → cached output is still
     # correct. ``force_rerun=True`` bypasses both checks for the
     # legacy / admin "rebuild from scratch" path.
+    cached: dict = {}
     current_input_hash = await _wiki_compute_map_input_hash(tenant_id, kb_id)
+    names_scope = incremental.fingerprint(mode, incremental.model_identity(embd_mdl))
+    if mode is not None:
+        current_input_hash = incremental.fingerprint(current_input_hash, names_scope)
     if not force_rerun:
         cached_pair = await _wiki_load_reduce_resume(tenant_id, kb_id)
         if cached_pair is not None:
@@ -1526,13 +1502,22 @@ async def wiki_reduce_from_extracts(
         except Exception:
             pass
 
+    # Private vectors are scoped to this publication and this embedding model.
+    # Only names that still occur in the current evidence survive a recompile.
+    vectors = None
+    if mode is not None:
+        names = [item["name"].strip() for item in raw_entities]
+        if mode == "topic":
+            names.extend(item["term"].strip() for item in raw_concepts)
+        previous = cached.get("_vectors", {}) if cached.get("_names_scope") == names_scope else {}
+        vectors = await incremental.name_vectors(names, embd_mdl, previous)
     # Entities: full three-phase dedup keyed by (normalized name, type).
     canonical_entities = await _bulk_dedup_items(
         raw_entities,
         name_key="name",
         type_key="type",
         chat_mdl=chat_mdl,
-        embd_mdl=embd_mdl,
+        embd_mdl=vectors or embd_mdl,
         merge_threshold=merge_threshold,
         ambiguous_low=ambiguous_low,
         ambiguous_batch_size=ambiguous_batch_size,
@@ -1577,6 +1562,8 @@ async def wiki_reduce_from_extracts(
             callback(0.9, "wiki REDUCE: persisting result")
         except Exception:
             pass
+    if vectors is not None:
+        reduced.update(_names_scope=names_scope, _vectors=vectors.values)
     await _wiki_persist_reduce(reduced, tenant_id, kb_id, input_hash=current_input_hash)
 
     logging.info(
@@ -2195,6 +2182,7 @@ async def wiki_plan_from_reduction(
     callback: Callable | None = None,
     *,
     mode: str | None = None,
+    writers: dict[str, incremental.Writer] | None = None,
 ) -> dict:
     """Phase 3 (PLAN) — KB-scoped.
 
@@ -2236,6 +2224,7 @@ async def wiki_plan_from_reduction(
     # Incremental gate: PLAN keys off REDUCE's input_hash. If the cached
     # plan was stamped with the same hash REDUCE is currently exposing,
     # nothing upstream has changed and the plan is still valid.
+    cached: dict = {}
     current_reduce_hash = await _wiki_load_reduce_input_hash(tenant_id, kb_id)
     if mode is not None:
         current_reduce_hash = incremental.fingerprint(current_reduce_hash, mode, kb_name, kb_description)
@@ -2312,32 +2301,44 @@ async def wiki_plan_from_reduction(
         from core.utils.compilation_store import current_store
 
         records = incremental.identities(reduced)
+        stamps = {cid: row["chunk_hash_kwd"] for row in current_store().rows.values() if row["compile_kwd"] == WIKI_MAP_COMPILE_KWD for cid in row["source_chunk_ids"]}
+        suggestions: dict[str, list[dict]] = {}
         if mode == "entity":
             planned = incremental.assign_members(records, [])
         elif mode == "topic":
-            communities = await incremental.topic_communities(records, raw_relations, embd_mdl)
+            prior = cached if cached.get("_mode") == mode else {}
+            vectors = incremental.NameVectors(reduced["_vectors"])
+            communities = await incremental.topic_communities(records, raw_relations, vectors)
 
             async def propose(group: list[dict]) -> list[tuple[dict, list[dict]]]:
-                proposal = await _wiki_planning_call(
-                    [r["record"] for r in group if r["kind"] == "entity"],
-                    [r["record"] for r in group if r["kind"] == "concept"],
-                    raw_topics,
-                    {},
-                    chat_mdl,
-                    kb_name,
-                    kb_description,
-                    _wiki_target_page_count(len(group)),
-                    llm_timeout,
-                )
-                return incremental.assign_members(group, proposal["pages"])
+                ids = sorted({cid for record in group for cid in record["record"]["chunk_ids"]})
+                planner, _, _ = incremental.writer_for(ids, writers, (chat_mdl, None, None))
+                topics = sorted(k for k, values in reduced.get("topic_chunks", {}).items() if set(ids).intersection(values))
+                key = incremental.fingerprint(group, [stamps[cid] for cid in ids], topics, kb_name, kb_description)
+                proposed = prior.get("_suggestions", {}).get(key)
+                if proposed is None:
+                    proposal = await _wiki_planning_call(
+                        [r["record"] for r in group if r["kind"] == "entity"],
+                        [r["record"] for r in group if r["kind"] == "concept"],
+                        topics,
+                        {},
+                        planner,
+                        kb_name,
+                        kb_description,
+                        _wiki_target_page_count(len(group)),
+                        llm_timeout,
+                    )
+                    proposed = proposal["pages"]
+                suggestions[key] = proposed
+                return incremental.assign_members(group, proposed)
 
             planned = [page for group in await bounded_map(communities, _PLAN_CONCURRENCY, propose) for page in group]
         else:
             raise ValueError("Unknown Wiki mode")
-        stamps = {cid: row["chunk_hash_kwd"] for row in current_store().rows.values() if row["compile_kwd"] == WIKI_MAP_COMPILE_KWD for cid in row["source_chunk_ids"]}
         pages = incremental.evidence_plan(reduced, planned, stamps, mode)
         plan = {
             "_mode": mode,
+            "_suggestions": suggestions,
             "_status": "approved",
             "_batch_size": _PLAN_BATCH_SIZE,
             "_entities": canonical_entities,
@@ -3310,7 +3311,7 @@ async def _wiki_load_refine_resume(
             field_map = store.get_fields(res, select_fields)
         except Exception:
             logging.exception("wiki_refine: failed to page draft cache")
-            break
+            raise
         if not field_map:
             break
         for row in field_map.values():
@@ -3349,6 +3350,8 @@ async def wiki_refine_from_plan(
     callback: Callable | None = None,
     example: str | None = None,
     instruction: str | None = None,
+    *,
+    writers: dict[str, incremental.Writer] | None = None,
 ) -> list[dict]:
     """Phase 4 (REFINE) — KB-scoped.
 
@@ -3474,7 +3477,12 @@ async def wiki_refine_from_plan(
     # matches the current plan's. Mismatch (or missing on legacy rows)
     # forces that slug to be rewritten. ``force_rerun`` still nukes
     # everything for the admin "rebuild from scratch" path.
-    draft_hashes = {p["slug"]: incremental.fingerprint(p["_stamp"], writer) if p.get("_stamp") else plan_input_hash for p in pages_spec}
+    by_source = {p["slug"]: incremental.writer_for(p.get("_sources", []), writers, (chat_mdl, example, instruction)) for p in pages_spec}
+    draft_hashes: dict[str, str] = {}
+    for spec in pages_spec:
+        slug = spec["slug"]
+        _, blueprint, directions = by_source[slug]
+        draft_hashes[slug] = incremental.fingerprint(spec["_stamp"], _build_refine_writer_system(blueprint, directions)) if spec.get("_stamp") else plan_input_hash
     cached: dict[str, dict] = {}
     stale_drafts = 0
     if not force_rerun:
@@ -3531,16 +3539,17 @@ async def wiki_refine_from_plan(
             if existing:
                 existing_md_raw = existing.get("content_md_raw") or existing.get("content_md")
 
+        writer_model, blueprint, directions = by_source[slug]
         content_md_raw = await _wiki_write_page_simple(
             plan_item,
             evidence,
             existing_md_raw,
             source_context,
             all_plan_slugs,
-            chat_mdl,
+            writer_model,
             llm_timeout,
-            example=example,
-            instruction=instruction,
+            example=blueprint,
+            instruction=directions,
         )
         if not content_md_raw or not content_md_raw.strip() or content_md_raw.strip().casefold().startswith(("**error**", "error:", "[error]")):
             raise ValueError("Page generation produced no content or returned a model error")

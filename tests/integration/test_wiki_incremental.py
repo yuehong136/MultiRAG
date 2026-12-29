@@ -101,7 +101,7 @@ async def test_worker_retains_only_unchanged_reviewed_articles(raptor_storage: R
 
     def visible() -> dict[str, Row]:
         with Session(env["engine"]) as db:
-            rows = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == dataset, CompilationRow.kind == "wiki_page")))
+            rows: list[Row] = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == dataset, CompilationRow.kind == "wiki_page")))
         return {r["slug_kwd"]: r for r in index.read(rows)}
 
     def revisions(identifier: str) -> list[str]:
@@ -113,9 +113,9 @@ async def test_worker_retains_only_unchanged_reviewed_articles(raptor_storage: R
     assert calls == ["Mars"]
     sessions = create_async_engine(env["engine"].url)
     try:
-        async with AsyncSession(sessions, expire_on_commit=False) as db:
-            kb = await api.write(dataset, tenant, db)
-            result = await api.edit_artifact(db, kb, tenant, "concept", "mars", api.PageEdit(content_md="Independently reviewed.", title="Proofread"))
+        async with AsyncSession(sessions, expire_on_commit=False) as session:
+            kb = await api.write(dataset, tenant, session)
+            result = await api.edit_artifact(session, kb, tenant, "concept", "mars", api.PageEdit(content_md="Independently reviewed.", title="Proofread"))
             assert result["data"]["content_md_rendered"] == "Independently reviewed."
         old = visible()["concept/mars"]
         commits = revisions(old["id"])
@@ -131,9 +131,9 @@ async def test_worker_retains_only_unchanged_reviewed_articles(raptor_storage: R
         assert set(visible()) == {"concept/mars", "concept/pluto"}
         assert visible()["concept/mars"]["source_chunk_ids"] == [first]
         assert revisions(old["id"]) == commits
-        async with AsyncSession(sessions, expire_on_commit=False) as db:
-            kb = await api.read(dataset, tenant, db)
-            article = await api.artifact(db, kb, tenant, Response(), "concept", "mars")
+        async with AsyncSession(sessions, expire_on_commit=False) as session:
+            kb = await api.read(dataset, tenant, session)
+            article = await api.artifact(session, kb, tenant, Response(), "concept", "mars")
             assert article["data"]["content_md_rendered"] == "Independently reviewed."
             assert article["data"]["source_doc_ids"] == [mars]
         enable(pluto, False)

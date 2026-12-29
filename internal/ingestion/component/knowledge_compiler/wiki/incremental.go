@@ -95,7 +95,7 @@ func validateSources(sources []Source) (string, error) {
 	first := sources[0]
 	for i, s := range sources {
 		if s.Deps.TenantID == "" || s.Deps.DatasetID == "" || s.Deps.TenantID != first.Deps.TenantID || s.Deps.DatasetID != first.Deps.DatasetID ||
-			s.Inputs.DocID == "" || s.TemplateID == "" || s.Param.EmbeddingModel != first.Param.EmbeddingModel ||
+			s.Inputs.DocID == "" || s.TemplateID == "" || len(s.Inputs.Chunks) == 0 || s.Param.EmbeddingModel != first.Param.EmbeddingModel ||
 			(i > 0 && sources[i-1].Inputs.DocID == s.Inputs.DocID) {
 			return "", errors.New("wiki: invalid source or model scope")
 		}
@@ -211,7 +211,7 @@ func previousPages(next *compileState, published []map[string]any) (map[string][
 	return pages, nil
 }
 
-func (p *wikiPipeline) draftChanges(articles []wikiPlanPage, owners map[string]Source, previous map[string][]map[string]any, old, next *compileState) (Result, error) {
+func (p *wikiPipeline) draftChanges(articles []wikiPlanPage, previous map[string][]map[string]any, old, next *compileState) (Result, error) {
 	titles := map[string]string{}
 	chunks := map[string]common.Chunk{}
 	for _, chunk := range p.inputs.Chunks {
@@ -252,7 +252,7 @@ func (p *wikiPipeline) draftChanges(articles []wikiPlanPage, owners map[string]S
 			drafts[i] = wikiPageResult{Slug: page.Slug, Title: page.Title, PageType: page.PageType, Topic: page.Topic, Action: "CREATE", EntityNames: page.EntityNames, RelatedKBPages: page.RelatedKB, ContentRaw: rendered, Content: rendered, Summary: firstParagraph(rendered), Outlinks: outlinks, SourceChunkIDs: page.SourceChunkIDs, SourceDocIDs: collectWikiSourceDocIDs(selected, page.SourceChunkIDs, ""), Manual: oldPage["kc_manual_edit"] == true}
 			continue
 		}
-		writer := owners[selected[0].ID].pipeline(p.ctx)
+		writer := p.owners[selected[0].ID].pipeline(p.ctx)
 		writer.docID = p.datasetID
 		writer.inputs.Chunks = selected
 		writer.titles = titles
@@ -278,7 +278,7 @@ func (p *wikiPipeline) draftChanges(articles []wikiPlanPage, owners map[string]S
 		}
 		var templates []string
 		for _, id := range draft.SourceChunkIDs {
-			templates = append(templates, owners[id].TemplateID)
+			templates = append(templates, p.owners[id].TemplateID)
 		}
 		products := buildWikiPageProducts(p.tenantID, p.datasetID, []wikiPageResult{draft})
 		for i := range products {
@@ -356,11 +356,15 @@ func RunIncremental(ctx context.Context, sources []Source, state string, publish
 	if err != nil {
 		return Result{}, err
 	}
+	p.owners = owners
 	plan, err := p.articles(mode, old, next)
 	if err != nil {
 		return Result{}, err
 	}
-	result, err := p.draftChanges(plan.Pages, owners, previous, old, next)
+	if len(plan.Pages) == 0 {
+		return Result{}, errors.New("wiki: no grounded articles for active sources")
+	}
+	result, err := p.draftChanges(plan.Pages, previous, old, next)
 	if err != nil {
 		return Result{}, err
 	}

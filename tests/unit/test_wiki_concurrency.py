@@ -174,7 +174,13 @@ async def test_slow_first_document_selects_shared_reduction_and_refinement(monke
             await worker.compile_wiki(store, docs, task, {doc["id"]: models[doc["templates"][0]["id"]] for doc in docs}, Embedding(), "Planets", "")
     assert sorted(map(int, order)) == list(range(len(docs)))
     assert peak == 20 and len(pools) == 1
-    assert stage == [{}, {"kb_name": "Planets", "kb_description": "", "mode": "entity"}, {"max_workers": 20, "example": "Style 0", "instruction": None}]
+    sources = stage[1]["writers"]
+    assert stage == [{"mode": "entity"}, {"kb_name": "Planets", "kb_description": "", "mode": "entity", "writers": sources}, {"max_workers": 20, "writers": sources}]
+    assert set(sources) == {f"chunk-{index}" for index in range(len(docs))}
+    for i in range(len(docs)):
+        bound, blueprint, instruction = sources[f"chunk-{i}"]
+        assert bound.pool in pools and bound.chat_model is models[str(i % 2)]
+        assert blueprint == f"Style {i % 2}" and instruction is None
 
 
 async def test_large_document_is_compared_once_per_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:

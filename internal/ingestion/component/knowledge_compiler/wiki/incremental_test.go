@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 )
@@ -18,6 +19,7 @@ type wikiProbe struct {
 	maps, plans, drafts, vectors int
 	inputs                       []string
 	fail                         string
+	separate                     bool
 }
 
 func (m *wikiProbe) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
@@ -28,6 +30,8 @@ func (m *wikiProbe) Chat(_ context.Context, req common.ChatRequest) (*common.Cha
 	case wikiMapSystem:
 		m.maps++
 		switch {
+		case m.fail == "ungrounded":
+			body = `{"concepts":[{"term":"Mars","source_chunk_id":"elsewhere"}]}`
 		case m.fail == "map":
 			return nil, errors.New("extract failed")
 		case strings.Contains(req.UserPrompt, "Evidence A"):
@@ -50,6 +54,8 @@ func (m *wikiProbe) Chat(_ context.Context, req common.ChatRequest) (*common.Cha
 			body = `{"pages":[]}`
 		case "membership":
 			body = `{"pages":[{"title":"Mars","entity_names":true}]}`
+		case "standalone":
+			body = `{"pages":[{"title":"Pluto","page_type":"topic","entity_names":["Pluto"]}]}`
 		case "partial":
 			body = `{"pages":[{"title":"Red planet","page_type":"topic","entity_names":["Mars"]}]}`
 		default:
@@ -76,7 +82,11 @@ func (m *wikiProbe) Encode(_ context.Context, texts []string) ([][]float32, erro
 	}
 	m.vectors += len(texts)
 	var vectors [][]float32
-	for range texts {
+	for _, text := range texts {
+		if text == "Pluto" && m.separate {
+			vectors = append(vectors, []float32{0, 1})
+			continue
+		}
 		vectors = append(vectors, []float32{1, 0})
 	}
 	return vectors, nil
@@ -214,6 +224,8 @@ func TestWikiIncrementalRejectsInvalidSourcesBeforeCallingModels(t *testing.T) {
 		{m.source("A", true)}, {m.source("A", "unknown")}, {m.source("A", nil), m.source("A", nil)},
 		{m.source("A", nil), m.source("B", nil)}, {m.source("A", nil)}, {m.source("A", nil), m.source("B", nil)},
 	}
+	cases = append(cases, []Source{m.source("A", nil)})
+	cases[7][0].Inputs.Chunks = nil
 	cases[4][1].Deps.TenantID = "foreign"
 	cases[5][0].config()["plan"] = false
 	cases[6][1].Inputs.Chunks[0].ID = "a"
@@ -226,7 +238,7 @@ func TestWikiIncrementalRejectsInvalidSourcesBeforeCallingModels(t *testing.T) {
 }
 
 func TestWikiIncrementalErrorsNeverReturnPartialPublication(t *testing.T) {
-	for _, fail := range []string{"map", "plan", "empty", "membership", "writer", "vectors", "cancel", "state", "foreign"} {
+	for _, fail := range []string{"map", "ungrounded", "plan", "empty", "membership", "writer", "vectors", "cancel", "state", "foreign"} {
 		t.Run(fail, func(t *testing.T) {
 			m := &wikiProbe{fail: fail}
 			ctx, cancel := context.WithCancel(t.Context())
@@ -284,5 +296,65 @@ func TestWikiIncrementalRelationsAndAliasesUseRealCitations(t *testing.T) {
 	}, Concepts: []wikiConcept{{Term: "公司", SourceChunkIDs: []string{"e"}}}}})
 	if len(ex.Entities) != 2 || len(candidates(ex)) != 3 || fmt.Sprint(ex.Entities[0].SourceChunkIDs) != "[b a c]" {
 		t.Fatalf("alias merge %#v", ex)
+	}
+}
+
+func TestWikiIncrementalTopicUsesContributingModels(t *testing.T) {
+	left := &wikiProbe{separate: true, fail: "partial"}
+	right := &wikiProbe{separate: true, fail: "standalone"}
+	a, b := left.source("A", "topic"), right.source("B", "topic")
+	b.Param.LLMID = "pluto-model"
+	cold := compile(t, Result{}, a)
+	left.assert(t, 1, 1, 1, 3)
+	added := compile(t, cold, b, a)
+	left.assert(t, 1, 1, 1, 6)
+	right.assert(t, 1, 1, 1, 0)
+	if !reflect.DeepEqual(added.Retained, published(cold)) || len(added.Products) != 2 || added.Products[0].Meta["slug"] != "pluto" {
+		t.Fatal("the second planner rewrote an unrelated page")
+	}
+	removed := compile(t, added, b)
+	left.assert(t, 1, 1, 1, 6)
+	right.assert(t, 1, 1, 1, 0)
+	if len(removed.Products) != 0 || len(removed.Retained) != 2 || removed.Retained[0]["kc_slug"] != "pluto" {
+		t.Fatal("removing the former first model invalidated the unchanged community")
+	}
+}
+
+func TestWikiIncrementalReviewRemovesLostTargetOnly(t *testing.T) {
+	m := &wikiProbe{}
+	a, b := m.source("A", nil), m.source("B", nil)
+	cold := compile(t, Result{}, a, b)
+	old := published(cold)[0]
+	old["kc_content_md_raw"] = "Reviewed article. [[concept/pluto|Dwarf planet]]."
+	old["kc_outlinks"] = []string{"concept/pluto"}
+	old["kc_manual_edit"] = true
+	manual := Result{State: cold.State, Retained: []map[string]any{old}}
+	rebuilt := compile(t, manual, a)
+	// The reviewed text has no Markdown heading. The editor already dropped
+	// the old generated sections, so only the article should be embedded.
+	m.assert(t, 2, 0, 2, 5)
+	if len(rebuilt.Products) != 1 || rebuilt.Products[0].Meta["kind"] != "page" || len(parseWikiStrings(rebuilt.Products[0].Meta["outlinks"])) != 0 || rebuilt.Products[0].Meta["manual_edit"] != true || rebuilt.Products[0].Content != "Reviewed article. Dwarf planet." {
+		t.Fatalf("manual edit %#v", rebuilt.Products)
+	}
+}
+
+func TestWikiArticleIdentityIgnoresProvenanceAndWidth(t *testing.T) {
+	extract := reduceExtracts([]wikiExtract{{Entities: []wikiEntity{
+		{Name: "ＡＣ", Type: "org", SourceChunkIDs: []string{"a"}},
+		{Name: "AC", Type: "org", SourceChunkIDs: []string{"b"}},
+		{Name: "A.C.", Type: "org", SourceChunkIDs: []string{"c"}},
+	}}})
+	pages := candidates(extract)
+	if len(pages) != 2 || pages[0].page.key() != "entity/org/ac" || !strings.HasPrefix(pages[1].page.key(), "entity/org/ac-") {
+		t.Fatalf("bad canonical keys %#v", pages)
+	}
+	for i := range extract.Entities {
+		extract.Entities[i].SourceChunkIDs = []string{"new"}
+	}
+	if candidates(extract)[1].page.key() != pages[1].page.key() {
+		t.Fatal("changing source renamed the page")
+	}
+	if summary := firstParagraph("•1" + strings.Repeat("中文", 250)); len(summary) > 300 || !utf8.ValidString(summary) {
+		t.Fatal("summary split a rune")
 	}
 }

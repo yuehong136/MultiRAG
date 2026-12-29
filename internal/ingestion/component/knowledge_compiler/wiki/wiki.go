@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/ingestion/component/knowledge_compiler/structure"
 )
@@ -33,6 +35,7 @@ type wikiPipeline struct {
 	pages       []wikiPageResult
 	topics      map[string][]string
 	titles      map[string]string
+	owners      map[string]Source
 }
 
 type wikiExtract struct {
@@ -1757,7 +1760,7 @@ func normalizedOverlapCount(needle map[string]struct{}, haystack []string) int {
 }
 
 func normKey(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
+	return strings.ToLower(strings.Join(strings.Fields(norm.NFKC.String(s)), " "))
 }
 
 func firstString(v any) string {
