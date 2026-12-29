@@ -231,6 +231,14 @@ def _lazy_class(module_name: str, attr: str) -> Any:
 
 _INFINITY_DEFAULT = {"uri": "infinity:23817", "postgres_port": 5432, "db_name": "default_db"}
 
+
+def _document_bulk_size() -> int:
+    size = int(os.environ.get("DOC_BULK_SIZE", 32))
+    if size < 1:
+        raise ValueError("DOC_BULK_SIZE must be positive")
+    return size
+
+
 _LAZY: dict[str, Callable[[], Any]] = {
     # ---- 服务 ----
     "HOST_IP": lambda: get_app_config().multirag.host,
@@ -292,7 +300,7 @@ _LAZY: dict[str, Callable[[], Any]] = {
     "MAIL_FRONTEND_URL": lambda: get_app_config().smtp.mail_frontend_url,
     # ---- 运行参数（env 随取随算）----
     "DOC_MAXIMUM_SIZE": lambda: int(os.environ.get("MAX_CONTENT_LENGTH", 1024 * 1024 * 1024)),
-    "DOC_BULK_SIZE": lambda: int(os.environ.get("DOC_BULK_SIZE", 4)),
+    "DOC_BULK_SIZE": _document_bulk_size,
     "EMBEDDING_BATCH_SIZE": lambda: int(os.environ.get("EMBEDDING_BATCH_SIZE", 16)),
     "SANDBOX_HOST": _sandbox_host,
     # ---- 资源句柄（委托 resources；核心资源未初始化会 fail-fast）----

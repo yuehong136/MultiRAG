@@ -3014,6 +3014,9 @@ async def _fail_chunk_insertion(
     progress_callback(-1, msg=f"{step} ({type(error.__cause__ or error).__name__}). {outcome}")
 
 
+CHUNK_CHECKPOINT_ROWS = 256
+
+
 async def insert_chunks(
     db: Session, task_id: str, task_tenant_id: str, task_dataset_id: str, chunks: list[dict[str, Any]], progress_callback: Callable[..., Any], collection_name: str, schema: dict[str, Any]
 ) -> bool:
@@ -3078,79 +3081,51 @@ async def insert_chunks(
                 del mom_ck[fld]
         mothers.append(mom_ck)
 
-    # IDs this run has tried to write, including a batch whose outcome is unknown.
+    if not chunks:
+        return True
+    size = settings.DOC_BULK_SIZE
+    checkpoint = max(1, CHUNK_CHECKPOINT_ROWS // size) * size
     written_ids: list[str] = []
-
-    # 先插入 mother chunks
-    for b in range(0, len(mothers), settings.DOC_BULK_SIZE):
-        mother_batch = mothers[b : b + settings.DOC_BULK_SIZE]
-        converted_batch = [convert_data_types(m, schema) for m in mother_batch]
-        written_ids.extend(str(m["id"]) for m in mother_batch)
+    rows = mothers + chunks
+    for start in range(0, len(rows), checkpoint):
+        end = min(start + checkpoint, len(rows))
         try:
-            await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
+            batch = [convert_data_types(row, schema) for row in rows[start:end]]
+            for row in batch:
+                if "id" not in row and "pk" in row:
+                    row["id"] = row["pk"]
+            await finish_status_write(
+                asyncio.to_thread(
+                    insert_source_chunks,
+                    db.get_bind(),
+                    batch,
+                    collection_name,
+                    task_dataset_id,
+                    task_id,
+                    bulk_size=size,
+                    attempted_ids=written_ids,
+                )
+            )
+            # Ordinary tasks register unique child IDs and counts inside the
+            # ownership lock. Dataset-level products have no source document.
+            if end > len(mothers) and all(
+                row.get("raptor_kwd") or row.get("knowledge_graph_kwd") or row.get("compile_kwd") or row.get("doc_id") == GRAPH_RAPTOR_FAKE_DOC_ID for row in rows[max(start, len(mothers)) : end]
+            ):
+                TaskService.update_chunk_ids(db, task_id, " ".join(dict.fromkeys(written_ids[len(mothers) :])))
         except TaskCanceledException:
             raise
         except Exception as error:
-            logging.exception("Insert mother chunks failed")
+            logging.exception("Chunk checkpoint failed for task %s at row %d", task_id, start)
             await _fail_chunk_insertion(db, task_id, task_dataset_id, chunks, written_ids, progress_callback, collection_name, error)
             return False
 
-        task_canceled = has_canceled(task_id)
-        if task_canceled:
+        if has_canceled(task_id):
             progress_callback(-1, msg="Task has been canceled.")
             return False
+        if end > len(mothers):
+            progress_callback(prog=0.8 + 0.1 * (end - len(mothers)) / len(chunks), msg="")
 
-    successful_inserts = []
-
-    # 循环分批插入
-    for b in range(0, len(chunks), settings.DOC_BULK_SIZE):
-        # 取出本批次要插入的chunks
-        chunk_batch = chunks[b : b + settings.DOC_BULK_SIZE]
-
-        # 将本批次内的数据先做类型转换
-        converted_batch = []
-        for chunk in chunk_batch:
-            converted_chunk = convert_data_types(chunk, schema)
-            converted_batch.append(converted_chunk)
-
-        try:
-            for chunk in converted_batch:
-                if "id" not in chunk and "pk" in chunk:
-                    chunk["id"] = chunk["pk"]
-            written_ids.extend(str(chunk["id"]) for chunk in converted_batch)
-            await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
-            successful_inserts.append({"insert_count": len(converted_batch)})
-
-        except TaskCanceledException:
-            raise
-        except Exception as error:
-            logging.exception("Insert chunks failed: ids=%s", written_ids[-len(converted_batch) :])
-            await _fail_chunk_insertion(db, task_id, task_dataset_id, chunks, written_ids, progress_callback, collection_name, error)
-            return False  # 出错后返回False
-
-        # 检查任务是否被取消
-        task_canceled = has_canceled(task_id)
-        if task_canceled:
-            progress_callback(-1, msg="Task has been canceled.")
-            return False
-
-        # 每插入一定批次，做一次进度回调
-        if b % 128 == 0:
-            progress = 0.8 + 0.1 * (b + 1) / len(chunks)
-            progress_callback(prog=progress, msg="")
-
-        # Ordinary source writes register cumulative chunk IDs and SQL counts
-        # inside the same Doc -> Task lock as insertion. Special products retain
-        # their separate task contract.
-        if all(chunk.get("raptor_kwd") or chunk.get("knowledge_graph_kwd") or chunk.get("compile_kwd") or chunk.get("doc_id") == "graph_raptor_x" for chunk in chunk_batch):
-            TaskService.update_chunk_ids(db, task_id, " ".join(str(chunk["pk"]) for chunk in chunk_batch))
-
-    # 统计并记录插入结果
-    if successful_inserts:
-        total_insert_count = sum(item.get("insert_count", 0) for item in successful_inserts)
-        db_type = settings.docStoreConn.db_type()
-        logging.info(f"Successfully inserted {total_insert_count} chunks into {db_type} index '{collection_name}'")
-
+    logging.info("Inserted %d chunks for task %s", len(chunks), task_id)
     return True
 
 

@@ -483,7 +483,9 @@ def test_pipeline_checkpoint_is_scoped_and_progress_survives_restart(ingest_api:
         assert asyncio.run(runner.run())["name"]
         assert calls == ["File"] * (2 if mode == "changed" else 1) + ["Parser", "TokenChunker", "Tokenizer"]
         traces = runner.fetch_logs()
-        assert [step["component_index"] for step in traces[:-1]] == [0, 1, 2, 3]
+        # The non-preview END signal carries no output or message.
+        assert [step["component_id"] for step in traces] == ["File", "Parser", "TokenChunker", "Tokenizer"]
+        assert [step["component_index"] for step in traces] == [0, 1, 2, 3]
         assert all(step["trace"][-1]["phase"] == "exit" for step in traces)
         with Session(env["engine"]) as db:
             row = db.get(Document, doc)

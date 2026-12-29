@@ -2113,3 +2113,77 @@ def test_real_ingest_document_token_budget(ingest_api: dict[str, Any], search_st
         assert all(0 < num_tokens_from_string(text) <= budget for text in texts)
         assert "".join("".join(texts).split()) == "".join(expected.split())
         evidence(env, "ingest-token-budget", {"backend": native["backend"], "kind": kind, "chunks": texts, "count": count, "budget": budget, "controlled_embedding": True})
+
+
+@pytest.mark.parametrize("failure", ["", "lost_reply", "refresh"])
+def test_worker_bulk_checkpoint_visibility(ingest_api: dict[str, Any], search_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """A second client must observe either the complete checkpoint or its compensation."""
+    from core.svr import task_executor as worker
+
+    env, native = ingest_api, search_store
+    document, dataset = env["b"], env["kb"]
+    assert post(env, [document])["code"] == 0
+    task_id = tasks(env, document)[0]["id"]
+    index = native["register_index"](env["collection"])
+    writer, reader, store = native["writer"], native["reader"], native["store"]
+    assert store.create_idx(index, dataset, 768)
+    # Automatic refresh must not mask a missing visibility barrier.
+    writer.indices.put_settings(index=index, body={"index": {"refresh_interval": "-1"}})
+    rows = [{"id": uuid4().hex, "doc_id": document, "kb_id": dataset, "content_with_weight": f"part {i}", "mom": "same parent"} for i in range(6)]
+    rows[0]["ingest_tokens_int"] = 17
+    bulks: list[tuple[int, Any]] = []
+    refreshes: list[str] = []
+    original_bulk, original_refresh = writer.bulk, writer.indices.refresh
+
+    def bulk(**kwargs: Any) -> Any:
+        operations = kwargs.get("operations", kwargs.get("body"))
+        bulks.append((len(operations) // 2, kwargs["refresh"]))
+        ack = original_bulk(**kwargs)
+        assert ack["errors"] is False
+        if failure == "lost_reply" and len(bulks) > 1:
+            raise ConnectionError("controlled lost reply after accepting child rows")
+        return ack
+
+    def refresh(**kwargs: Any) -> Any:
+        refreshes.append(kwargs["index"])
+        if failure == "refresh" and len(refreshes) == 1:
+            return {"_shards": {"total": 2, "successful": 1, "failed": 1}}
+        return original_refresh(**kwargs)
+
+    errors: list[str] = []
+
+    def progress(prog: float, msg: str) -> None:
+        if prog < 0:
+            errors.append(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "docStoreConn", store)
+        patch.setattr(settings, "DOC_ENGINE", native["backend"])
+        patch.setattr(settings, "DOC_BULK_SIZE", 2)
+        patch.setattr(writer, "bulk", bulk)
+        patch.setattr(writer.indices, "refresh", refresh)
+        with Session(env["engine"]) as db:
+            ok = asyncio.run(worker.insert_chunks(db, task_id, env["owners"][0], dataset, rows, progress, index, {"fields": []}))
+    snapshot_rows = reader.search(index=index, body={"size": 20, "query": {"term": {"doc_id": document}}})["hits"]["hits"]
+    with Session(env["engine"]) as reader_db:
+        doc, task = reader_db.get(Document, document), reader_db.get(Task, task_id)
+        assert task is not None and doc is not None
+        saved_ids = (task.chunk_ids or "").split()
+        if failure:
+            assert not ok and len(errors) == 1 and "were removed" in errors[0]
+            assert not snapshot_rows and not saved_ids and doc.chunk_num == doc.token_num == 0
+        else:
+            assert ok and not errors
+            assert len(snapshot_rows) == 7
+            assert {item["_id"] for item in snapshot_rows} == {row["id"] for row in rows} | {rows[0]["mom_id"]}
+            assert saved_ids == [row["id"] for row in rows]
+            assert (doc.chunk_num, doc.token_num) == (6, 17)
+    if failure == "lost_reply":
+        assert bulks == [(2, False)] * (INSERT_ATTEMPTS + 1)
+    else:
+        assert bulks == [(2, False), (2, False), (2, False), (1, False)]
+    # A failed checkpoint flushes ambiguous writes before compensation, then
+    # confirms the delete before independently reading back the remaining rows.
+    expected_refreshes = {"": 1, "lost_reply": 2, "refresh": 3}
+    assert refreshes == [index] * expected_refreshes[failure]
+    evidence(env, "worker-bulk", {"failure": failure, "backend": native["backend"], "writes": bulks, "refreshes": refreshes, "visible": len(snapshot_rows), "registered": saved_ids})

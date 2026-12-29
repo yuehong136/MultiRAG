@@ -60,7 +60,6 @@ def test_bulk_failure_never_returns_success(connector: tuple[Any, Mock, type[Exc
     assert client.bulk.call_count == (2 if failure == "timeout" else 1)
 
 
-@pytest.mark.parametrize("connector", ["elasticsearch"], indirect=True)
 def test_bulk_rejects_incomplete_or_partial_items_without_exposing_source(connector: tuple[Any, Mock, type[Exception]], caplog: pytest.LogCaptureFixture) -> None:
     store, client, _ = connector
     documents = [{"id": str(i)} for i in range(8)]
@@ -70,7 +69,7 @@ def test_bulk_rejects_incomplete_or_partial_items_without_exposing_source(connec
     assert len(errors) == 7
     assert "sensitive source text" not in str(errors) + caplog.text
     assert str(errors).count("mapper_parsing_exception") == 5
-    for value in ({"errors": False}, {"errors": False, "items": []}, {"errors": False, "items": [{"index": failure}]}):
+    for value in ({"errors": False}, {"errors": False, "items": []}, {"errors": False, "items": [{"index": failure}]}, {"errors": False, "items": [{"index": {"_id": "different", "status": 201}}]}):
         client.bulk.return_value = value
         assert store.insert([documents[0]], "index", "kb")
     client.bulk.side_effect = RuntimeError("sensitive source text")

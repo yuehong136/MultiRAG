@@ -18,7 +18,7 @@ from api.db.services.document_image_lock import image_reference_key, image_write
 from common import settings
 from common.constants import PipelineTaskType
 from common.doc_store.availability import availability_parent_ids
-from common.doc_store.document_history import delete_document_history, document_history
+from common.doc_store.document_history import confirm_history_visibility, delete_document_history, document_history
 from common.metadata_utils import update_metadata_to
 from core.nlp import search
 from core.utils.task_runtime import TASK_CANCEL_MARKER
@@ -162,6 +162,9 @@ def discard_task_chunks(bind: Engine | Connection, task_id: str, document_id: st
                 siblings = db.execute(select(Task.id, Task.chunk_ids).where(Task.doc_id == document_id, Task.id != task_id)).all()
                 shared = {identifier for row in siblings for identifier in (row.chunk_ids or "").split()}
                 written = {*chunk_ids, *(task.chunk_ids or "").split()} - shared
+                # A failed deferred bulk may have accepted only some items.
+                # Recover under the same ownership lock before enumerating them.
+                confirm_history_visibility(store, index_name)
                 rows = {str(row.get("id", row.get("pk"))): row for row in document_history(store, index_name, dataset_id, document_id)}
                 parents = {str(row["mom_id"]) for identifier, row in rows.items() if identifier in written and row.get("mom_id")}
                 written |= parents

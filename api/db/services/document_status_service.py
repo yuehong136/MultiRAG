@@ -18,7 +18,8 @@ from api.db.services.document_image_lock import image_reference_key, image_write
 from api.db.services.document_task_service import account_task_tokens, add_document_chunk_count, current_document_task
 from common import settings
 from common.doc_store.doc_store_base import OrderByExpr
-from common.doc_store.document_history import document_history
+from common.doc_store.document_history import confirm_history_visibility, document_history
+from common.exceptions import TaskCanceledException
 from core.nlp import search
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,7 @@ async def batch_document_status(db: AsyncSession, document_ids: list[str], statu
 
 @contextmanager
 def source_document_availability(bind: Engine | Connection, chunks: list[dict[str, Any]], dataset_id: str, task_id: str | None = None) -> Iterator[Session | None]:
-    """Lock fresh source rows only across one store insertion, not callbacks."""
+    """Lock fresh source rows through one checkpoint. Callbacks run after release."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for chunk in chunks:
         if chunk.get("raptor_kwd") or chunk.get("knowledge_graph_kwd") or chunk.get("compile_kwd") or chunk.get("doc_id") == "graph_raptor_x":
@@ -227,21 +228,47 @@ def source_document_availability(bind: Engine | Connection, chunks: list[dict[st
         reader.commit()
 
 
-def insert_source_chunks(bind: Engine | Connection, chunks: list[dict[str, Any]], index_name: str | list[str], dataset_id: str, task_id: str | None = None) -> list[str]:
-    """Write one batch, then register its IDs and counts, inside the ownership lock.
+def insert_source_chunks(
+    bind: Engine | Connection,
+    chunks: list[dict[str, Any]],
+    index_name: str | list[str],
+    dataset_id: str,
+    task_id: str | None = None,
+    *,
+    bulk_size: int | None = None,
+    attempted_ids: list[str] | None = None,
+) -> list[str]:
+    """Record an owned checkpoint. Direct API calls keep synchronous visibility.
 
-    A failed batch leaves whatever the store accepted. The producer removes its
-    own chunks through ``discard_task_chunks``; replays overwrite by chunk ID.
+    Only worker checkpoints may defer visibility. The store must confirm it
+    before SQL commit so a new owner can inspect the complete previous write.
     """
+    if not chunks:
+        return []
+    size = len(chunks) if bulk_size is None else bulk_size
+    if size <= 0:
+        raise ValueError("bulk_size must be positive")
+    index = index_name[0] if isinstance(index_name, list) else index_name
+    deferred = bulk_size is not None and settings.docStoreConn.db_type() in {"elasticsearch", "opensearch"}
+
+    def write_batches(*, retry: bool) -> None:
+        for start in range(0, len(chunks), size):
+            batch = chunks[start : start + size]
+            if attempted_ids is not None:
+                # A lost reply may conceal a partial store commit. Do not
+                # include untouched rows from the tail of this checkpoint.
+                attempted_ids.extend(str(row.get("id", row.get("pk"))) for row in batch)
+            _insert_with_retry(batch, index_name, dataset_id, deferred=deferred, attempts=INSERT_ATTEMPTS if retry else 1)
+        if deferred:
+            try:
+                confirm_history_visibility(settings.docStoreConn, index)
+            except Exception as error:
+                raise SourceChunkWriteError("Source chunk refresh failed.") from error
+
     with source_document_availability(bind, chunks, dataset_id, task_id) as db:
         if db is None or task_id is None:
-            errors = settings.docStoreConn.insert(chunks, index_name, dataset_id)
-            if not isinstance(errors, list) or errors:
-                raise SourceChunkWriteError("Source chunk insertion failed.")
-            if db is not None:
-                db.commit()
-            return errors
-        index = index_name[0] if isinstance(index_name, list) else index_name
+            write_batches(retry=False)
+            return []
         document_id = chunks[0]["doc_id"]
         images = {key for chunk in chunks if (key := image_reference_key(chunk.get("img_id"))) is not None}
         with image_write_locks(bind, images):
@@ -249,8 +276,12 @@ def insert_source_chunks(bind: Engine | Connection, chunks: list[dict[str, Any]]
                 reserve_task_image(task_id, key)
             # Mothers carry their own ID as mom_id and are never counted.
             identifiers = list(dict.fromkeys(str(chunk.get("id", chunk.get("pk"))) for chunk in chunks if chunk.get("mom_id") != chunk.get("id", chunk.get("pk"))))
-            existing = {str(row.get("id", row.get("pk"))) for row in document_history(settings.docStoreConn, index, dataset_id, document_id, ids=identifiers)}
-            _insert_with_retry(chunks, index_name, dataset_id)
+            existing = {
+                str(row.get("id", row.get("pk")))
+                for start in range(0, len(identifiers), size)
+                for row in document_history(settings.docStoreConn, index, dataset_id, document_id, ids=identifiers[start : start + size])
+            }
+            write_batches(retry=True)
             task = db.get(Task, task_id)
             if task is None:
                 raise RuntimeError("Document task registration unavailable.")
@@ -263,18 +294,23 @@ def insert_source_chunks(bind: Engine | Connection, chunks: list[dict[str, Any]]
         return []
 
 
-def _insert_with_retry(chunks: list[dict[str, Any]], index_name: str | list[str], dataset_id: str) -> None:
+def _insert_with_retry(chunks: list[dict[str, Any]], index_name: str | list[str], dataset_id: str, *, deferred: bool, attempts: int) -> None:
     """Absorb a brief store failure. Every supported store replaces rows by chunk ID."""
-    for attempt in range(1, INSERT_ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         cause: Exception | None = None
         try:
-            errors = settings.docStoreConn.insert(chunks, index_name, dataset_id)
+            if deferred:
+                errors = settings.docStoreConn.insert(chunks, index_name, dataset_id, refresh=False)
+            else:
+                errors = settings.docStoreConn.insert(chunks, index_name, dataset_id)
             if isinstance(errors, list) and not errors:
                 return
-            logger.warning("Source chunk insertion attempt %s/%s was rejected: %s", attempt, INSERT_ATTEMPTS, str(errors)[:500])
+            logger.warning("Source chunk insertion attempt %s/%s was rejected: %s", attempt, attempts, str(errors)[:500])
+        except TaskCanceledException:
+            raise
         except Exception as error:
             cause = error
-            logger.warning("Source chunk insertion attempt %s/%s failed", attempt, INSERT_ATTEMPTS, exc_info=True)
-        if attempt == INSERT_ATTEMPTS:
-            raise SourceChunkWriteError(f"Vector store rejected the chunks after {INSERT_ATTEMPTS} attempts.") from cause
+            logger.warning("Source chunk insertion attempt %s/%s failed", attempt, attempts, exc_info=True)
+        if attempt == attempts:
+            raise SourceChunkWriteError(f"Vector store rejected the chunks after {attempts} attempts.") from cause
         time.sleep(INSERT_RETRY_SECONDS * 2 ** (attempt - 1))
