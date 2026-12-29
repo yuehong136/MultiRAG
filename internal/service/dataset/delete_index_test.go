@@ -133,6 +133,9 @@ func TestDatasetServiceDeleteIndex(t *testing.T) {
 			if v, err := f.Redis.Get(ctx, id+"-cancel").Result(); err != nil || v != "x" {
 				t.Fatal(v, err)
 			}
+			if ttl, err := f.Redis.PTTL(ctx, id+"-cancel").Result(); err != nil || ttl < 59*time.Minute || ttl > time.Hour {
+				t.Fatalf("index cancellation TTL = %v, err %v", ttl, err)
+			}
 			want := int64(2)
 			if tc.name == "graph" {
 				want = 0

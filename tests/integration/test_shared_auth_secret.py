@@ -3,17 +3,20 @@
 import hashlib
 import json
 import multiprocessing
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 from uuid import uuid4
+
+import pytest
+import redis
 
 from core.utils.redis_conn import REDIS_CONN
 
 
 def _initialize_worker(index: int, key_name: str) -> dict[str, Any]:
-    from types import SimpleNamespace
-
     from common import resources
     from core.utils.redis_conn import REDIS_CONN
 
@@ -22,8 +25,6 @@ def _initialize_worker(index: int, key_name: str) -> dict[str, Any]:
     def owned_lookup(requested_key: str, candidate: Any) -> str:
         assert requested_key == "multirag:system:secret_key"
         return original(key_name, candidate)
-
-    import pytest
 
     with pytest.MonkeyPatch.context() as patch:
         # Predictable test material, never a credential usable by a real identity.
@@ -137,3 +138,58 @@ def test_independent_api_processes_share_configured_jwt_and_session_cookie(tmp_p
             assert probe.connect_ex(("127.0.0.1", port)) != 0
     evidence["cleanup"] = True
     (tmp_path / "auth-signers-http.json").write_text(json.dumps(evidence, indent=2))
+
+
+def test_initialized_secret_survives_redis_loss_until_explicit_reinitialization(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common import resources, settings
+    from common.doc_store.doc_store_base import DocStoreConnection
+
+    key = f"auth-secret-test:{uuid4().hex}:key"
+    client = REDIS_CONN.REDIS
+    assert client is not None and not client.exists(key)
+    lookup = REDIS_CONN.get_or_create_secret_key
+    calls = 0
+
+    def owned_lookup(requested: str, candidate: Any) -> str:
+        nonlocal calls
+        assert requested == "multirag:system:secret_key"
+        calls += 1
+        return lookup(key, candidate)
+
+    def offline(*args: Any, **kwargs: Any) -> str:
+        raise redis.ConnectionError("controlled unavailable secret store")
+
+    # Isolate the process state and unrelated stores. Exercise the actual
+    # initialization lock, Redis SETNX and settings facade together.
+    doc_store = Mock(spec=DocStoreConnection)
+    doc_store.db_type.return_value = "elasticsearch"
+    monkeypatch.setattr(resources, "_state", {})
+    monkeypatch.setattr(resources, "get_app_config", lambda: SimpleNamespace(multirag=SimpleNamespace(secret_key=None)))
+    monkeypatch.setattr(resources, "_create_doc_store", lambda engine: doc_store)
+    monkeypatch.setattr(resources, "_create_msg_store", lambda engine: object())
+    monkeypatch.setattr(resources, "_create_storage", object)
+    monkeypatch.setattr(REDIS_CONN, "get_or_create_secret_key", owned_lookup)
+    try:
+        assert settings.SECRET_KEY is None
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(resources.init_resources) for _ in range(8)]
+            for job in jobs:
+                job.result(timeout=30)
+        assert calls == 1 and client.ttl(key) == -1
+        first = client.get(key)
+        assert first and settings.SECRET_KEY == first
+        assert client.delete(key) == 1
+        monkeypatch.setattr(REDIS_CONN, "get_or_create_secret_key", offline)
+        resources.init_resources()
+        assert settings.SECRET_KEY == first == resources.secret_key()
+        with pytest.raises(redis.ConnectionError, match="controlled unavailable"):
+            resources.init_resources(force=True)
+        assert settings.SECRET_KEY == first and resources.doc_store() is doc_store
+        assert not client.exists(key)
+        monkeypatch.setattr(REDIS_CONN, "get_or_create_secret_key", owned_lookup)
+        resources.init_resources(force=True)
+        assert calls == 2 and client.ttl(key) == -1
+        assert settings.SECRET_KEY == client.get(key) != first
+    finally:
+        client.delete(key)
+        assert not client.exists(key)

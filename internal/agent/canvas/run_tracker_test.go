@@ -18,6 +18,7 @@ package canvas
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestRunTracker_StateTransitions(t *testing.T) {
 	if _, err := strconv.ParseInt(got["started_at"], 10, 64); err != nil {
 		t.Fatalf("started_at %q is not an int: %v", got["started_at"], err)
 	}
-	// TTL was applied via the Start pipeline.
+	// Start sets the initial TTL.
 	if d := mr.TTL(runKey("run_1")); d != 30*24*time.Hour {
 		t.Fatalf("TTL after Start = %v, want 30d", d)
 	}
@@ -182,5 +183,64 @@ func TestRunTracker_NilClient(t *testing.T) {
 	}
 	if _, err := tracker.Get(ctx, "x"); err == nil {
 		t.Fatal("Get with nil client: err = nil, want error")
+	}
+}
+
+func TestRunTrackerRenewals(t *testing.T) {
+	for _, action := range []string{"checkpoint", "interrupt", "success", "failure", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			tracker, mr := newTestTracker(t, 2*time.Second)
+			update := func(ctx context.Context) error {
+				switch action {
+				case "checkpoint":
+					return tracker.AttachCheckpoint(ctx, "id", "snap")
+				case "interrupt":
+					return tracker.AttachInterrupt(ctx, "id", "break")
+				case "success":
+					return tracker.MarkSucceeded(ctx, "id")
+				case "failure":
+					return tracker.MarkFailed(ctx, "id", "run failed")
+				default:
+					return tracker.MarkCancelled(ctx, "id")
+				}
+			}
+			if err := tracker.Start(ctx, "id", "canvas", "tenant", "parent"); err != nil {
+				t.Fatal(err)
+			}
+			key := runKey("id")
+			mr.FastForward(1500 * time.Millisecond)
+			if err := update(ctx); err != nil || mr.TTL(key) != 2*time.Second || mr.HGet(key, "tenant_id") != "tenant" {
+				t.Fatal("existing metadata or renewed TTL lost", err, mr.TTL(key))
+			}
+			mr.FastForward(2 * time.Second)
+			if mr.Exists(key) {
+				t.Fatal("expired run retained")
+			}
+			if err := update(ctx); err != nil || mr.TTL(key) != 2*time.Second {
+				t.Fatal("recreated hash has wrong TTL", err, mr.TTL(key))
+			}
+			mr.FastForward(2 * time.Second)
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			if err := update(canceled); !errors.Is(err, context.Canceled) || mr.Exists(key) {
+				t.Fatal("canceled update created a run", err)
+			}
+			if err := mr.Set(key, "foreign"); err != nil {
+				t.Fatal(err)
+			}
+			if err := update(ctx); err == nil || mr.TTL(key) != 0 {
+				t.Fatal("wrong-type write succeeded or changed existing TTL", err)
+			}
+		})
+	}
+}
+
+func TestRunTrackerRejectsInvalidTTLBeforeMutation(t *testing.T) {
+	for _, ttl := range []time.Duration{-time.Second, 0, time.Nanosecond} {
+		tracker, mr := newTestTracker(t, ttl)
+		if err := tracker.Start(t.Context(), "bad", "canvas", "tenant", ""); err == nil || mr.Exists(runKey("bad")) {
+			t.Fatal("invalid TTL accepted", ttl, err)
+		}
 	}
 }

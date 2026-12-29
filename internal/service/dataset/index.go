@@ -341,7 +341,7 @@ func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, ind
 					code = common.CodeDataError
 					return errors.New("Index task does not belong to this dataset and type")
 				}
-				if err := redisClient.GetClient().Set(ctx, taskID+"-cancel", "x", 0).Err(); err != nil {
+				if err := redisClient.GetClient().Set(ctx, taskID+"-cancel", "x", time.Hour).Err(); err != nil {
 					return err
 				}
 				if err := tx.Unscoped().Where("id=? AND doc_id=? AND task_type=?", taskID, task.DocID, kind).Delete(&entity.Task{}).Error; err != nil {
