@@ -1,6 +1,7 @@
 """Owned real ES/OS writes, immediate independent search, and metadata CRUD."""
 
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.orm import Session
@@ -104,3 +105,32 @@ def test_metadata_patch_merges_at_write_time_and_rejects_wrong_dataset(search_st
         assert env["reader"].get(index=index, id="doc")["_source"]["meta_fields"] == {"fresh": 4, "tag": False}
         assert store.patch(db, "doc", tenant, "kb", {}, ["fresh", "tag"])
         assert env["reader"].count(index=index)["count"] == 0
+
+
+def test_dataset_pagerank_before_first_chunk_and_after_indexing(search_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps.services import dataset_api_service
+
+    tenant = uuid4().hex
+    (index,) = dataset_api_service.search.index_name(tenant)
+    search_store["register_index"](index)
+    reader, writer = search_store["reader"], search_store["writer"]
+    monkeypatch.setitem(vars(settings), "docStoreConn", search_store["store"])
+    for rank in (17, 0):
+        dataset_api_service._sync_dataset_pagerank(tenant, "kb", rank)
+        assert not reader.indices.exists(index=index)
+
+    writer.indices.create(index=index, body={"settings": {"number_of_replicas": 0}, "mappings": {"properties": {"kb_id": {"type": "keyword"}}}})
+    dataset_api_service._sync_dataset_pagerank(tenant, "kb", 17)
+    assert reader.count(index=index)["count"] == 0
+    for owner in ("kb", "other"):
+        writer.index(index=index, id=owner, body={"kb_id": owner, "pagerank_fea": 11}, refresh=True)
+    for rank in (17, 0):
+        dataset_api_service._sync_dataset_pagerank(tenant, "kb", rank)
+        actual = reader.get(index=index, id="kb")["_source"]
+        assert actual == ({"kb_id": "kb", "pagerank_fea": rank} if rank else {"kb_id": "kb"})
+        assert reader.get(index=index, id="other")["_source"] == {"kb_id": "other", "pagerank_fea": 11}
+
+    writer.indices.put_settings(index=index, body={"index.blocks.write": True})
+    with pytest.raises(RuntimeError, match="pagerank"):
+        dataset_api_service._sync_dataset_pagerank(tenant, "kb", 33)
+    assert reader.get(index=index, id="kb")["_source"] == {"kb_id": "kb"}

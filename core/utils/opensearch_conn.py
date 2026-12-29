@@ -32,7 +32,7 @@ from common.constants import PAGERANK_FLD, TAG_FLD
 from common.decorator import singleton
 from common.doc_store.doc_store_base import EXACT_SCORE_NO_VECTOR, DocStoreConnection, FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
 from common.doc_store.pagerank import pagerank_script
-from common.doc_store.search_metadata import SearchMetadata
+from common.doc_store.search_metadata import SearchMetadata, missing_search_index
 from common.file_utils import get_project_base_directory
 from core.nlp import is_english, rag_tokenizer
 
@@ -386,8 +386,8 @@ class OSConnection(SearchMetadata, DocStoreConnection):
                 return res
         return res
 
-    def update(self, condition: dict, newValue: dict, indexName: str, knowledgebaseId: str) -> bool:
-        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update, scoped_chunk_script
+    def update(self, condition: dict[str, Any], newValue: dict[str, Any], indexName: str, knowledgebaseId: str, *, allow_missing_index: bool = False) -> bool:
+        from common.doc_store.availability import availability_script, availability_search_parents, complete_update_by_query, scoped_chunk_script
 
         availability = set(newValue) == {"available_int"} and "doc_id" in condition
         if availability:
@@ -468,8 +468,12 @@ class OSConnection(SearchMetadata, DocStoreConnection):
                     parents = availability_search_parents(self.os, indexName, bqry.to_dict())
                     ubq = ubq.script(**availability_script(int(newValue["available_int"]), parents))
                 response = ubq.execute()
-                return complete_availability_update(response) if availability else True
+                if availability or allow_missing_index:
+                    return complete_update_by_query(response, allow_empty=allow_missing_index and not availability)
+                return True
             except Exception as e:
+                if allow_missing_index and not availability and missing_search_index(e, indexName):
+                    return True
                 logger.error("OSConnection.update got exception: " + str(e) + "\n".join(scripts))
                 if re.search(r"(timeout|connection|conflict)", str(e).lower()):
                     continue

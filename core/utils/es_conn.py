@@ -31,6 +31,7 @@ from common.decorator import singleton
 from common.doc_store.doc_store_base import EXACT_SCORE_NO_VECTOR, FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
 from common.doc_store.es_conn_base import ESConnectionBase
 from common.doc_store.pagerank import pagerank_script
+from common.doc_store.search_metadata import missing_search_index
 from common.float_utils import get_float
 
 ATTEMPT_TIME = 2
@@ -379,8 +380,8 @@ class ESConnection(ESConnectionBase):
                 return ["Elasticsearch bulk request failed"]
         return ["Elasticsearch bulk request timed out"]
 
-    def update(self, condition: dict, new_value: dict, index_name: str, knowledgebase_id: str) -> bool:
-        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update, scoped_chunk_script
+    def update(self, condition: dict[str, Any], new_value: dict[str, Any], index_name: str, knowledgebase_id: str, *, allow_missing_index: bool = False) -> bool:
+        from common.doc_store.availability import availability_script, availability_search_parents, complete_update_by_query, scoped_chunk_script
 
         availability = set(new_value) == {"available_int"} and "doc_id" in condition
         doc = copy.deepcopy(new_value)
@@ -486,13 +487,17 @@ class ESConnection(ESConnectionBase):
                 if rename_tag:
                     result = response.to_dict()
                     return not result["timed_out"] and not result["failures"] and result["version_conflicts"] == 0 and result["total"] == result["updated"] + result["noops"]
-                return complete_availability_update(response) if availability else True
+                if availability or allow_missing_index:
+                    return complete_update_by_query(response, allow_empty=allow_missing_index and not availability)
+                return True
             except ConnectionTimeout:
                 self.logger.exception("ES request timeout")
                 time.sleep(3)
                 self._connect()
                 continue
             except Exception as e:
+                if allow_missing_index and not availability and missing_search_index(e, index_name):
+                    return True
                 self.logger.error("ESConnection.update got exception: " + str(e) + "\n".join(scripts))
                 break
         return False
