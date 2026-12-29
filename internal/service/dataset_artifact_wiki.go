@@ -131,6 +131,9 @@ func (a *DatasetArtifacts) WikiTopics(ctx context.Context, page, size int) (any,
 		case "concept", "entity":
 			counts[p.topic]++
 		case "topic":
+			// wikiPages only returns articles with visible sources. A topic
+			// article can itself be the folder's entire published contents.
+			counts[p.topic]++
 			if existing, ok := landing[p.topic]; !ok || p.id < existing.id {
 				landing[p.topic] = p
 			}
