@@ -179,13 +179,7 @@ def fetch(env: dict[str, Any], method: str, page: int, orderby: str, descending:
         if method == "searches":
             return SearchService.get_by_tenant_ids(db, [owner], owner, page, 100, orderby, descending, filters.get("keywords"), owner_ids_only=True)
         if method == "mcp":
-            # The active REST handler fetches all SQL rows and then slices them;
-            # also verify its native LIMIT path agrees with those same pages.
-            all_rows = MCPServerService.get_servers(db, owner, filters.get("ids"), 0, 0, orderby, descending, filters.get("keywords")) or []
-            native = MCPServerService.get_servers(db, owner, filters.get("ids"), page, 100, orderby, descending, filters.get("keywords")) or []
-            sliced = all_rows[(page - 1) * 100 : page * 100]
-            assert native == sliced
-            return sliced, len(all_rows)
+            return MCPServerService.get_servers(db, owner, filters.get("ids"), page, 100, orderby, descending, filters.get("keywords"))
         if method == "chat_sessions":
             return ConversationService.get_list(db, env["parent"], page, 100, orderby, descending, filters.get("id"), filters.get("name"), filters.get("user_id")), None
         if method == "agent_sessions":
@@ -210,8 +204,6 @@ def fetch(env: dict[str, Any], method: str, page: int, orderby: str, descending:
 def expected_ids(env: dict[str, Any], method: str, orderby: str, descending: bool) -> list[str]:
     if method == "mcp":
         rows = sorted(env["by_model"][MCPServer][:205], key=lambda row: (row[orderby], row["id"]), reverse=descending)
-        # Preserve MCP's preexisting create_time DESC before requested order.
-        rows = sorted(rows, key=lambda row: row["create_time"], reverse=True)
     else:
         rows = sorted(env["rows"], key=lambda row: (row[orderby], row["id"]), reverse=descending)
     return [row["id"] for row in rows]

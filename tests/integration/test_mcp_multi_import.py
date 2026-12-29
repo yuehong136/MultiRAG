@@ -111,3 +111,48 @@ def test_multi_import_preserves_tool_settings_and_retry_identity(http: tuple[Any
         finally:
             client.app.dependency_overrides[async_current_user] = override
         assert rows() == saved
+
+
+def test_mcp_list_pages_are_tenant_scoped_and_stably_ordered(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _ = http
+    client.app.include_router(mcp_api.router, prefix="/api/v1")
+    path = "/api/v1/mcp/servers"
+    ids = [uuid4().hex for _ in range(33)]
+    with Session(engine) as db:
+        for i, identifier in enumerate(ids):
+            db.add(
+                MCPServer(
+                    id=identifier,
+                    tenant_id=owner if i < 32 else uuid4().hex,
+                    name=f"entry-{i:02d}",
+                    create_time=1700000000000 + i,
+                    server_type="sse",
+                    url="https://example.invalid/mcp",
+                    headers={"private": "omitted"},
+                )
+            )
+        db.commit()
+
+    def inventory() -> list[tuple[str, str]]:
+        with Session(engine) as reader:
+            return [(row.id, row.name) for row in reader.scalars(select(MCPServer).where(MCPServer.id.in_(ids)).order_by(MCPServer.name))]
+
+    before = inventory()
+    assert len(before) == 33
+    for page, expected in [(1, ids[:30]), (2, ids[30:32]), (3, [])]:
+        response = client.get(path, params={"page": page, "orderby": "name", "desc": "false"})
+        assert response.status_code == 200 and response.json()["retcode"] == 0
+        data = response.json()["data"]
+        assert data["total"] == 32
+        assert [row["id"] for row in data["mcp_servers"]] == expected
+        assert all("headers" not in row for row in data["mcp_servers"])
+    data = client.get(path, params={"mcp_ids": [ids[0], ids[-1]], "keywords": "entry"}).json()["data"]
+    assert data["total"] == 1 and data["mcp_servers"][0]["id"] == ids[0]
+    for query in ("page_size=0", "page_size=101", "page=1&page=2", "orderby=headers"):
+        assert client.get(path + "?" + query).status_code == 422
+    auth = client.app.dependency_overrides.pop(async_current_user)
+    try:
+        assert client.get(path).status_code == 401
+    finally:
+        client.app.dependency_overrides[async_current_user] = auth
+    assert inventory() == before

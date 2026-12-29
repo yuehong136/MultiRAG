@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -140,20 +140,18 @@ async def list_mcp(
     keywords: str = Query(""),
     page: PageQuery = 1,
     page_size: PageSizeQuery = 30,
-    orderby: str = Query("create_time"),
+    orderby: Literal["id", "name", "server_type", "url", "create_time", "update_time", "create_date", "update_date"] = Query("create_time"),
     desc: bool = Query(True),
     mcp_ids: Annotated[list[str] | None, Query()] = None,
     mcp_id: str = Query(""),
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
-):
+) -> JSONResponse:
     ids = _normalize_mcp_ids(mcp_ids, mcp_id)
     try:
-        servers = await db.run_sync(  # TODO(async-phase4)
-            lambda session: MCPServerService.get_servers(session, user.id, ids, 0, 0, orderby, desc, keywords) or []
+        servers, total = await db.run_sync(  # TODO(async-phase4)
+            lambda session: MCPServerService.get_servers(session, user.id, ids, page, page_size, orderby, desc, keywords)
         )
-        total = len(servers)
-        servers = servers[(page - 1) * page_size : page * page_size]
         return get_json_result(data={"mcp_servers": servers, "total": total})
     except Exception as error:
         return server_error_response(error)
