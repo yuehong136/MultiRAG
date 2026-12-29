@@ -10,8 +10,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Document, Knowledgebase, PipelineOperationLog, Task, UserCanvas
+from api.db.services.document_service import DocumentService
 from api.db.services.task_service import TaskService
 from common import settings
+from common.constants import TaskStatus
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.document_ingest import evidence, index_snapshot, post, source, tasks
 from tests.support.document_ingest import ingest_api as ingest_api
@@ -46,6 +48,23 @@ def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], mon
             assert texts == ["ok"]
             return [[1.0] * 768], 0
 
+    terminal_reads: list[tuple[Any, ...]] = []
+    publish = TaskService.update_progress
+
+    def observe(db: Session, task_id: str, info: dict[str, Any]) -> Any:
+        if info.get("progress") == 1:
+            # Stop on the writer's side of the visibility boundary. A poller using
+            # its own connection must see final counts, but no finished document.
+            with Session(env["engine"]) as reader:
+                reader.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
+                DocumentService._sync_progress(reader, [{"id": doc_id}], strict=True)
+                doc = reader.get_one(Document, doc_id)
+                dataset = reader.get_one(Knowledgebase, env["kb"])
+                task_row = reader.get_one(Task, task_id)
+                terminal_reads.append((doc.run, task_row.progress, doc.chunk_num, doc.token_num, dataset.chunk_num, dataset.token_num, set(task_row.chunk_ids.split())))
+        return publish(db, task_id, info)
+
+    monkeypatch.setattr(TaskService, "update_progress", observe)
     monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
     monkeypatch.setattr(worker, "LLMBundle", lambda *args, **kwargs: Encoder())
     monkeypatch.setattr(Pipeline, "run", pipeline_output)
@@ -60,11 +79,17 @@ def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], mon
     assert sorted(row["content_with_weight"] for row in rows) == ["x", "y", "z"]
     ids = {row["pk"] for row in rows}
     assert len(ids) == 3 and all(ids)
+    assert len(terminal_reads) == 1
+    run, progress, *counts = terminal_reads[0]
+    assert run == TaskStatus.RUNNING.value and 0 <= progress < 1
+    assert counts == [3, 17, 3, 17, ids]
     with Session(env["engine"]) as db:
+        DocumentService._sync_progress(db, [{"id": doc_id}], strict=True)
         doc, kb, task_row = db.get(Document, doc_id), db.get(Knowledgebase, env["kb"]), db.get(Task, task_id)
         assert doc is not None and kb is not None and task_row is not None
         assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (3, 17, 3, 17)
         assert task_row.progress == 1 and set(task_row.chunk_ids.split()) == ids
+        assert doc.run == TaskStatus.DONE.value and doc.progress == 1
     evidence(env, "distinct-pipeline-chunks", {"chunks": sorted(ids), "tokens": 17})
 
 

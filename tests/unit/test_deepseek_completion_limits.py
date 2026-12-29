@@ -61,7 +61,8 @@ async def test_deepseek_compiler_and_chat_limits_on_wire(monkeypatch: pytest.Mon
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     model = ChatModel["DeepSeek"]("fixture", name, "https://fixture.invalid/v1", provider="DeepSeek", max_retries=0)
     compiled = knowledge_compile_gen_conf(SimpleNamespace(llm_name=name), {"max_tokens": 128, "temperature": 0.2})
-    options = [(compiled, {}), ({"max_tokens": 37}, {}), ({"max_completion_tokens": 39}, {"max_tokens": 33}), ({}, {})]
+    zero = dict.fromkeys(("temperature", "top_p", "presence_penalty", "frequency_penalty"), 0)
+    options = [(compiled, {}), ({"max_tokens": 37}, {}), ({"max_completion_tokens": 39}, {"max_tokens": 33}), ({}, {}), ({**zero, "max_tokens": 0, "unsupported": True}, {})]
     original = deepcopy(options)
     for conf, kwargs in options:
         history = [{"role": "user", "content": "ok"}]
@@ -71,8 +72,11 @@ async def test_deepseek_compiler_and_chat_limits_on_wire(monkeypatch: pytest.Mon
         else:
             assert (await model.async_chat("", history, conf, **kwargs))[0] == "OK"
     assert options == original
-    assert [entry.get("max_tokens") for entry in calls] == [32768, 37, 39, None]
+    assert [entry.get("max_tokens") for entry in calls] == [32768, 37, 39, None, None]
     assert all("max_completion_tokens" not in entry for entry in calls)
     assert calls[0]["thinking"] == {"type": "disabled"}
     assert calls[0]["temperature"] == 0.2
+    assert zero.keys().isdisjoint(calls[3])
+    assert zero.items() <= calls[4].items()
+    assert {"unsupported", "max_tokens"}.isdisjoint(calls[4])
     assert all("thinking" not in entry for entry in calls[1:])
