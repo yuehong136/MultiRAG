@@ -245,3 +245,27 @@ async def test_token_chapters_and_child_position_slices(graph: Graph) -> None:
     assert all(item["tk_nums"] == num_tokens_from_string(item["text"]) for item in rows)
     assert rows[0]["page_num_int"] == [1, 2] and rows[1]["page_num_int"] == [3, 4]
     assert len(source[0]["positions"]) == 4
+
+
+@pytest.mark.parametrize("fmt", ["text", "markdown", "json", "chunks"])
+@pytest.mark.parametrize(
+    ("separator", "delimiters", "intact"),
+    [("\r\n", None, True), ("\n", ["\n"], True), ("END", ["END"], True), ("END", ["OTHER"], False), ("。", [], True), ("。", None, False)],
+)
+async def test_token_budget_prefers_configured_boundaries(graph: Graph, fmt: str, separator: str, delimiters: list[str] | None, intact: bool) -> None:
+    sentences = [f"Sentence {i:02d} alpha beta gamma delta epsilon zeta eta theta iota kappa{' detail' * (i % 5)}." for i in range(30)]
+    text = separator.join(sentences)
+    settings = TokenChunkerParam()
+    settings.chunk_token_size = 128
+    if delimiters is not None:
+        settings.delimiters = delimiters
+    settings.check()
+    assert num_tokens_from_string(text) > 128
+    payload = text if fmt in {"text", "markdown"} else [{"text": text}]
+    result = await TokenChunker(graph, "soft", settings).invoke(name="source.txt", output_format=fmt, **{fmt: payload})
+    assert "_ERROR" not in result
+    bodies = [row["text"] for row in result["chunks"]]
+    assert 1 < len(bodies) < len(sentences)
+    assert "".join(bodies) == text.replace("\r\n", "\n")
+    assert all(0 < num_tokens_from_string(body) <= 128 for body in bodies)
+    assert all(sum(sentence in body for body in bodies) == 1 for sentence in sentences) is intact
