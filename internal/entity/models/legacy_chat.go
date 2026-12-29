@@ -63,13 +63,13 @@ func thinkingChatBody(name string, messages []Message, config *ChatConfig, strea
 // Decoder state is local to one HTTP response. Providers that stream tool IDs
 // in fragments opt in without weakening the single-ID check on other drivers.
 type legacyChatDecoder struct {
-	compatible    *openAIChatDriver
-	fragmentedIDs bool
-	boundTools    map[string]bool
-	strictUsage   bool
-	usageParser   func(json.RawMessage) (*TokenUsage, error)
-	requestID     string
-	beforeDone    func(hasCalls bool) error
+	compatible      *openAIChatDriver
+	fragmentedIDs   bool
+	boundTools      map[string]bool
+	strictUsage     bool
+	usageParser     func(json.RawMessage) (*TokenUsage, error)
+	reasoningParser func(content, reasoning *string) *string
+	requestID       string
 }
 
 func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) {
@@ -313,11 +313,6 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		} else if !receivedAnswer {
 			return fmt.Errorf("model stream returned no text answer")
 		}
-		if d.beforeDone != nil {
-			if err := d.beforeDone(len(result) > 0); err != nil {
-				return err
-			}
-		}
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
@@ -435,6 +430,9 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 					if json.Unmarshal(raw, &text) != nil {
 						return fmt.Errorf("invalid model stream content")
 					}
+				}
+				if d.compatible == nil && d.reasoningParser != nil {
+					delta.Reasoning = d.reasoningParser(delta.Reasoning, delta.RouterReasoning)
 				}
 				if delta.Reasoning != nil {
 					thought = *delta.Reasoning + thought

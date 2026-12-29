@@ -12,6 +12,7 @@ type N1NModel struct{ *openAIChatDriver }
 
 func NewN1NModel(urls map[string]string, suffix URLSuffix) *N1NModel {
 	d := newOpenAIChatDriver(urls, suffix, "n1n", n1nChatBody)
+	d.parser = OpenAIParserConfig
 	d.strictDiscovery, d.streamIdleTimeout = true, 60*time.Second
 	d.strictStream = true
 	d.httpClient.CheckRedirect = rejectModelRedirect

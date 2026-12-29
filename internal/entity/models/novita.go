@@ -14,6 +14,7 @@ type NovitaModel struct{ *openAIChatDriver }
 
 func NewNovitaModel(urls map[string]string, suffix URLSuffix) *NovitaModel {
 	d := newOpenAIChatDriver(urls, suffix, "NovitaAI", novitaChatBody)
+	d.parser = OpenAIParserConfig
 	d.inlineThink = true
 	d.waitForStreamEOF = true
 	return &NovitaModel{d}

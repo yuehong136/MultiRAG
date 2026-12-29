@@ -17,7 +17,7 @@ type OpenRouterModel struct{ *openAIChatDriver }
 
 func NewOpenRouterModel(baseURL map[string]string, suffix URLSuffix) *OpenRouterModel {
 	driver := newOpenAIChatDriver(baseURL, suffix, "openrouter", openRouterChatBody)
-	driver.openRouterReasoning = true
+	driver.parser = OpenRouterParserConfig
 	return &OpenRouterModel{driver}
 }
 
@@ -25,9 +25,6 @@ func openRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	body, err := openAIChatBody(name, messages, config, stream)
 	if err != nil {
 		return nil, err
-	}
-	if stream {
-		body["stream_options"] = map[string]bool{"include_usage": true}
 	}
 	delete(body, "reasoning_effort")
 	history := make([]map[string]any, len(messages))

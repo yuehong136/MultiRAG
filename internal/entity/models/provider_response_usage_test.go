@@ -40,6 +40,12 @@ func TestProviderLocalChatResponsesExposeUsage(t *testing.T) {
 				u.TotalTokens = 1
 				u.Reported = true
 				response, err := query(`{"id":"sample-credential","choices":[{"message":{"content":"answer"}}],"usage":`+raw+"}", &u)
+				if p != "jina" && strings.Contains(raw, "prompt_tokens") {
+					if err == nil || response != nil || u.Reported || u.RequestID != "" || u.TotalTokens != 0 {
+						t.Fatalf("malformed usage accepted: %s %v %+v", raw, err, u)
+					}
+					continue
+				}
 				real := raw == `{"total_tokens":0}`
 				if err != nil || response == nil || response.Usage != nil != real || u.Reported != real || u.RequestID != "" || u.TotalTokens != 0 {
 					t.Fatalf("%s %v %+v", raw, err, u)

@@ -17,12 +17,10 @@
 package models
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"strings"
 
@@ -30,198 +28,39 @@ import (
 )
 
 // GiteeModel implements ModelDriver for Gitee
-type GiteeModel struct {
-	BaseURL    map[string]string
-	URLSuffix  URLSuffix
-	httpClient *http.Client // Reusable HTTP client with connection pool
+type GiteeModel struct{ *openAIChatDriver }
+
+func NewGiteeModel(urls map[string]string, suffix URLSuffix) *GiteeModel {
+	d := newOpenAIChatDriver(urls, suffix, "GiteeAI", giteeChatBody)
+	d.parser = OpenAIParserConfig
+	d.inlineThink, d.trimReasoning, d.fragmentedToolIDs = true, true, true
+	d.strictStream, d.terminalWithoutDelta, d.rejectNonzeroCode = true, true, true
+	return &GiteeModel{d}
 }
 
-// NewGiteeModel creates a new Gitee model instance
-func NewGiteeModel(baseURL map[string]string, urlSuffix URLSuffix) *GiteeModel {
-	return &GiteeModel{
-		BaseURL:    maps.Clone(baseURL),
-		URLSuffix:  urlSuffix,
-		httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
-	}
-}
-
-func (m *GiteeModel) Name() string {
-	return "GiteeAI"
-}
-
-func (m *GiteeModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	apiConfig = apiConfig.withContext(ctx)
-
-	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
-	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
-	defer cancelCall()
-	if strings.TrimSpace(modelName) == "" {
+func giteeChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("model is required")
 	}
-	reqBody, err := thinkingChatBody(modelName, messages, chatModelConfig, false)
-	if err != nil {
-		return nil, err
+	body, err := thinkingChatBody(name, messages, config, stream)
+	if !stream {
+		delete(body, "do_sample")
 	}
-	delete(reqBody, "do_sample")
-	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
-		return nil, fmt.Errorf("API key is nil")
-	}
-
-	baseURL, err := resolveModelBaseURL(m.BaseURL, apiConfig.Region)
-	if err != nil {
-		return nil, err
-	}
-	if m.URLSuffix.Chat == "" {
-		return nil, fmt.Errorf("chat endpoint is missing")
-	}
-	url := joinModelURL(baseURL, m.URLSuffix.Chat)
-
-	modelClass := chatModelClass(modelName, chatModelConfig)
-	if (modelClass == "qwen" || modelClass == "glm") && m.URLSuffix.AsyncChat != "" {
-		url = joinModelURL(baseURL, m.URLSuffix.AsyncChat)
-	}
-
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(requestContext(apiConfig), "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*apiConfig.APIKey))
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
-	}
-	response, err := decodeLegacyChatWithTools(resp.Body, chatModelConfig != nil && chatModelConfig.Tools != nil)
-	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	thinking, answer := GetThinkingAndAnswer(&modelClass, response.Answer)
-	if response.ReasoningContent != nil && *response.ReasoningContent != "" {
-		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
-		thinking, answer = &reason, response.Answer
-	}
-	if len(response.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") {
-		return nil, fmt.Errorf("model chat response has no text answer")
-	}
-	response.Answer, response.ReasoningContent = answer, thinking
-	return response, nil
+	return body, err
 }
 
-func (m *GiteeModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	apiConfig = apiConfig.withContext(ctx)
-
-	results := resetToolStream(chatModelConfig, modelUsage)
-	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
-	defer cancelCall()
-	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
-		return fmt.Errorf("message or API key is nil")
+// Only the synchronous Qwen and GLM requests use the separate endpoint.
+// Select it on a request-local copy so parallel streams keep their URL.
+func (m *GiteeModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, cfg *ChatConfig, usage *common.ModelUsage) (*ChatResponse, error) {
+	d := *m.openAIChatDriver
+	d.inlineThink, d.splitReasoning = false, true
+	class := chatModelClass(name, cfg)
+	if (class == "qwen" || class == "glm") && d.URLSuffix.Chat != "" && d.URLSuffix.AsyncChat != "" {
+		instance := *d.DummyModel
+		instance.URLSuffix.Chat = d.URLSuffix.AsyncChat
+		d.DummyModel = &instance
 	}
-	if strings.TrimSpace(modelName) == "" {
-		return fmt.Errorf("model is required")
-	}
-	reqBody, err := thinkingChatBody(modelName, messages, chatModelConfig, true)
-	if err != nil {
-		return err
-	}
-	baseURL, err := resolveModelBaseURL(m.BaseURL, apiConfig.Region)
-	if err != nil {
-		return err
-	}
-	reqBody["stream_options"] = map[string]bool{"include_usage": true}
-	if m.URLSuffix.Chat == "" {
-		return fmt.Errorf("chat endpoint is missing")
-	}
-	url := joinModelURL(baseURL, m.URLSuffix.Chat)
-
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(requestContext(apiConfig), "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*apiConfig.APIKey))
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
-	}
-
-	// Reuse the incremental splitter so tags split across provider chunks do
-	// not leak into the answer. Only visible text or a valid tool call can complete it.
-	extractor := &novitaThinkExtractor{}
-	receivedAnswer := false
-	emit := func(content, reasoning string) error {
-		if err := requestContext(apiConfig).Err(); err != nil {
-			return err
-		}
-		if reasoning != "" {
-			if err := sender(nil, &reasoning); err != nil {
-				return err
-			}
-		}
-		if content != "" {
-			if err := sender(&content, nil); err != nil {
-				return err
-			}
-			receivedAnswer = receivedAnswer || strings.TrimSpace(content) != ""
-		}
-		return nil
-	}
-	decoder := legacyChatDecoder{fragmentedIDs: true, beforeDone: func(hasCalls bool) error {
-		if tail := extractor.Flush(); tail != nil {
-			if err := emit(tail.content, tail.reasoning); err != nil {
-				return err
-			}
-		}
-		if !receivedAnswer && !hasCalls {
-			return fmt.Errorf("model stream returned no text answer")
-		}
-		return nil
-	}}
-	return decoder.stream(resp.Body, apiConfig, false, func(content, reasoning *string) error {
-		if reasoning != nil {
-			if err := emit("", *reasoning); err != nil {
-				return err
-			}
-		}
-		if content == nil {
-			return nil
-		}
-		if *content == "[DONE]" {
-			return sender(content, nil)
-		}
-		for _, segment := range extractor.Feed(*content) {
-			if err := emit(segment.content, segment.reasoning); err != nil {
-				return err
-			}
-		}
-		return nil
-	}, results, modelUsage)
+	return d.ChatWithMessages(ctx, name, messages, api, cfg, usage)
 }
 
 // Embed returns indexed embeddings for a list of texts
