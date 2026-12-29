@@ -384,7 +384,8 @@ func startServer(ctx context.Context, config *serverconfig.Snapshot, name string
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	store := engine.Get()
 	if store != nil {
-		tool.SetRetrievalService(tool.NewNLPRetrievalAdapterFromDeps(store))
+		tool.SetRetrievalService(service.NewCanvasRetrieval(store))
+		defer tool.SetRetrievalService(nil)
 		nav.SetNavService(service.NewDatasetNavigation(dao.DB, store))
 		defer nav.SetNavService(nil)
 	}
