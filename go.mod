@@ -38,6 +38,7 @@ require (
 	github.com/iromli/go-itsdangerous v0.0.0-20220223194502-9c8bef8dac6a
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/kaptinlin/jsonrepair v0.4.8
+	github.com/larksuite/oapi-sdk-go/v3 v3.9.9
 	github.com/lib/pq v1.10.9
 	github.com/milvus-io/milvus/client/v2 v2.6.2
 	github.com/minio/minio-go/v7 v7.0.99
