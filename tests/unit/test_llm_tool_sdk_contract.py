@@ -275,6 +275,7 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("Tencent Hunyuan", "deepseek-v3.2", id="Tencent-Hunyuan"),
         pytest.param("Jiekou.AI", "deepseek-v4-flash", id="Jiekou.AI"),
         pytest.param("LongCat", "LongCat-2.0-Preview", id="LongCat"),
+        pytest.param("LongCat", "LongCat-2.0", id="LongCat-2.0"),
         pytest.param("Mistral", "codestral-latest", id="Mistral"),
         pytest.param("n1n", "claude-sonnet-4-6", id="n1n"),
         pytest.param("NovitaAI", "deepseek/deepseek-v4-pro", id="NovitaAI"),
@@ -355,7 +356,7 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
-        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com", "GreenPT"}:
+        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com", "GreenPT", "LongCat"}:
             assert loopback_llm.authorized == [True, True]
             assert loopback_llm.paths == ["/v1/chat/completions"] * 2
             assert [body["model"] for body in loopback_llm.requests] == [model_name] * 2
