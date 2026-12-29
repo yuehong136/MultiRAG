@@ -184,23 +184,30 @@ func (c claim) fenced(ctx context.Context, db *gorm.DB, fn func(*gorm.DB, *entit
 	})
 }
 
+func (w writer) restorePending(ctx context.Context, kb *entity.Knowledgebase, key scope, job entity.KnowledgeCompileJob) error {
+	old, err := manifest(key, job.Published)
+	if err != nil {
+		return err
+	}
+	pending, err := manifest(key, job.Pending)
+	if err != nil {
+		return err
+	}
+	if err := w.put(ctx, kb, difference(old, pending)); err != nil {
+		return err
+	}
+	if err := w.remove(ctx, kb, difference(pending, old)); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (w writer) recover(ctx context.Context, db *gorm.DB, c claim) error {
 	return c.fenced(ctx, db, func(tx *gorm.DB, kb *entity.Knowledgebase, job entity.KnowledgeCompileJob) error {
 		if job.PendingRevision == 0 {
 			return nil
 		}
-		old, err := manifest(c.scope, job.Published)
-		if err != nil {
-			return err
-		}
-		pending, err := manifest(c.scope, job.Pending)
-		if err != nil {
-			return err
-		}
-		if err := w.put(ctx, kb, difference(old, pending)); err != nil {
-			return err
-		}
-		if err := w.remove(ctx, kb, difference(pending, old)); err != nil {
+		if err := w.restorePending(ctx, kb, c.scope, job); err != nil {
 			return err
 		}
 		return updated(c.owned(tx).Updates(map[string]any{"pending": "[]", "pending_revision": 0}))
