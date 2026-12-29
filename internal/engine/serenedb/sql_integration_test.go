@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"multirag/internal/engine/types"
 )
 
 func TestSereneDBTableAnswers(t *testing.T) {
@@ -46,6 +47,14 @@ func TestSereneDBTableAnswers(t *testing.T) {
 	rows, err = e.RunSQL(ctx, table, "SELECT json_extract_string(chunk_data, 'cost') AS amount FROM "+table+" WHERE doc_id='d1'", []string{"one"}, "json")
 	if err != nil || len(rows) != 1 || fmt.Sprint(rows[0]["amount"]) != "5" {
 		t.Fatal("JSON", rows, err)
+	}
+	scoped, err := types.DialogSelect("SELECT SUM(CAST(json_extract_string(chunk_data, 'cost') AS DECIMAL(18,4))) AS total FROM "+table+" WHERE doc_id = 'd2' OR kb_id = 'one'", table, []string{"one"}, []string{"d1"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err = e.RunSQL(ctx, table, scoped, []string{"one"}, "json")
+	if err != nil || len(rows) != 1 || strings.TrimRight(strings.TrimRight(fmt.Sprint(rows[0]["total"]), "0"), ".") != "5" {
+		t.Fatal("scoped decimal", rows, err)
 	}
 	if _, err = e.RunSQL(ctx, table, "SELECT missing FROM "+table, []string{"one"}, "json"); err == nil {
 		t.Fatal("query error lost")

@@ -427,8 +427,7 @@ func TestExtractSourceColumnIndexes(t *testing.T) {
 	}
 }
 
-// TestBuildChunkFetchSQL verifies the WHERE-clause extraction and SQL
-// construction at dialog_service.py:1321-1331.
+// TestBuildChunkFetchSQL checks that only predicates survive the citation projection.
 func TestBuildChunkFetchSQL(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -441,33 +440,28 @@ func TestBuildChunkFetchSQL(t *testing.T) {
 			name:      "WHERE + GROUP BY (extracts up to GROUP BY)",
 			sql:       "select count(*) from t where x = 1 group by y",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
 			name:      "WHERE only, single KB, no limit",
 			sql:       "select * from t where x = 1",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
 			name:      "WHERE only, multi KB adds kb_id column",
 			sql:       "select * from t where x = 1",
 			multiKB:   true,
-			wantSQL:   "select doc_id, docnm_kwd, kb_id from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd", "kb_id" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
-			// Python's regex is non-greedy, so WHERE-clause extraction
-			// stops at the first occurrence of ORDER BY / LIMIT / GROUP BY.
-			// Python's subsequent SQL string is then
-			// "select doc_id, ... from t where {where}", which DROPS
-			// the order by / limit suffixes. Go matches this behavior.
 			name:      "WHERE + ORDER BY + LIMIT 5 (suffixes dropped, no extra limit)",
 			sql:       "select * from t where x = 1 order by y limit 5",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
@@ -478,19 +472,17 @@ func TestBuildChunkFetchSQL(t *testing.T) {
 			wantFound: false,
 		},
 		{
-			// Python's f-string emits a literal lowercase "where";
-			// the original case from the input is NOT preserved.
 			name:      "case-insensitive where (output uses lowercase where)",
 			sql:       "select * from t WHERE x = 1",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
 			name:      "Infinity expectedCol is docnm (not _kwd)",
 			sql:       "select * from t where x = 1",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 	}
@@ -624,7 +616,7 @@ func TestFetchAggregateChunks_SkipsInfinityMultiKB(t *testing.T) {
 // TestFetchAggregateChunks_SingleKBSuccess verifies the secondary fetch
 // path populates chunks and doc_aggs correctly.
 func TestFetchAggregateChunks_SingleKBSuccess(t *testing.T) {
-	chunksSQL := "select doc_id, docnm_kwd from t where x = 1 limit 20"
+	chunksSQL := `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`
 	sqlEngine := &sqlFakeEngine{
 		engineType: "elasticsearch",
 		rowsBySQL: map[string][]map[string]interface{}{
@@ -758,7 +750,7 @@ func TestBuildSQLReference_AggregateMissingSourceColumnsSecondaryFetch(t *testin
 	rows := []map[string]interface{}{
 		{"count": 42.0, "label": "total"},
 	}
-	chunksSQL := "select doc_id, docnm_kwd from t where x = 1 limit 20"
+	chunksSQL := `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`
 	sqlEngine := &sqlFakeEngine{
 		engineType: "elasticsearch",
 		rowsBySQL: map[string][]map[string]interface{}{
@@ -856,7 +848,7 @@ func TestBuildSQLReference_ISOTimestampStripped(t *testing.T) {
 
 func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
 	kb := &entity.Knowledgebase{ID: "11111111111111111111111111111111", TenantID: "22222222222222222222222222222222"}
-	for _, engineType := range []serverconfig.EngineType{"elasticsearch", "infinity"} {
+	for _, engineType := range []serverconfig.EngineType{"elasticsearch", "infinity", "serenedb"} {
 		t.Run(string(engineType), func(t *testing.T) {
 			var rows []map[string]interface{}
 			expected := "multirag_" + kb.TenantID
@@ -877,7 +869,7 @@ func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
 			name, key := "sql-test", "test"
 			model := models.NewChatModel(models.NewOpenAIModel(map[string]string{"default": peer.URL}, models.URLSuffix{Chat: "chat"}), &name, &models.APIConfig{APIKey: &key, Context: t.Context()})
 			run := func() (map[string]interface{}, error) {
-				return pipeline.useSQL(t.Context(), &entity.Chat{TenantID: "dialog-owner"}, []*entity.Knowledgebase{kb}, "How many rows are in the table?", model, map[string]interface{}{"name": "name"}, true)
+				return pipeline.useSQL(t.Context(), &entity.Chat{TenantID: "dialog-owner"}, []*entity.Knowledgebase{kb}, "How many rows are in the table?", model, map[string]interface{}{"name": "name"}, true, nil)
 			}
 			if out, err := run(); err != nil || out != nil {
 				t.Fatal("empty SQL must fall back", out, err)
