@@ -288,6 +288,8 @@ constraint-dependencies = [
     "sentence-transformers==5.6.0",
     # Keep the transitive runtime on the same fresh index as its wrapper.
     "fastmcp-slim>=4.2.11,<5",
+    # Enforce the transport floor for google-api-python-client and google-auth-httplib2.
+    "httplib2>=0.32.0",
     # Keep the parser and sanitizer used by readability-lxml above their fixed floors.
     "lxml>=6.1.1",
     "lxml-html-clean>=0.4.5",

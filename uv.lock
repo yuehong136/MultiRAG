@@ -15,6 +15,7 @@ constraints = [
     { name = "accelerate", git = "https://github.com/huggingface/accelerate?rev=a35af225361fe0097900680e850c84bae97340b7" },
     { name = "datasets", specifier = ">=5.0.1,<6.0.0" },
     { name = "fastmcp-slim", specifier = ">=4.2.11,<5", index = "https://pypi.org/simple" },
+    { name = "httplib2", specifier = ">=0.32.0" },
     { name = "lxml", specifier = ">=6.1.1" },
     { name = "lxml-html-clean", specifier = ">=0.4.5" },
     { name = "nltk", specifier = ">=3.10.0" },
