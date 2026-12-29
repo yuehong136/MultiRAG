@@ -292,6 +292,7 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("Upstage", "solar-mini", id="Upstage"),
         pytest.param("xAI", "grok-3", id="xAI"),
         pytest.param("XunFei Spark", "spark-x", id="XunFei-Spark"),
+        pytest.param("XunFei Spark", "spark-x2.5-1.7b", id="XunFei-MaaS"),
         pytest.param("GPUStack", "local-chat", id="GPUStack"),
         pytest.param("HuggingFace", "local-chat", id="HuggingFace"),
         pytest.param("LM-Studio", "local-chat", id="LM-Studio"),
@@ -325,8 +326,8 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
 
     monkeypatch.setattr(TenantLLMService, "increase_usage_by_id_async", classmethod(record))
     credential = json.dumps({"api_key": "controlled-key", "endpoint_id": "ep-ark-test"}) if factory == "VolcEngine" else "controlled-key"
-    if factory == "XunFei Spark":
-        credential = json.dumps({"spark_api_password": "controlled-key", "spark_api_secret": "never-forward"})
+    if factory == "XunFei Spark" and model_name == "spark-x":
+        credential = json.dumps({"spark_app_id": "fixture", "spark_api_key": "speech", "spark_api_password": "controlled-key", "spark_api_secret": "never-forward"})
     url = loopback_llm.url.removesuffix("/v1") if factory == "HuaweiCloud" else loopback_llm.url
     config = {"id": 17, "llm_name": model_name, "llm_factory": factory, "mdl_type": "chat", "api_key": credential, "api_base": url, "is_tools": True}
     bundle = LLMBundle(db, "controlled-tenant", config, max_retries=0, max_rounds=1)
@@ -347,7 +348,9 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
     try:
         history = [{"role": "user", "content": "hello"}]
         mode = "enabled" if stream else "disabled"
-        conf = {"thinking": mode} if factory in {"HuaweiCloud", "Qiniu"} else {}
+        conf: dict[str, Any] = {"thinking": mode} if factory in {"HuaweiCloud", "Qiniu", "XunFei Spark"} else {}
+        if model_name == "spark-x2.5-1.7b":
+            conf["max_tokens"] = 37
         if stream:
             parts = [part async for part in bundle.async_chat_streamly("", history, conf)]
             answer = "".join(parts)
@@ -365,6 +368,11 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
             assert loopback_llm.authorized == [True, True]
             assert loopback_llm.paths == ["/v1/chat/completions"] * 2
             assert [body["model"] for body in loopback_llm.requests] == [model_name] * 2
+        if factory == "XunFei Spark":
+            for body in loopback_llm.requests:
+                assert body["thinking"] == {"type": mode}
+                if model_name == "spark-x2.5-1.7b":
+                    assert body["max_completion_tokens"] == 37 and "max_tokens" not in body
         if factory in {"HuaweiCloud", "Qiniu"}:
             for body in loopback_llm.requests:
                 if model_name == "DeepSeek-V3":

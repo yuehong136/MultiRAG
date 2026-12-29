@@ -1478,46 +1478,41 @@ class ReplicateChat(Base):
 
 class SparkChat(Base):
     _FACTORY_NAME = "XunFei Spark"
+    _maas_endpoint = "https://maas-api.cn-huabei-1.xf-yun.com/v2"
+    _spark_endpoint = "https://spark-api-open.xf-yun.com"
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        if not isinstance(key, str) or not key.strip() or key.lstrip().startswith("["):
+            raise ValueError("Spark requires a single API key")
         if key.lstrip().startswith("{"):
             try:
                 payload = json.loads(key)
             except ValueError:
-                raise ValueError("Invalid Spark credential bundle") from None
-            key = payload.get("spark_api_password") if isinstance(payload, dict) else None
-        if not isinstance(key, str) or not key.strip():
-            raise ValueError("Spark requires an API password")
-        key = key.strip()
-        default = "https://spark-api-open.xf-yun.com/v1"
-        base_url = (base_url or default).rstrip("/")
-        self._use_x2_for_tools = model_name == "spark-x" and base_url == default
-        if model_name == "spark-x":
-            if base_url == default:
-                base_url = "https://spark-api-open.xf-yun.com/v2"
-            super().__init__(key, model_name, base_url, **kwargs)
-            return
-        model2version = {
-            "Spark-Max": "generalv3.5",
-            "Spark-Max-32K": "max-32k",
-            "Spark-Lite": "lite",
-            "Spark-Pro": "generalv3",
-            "Spark-Pro-128K": "pro-128k",
-            "Spark-4.0-Ultra": "4.0Ultra",
-        }
-        version2model = {v: k for k, v in model2version.items()}
-        assert model_name in model2version or model_name in version2model, f"The given model name is not supported yet. Support: {list(model2version.keys())}"
-        if model_name in model2version:
-            model_version = model2version[model_name]
-        else:
-            model_version = model_name
-        super().__init__(key, model_version, base_url, **kwargs)
+                raise ValueError("Invalid Spark speech credentials") from None
+            required = ("spark_app_id", "spark_api_key", "spark_api_secret", "spark_api_password")
+            if not isinstance(payload, dict) or not all(isinstance(payload.get(field), str) and payload[field].strip() for field in required):
+                raise ValueError("Spark requires an updated API key or complete speech credentials")
+            key = payload["spark_api_password"]
+        endpoint = (base_url or self._maas_endpoint).rstrip("/")
+        retired = {"Spark-Max", "Spark-Max-32K", "Spark-Pro", "Spark-Pro-128K", "Spark-Lite", "Spark-4.0-Ultra"}
+        if model_name in retired or (endpoint in {self._maas_endpoint, self._maas_endpoint.removesuffix("/v2")} and not model_name.startswith("spark-x2.")):
+            raise ValueError("Spark requires the current model ID and its authorized endpoint")
+        self._use_x2_for_tools = model_name == "spark-x" and endpoint == self._spark_endpoint
+        if self._use_x2_for_tools:
+            endpoint += "/v2"
+        super().__init__(key.strip(), model_name, endpoint, **kwargs)
+
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        conf = super()._clean_conf(gen_conf)
+        if self.model_name.startswith("spark-x2.") and gen_conf.get("max_tokens"):
+            conf["max_completion_tokens"] = gen_conf["max_tokens"]
+        if mode := thinking_type_from_config(gen_conf):
+            conf["extra_body"] = {"thinking": {"type": mode}}
+        return conf
 
     def _tool_client(self) -> AsyncOpenAI:
-        # X1.5 and X2 share the same model name. Keep explicitly configured
-        # endpoints and non-tool calls on the exact transport the user selected.
         if self._use_x2_for_tools:
-            return self.async_client.with_options(base_url="https://spark-api-open.xf-yun.com/x2")
+            return self.async_client.with_options(base_url=self._spark_endpoint + "/x2")
         return self.async_client
 
 

@@ -473,6 +473,11 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
     paths = {name: private / name for name in ("owner.token", "foreign.token", "forms.json", "readback.json", "descriptor.json")}
     forms = [
         {
+            "provider": "XunFei Spark",
+            "instanceName": "form-spark",
+            "values": {"apiKey": "controlled-spark", "baseUrl": base + "/spark/v2"},
+        },
+        {
             "provider": "VolcEngine",
             "instanceName": "form-volc-first",
             "values": {
@@ -559,7 +564,10 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
         owned.append(paths["readback.json"])
         result = _consumer(checkout, paths["descriptor.json"], "owner", evidence, journal, script)
         assert result["emptyCandidateStatuses"] == [400, 400]
-        assert len(calls) == 12
+        assert len(calls) == 14
+        spark = [call for call in calls if call["path"] == "/spark/v2/chat/completions"]
+        assert len(spark) == 2 and {call["model"] for call in spark} == {"spark-x2.5-1.7b"}
+        assert {call["authSHA256"] for call in spark} == {hashlib.sha256(b"Bearer controlled-spark").hexdigest()}
         assert [call["path"] for call in calls if call["path"].startswith("/somark/")] == ["/somark/parse/async", "/somark/parse/async_check"] * 2
         for call in calls:
             if call["path"] == "/somark/parse/async":
@@ -587,7 +595,11 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
                 instance = reader.get(TenantModelInstance, model.instance_id)
                 provider = reader.get(TenantModelProvider, model.provider_id)
                 assert provider is not None and provider.tenant_id == env["owners"][0]
-                assert model.max_tokens == 0 and model.is_tools is False
+                if form["provider"] == "XunFei Spark":
+                    assert instance.api_key == "controlled-spark" and instance.base_url == base + "/spark/v2"
+                    assert model.max_tokens == 128000 and model.is_tools is True and model.model_name == "spark-x2.5-1.7b"
+                else:
+                    assert model.max_tokens == 0 and model.is_tools is False
                 assert model.model_types == form["candidate"]["custom_model"]["model_types"]
                 assert hashlib.sha256(instance.api_key.encode()).hexdigest() == form["credentialSHA256"]
                 if form["provider"] == "SoMark":
