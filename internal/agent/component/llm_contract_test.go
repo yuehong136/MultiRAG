@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"multirag/internal/agent/canvas"
+	"multirag/internal/agent/chat"
 	"multirag/internal/agent/runtime"
 )
 
@@ -183,5 +184,32 @@ func TestLLM_PenaltiesReachConfiguredInvoker(t *testing.T) {
 	_, err = node.Invoke(WithChatInvoker(t.Context(), stub), nil, map[string]any{"presence_penalty": 0.0})
 	if err != nil || stub.captured == nil || stub.captured.PresencePenalty == nil || *stub.captured.PresencePenalty != 0 || stub.captured.FrequencyPenalty == nil || *stub.captured.FrequencyPenalty != 0.6 {
 		t.Fatal("sampling settings lost", err)
+	}
+}
+
+func TestLLMSharedPlanningUsesAuthorizedModel(t *testing.T) {
+	input := []schema.Message{{Role: schema.User, Content: "plan"}}
+	if _, err := chat.Complete(t.Context(), nil, "selected", input, 128); !errors.Is(err, ErrNotImplemented) {
+		t.Fatal("missing request authorization", err)
+	}
+	ctx := WithModelResolver(t.Context(), func(ctx context.Context, db *gorm.DB, id string) (model.ToolCallingChatModel, error) {
+		if id != "selected" {
+			t.Fatalf("planner switched model to %q", id)
+		}
+		return &capturingChatModel{generate: func(in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+			if len(in) != 1 || in[0].Content != "plan" {
+				t.Fatal("messages", in)
+			}
+			return schema.AssistantMessage("authorized", nil), nil
+		}}, nil
+	})
+	reply, err := chat.Complete(ctx, nil, "selected", input, 128)
+	if reply != "authorized" || err != nil {
+		t.Fatal(reply, err)
+	}
+	scoped := WithChatInvoker(ctx, &stubInvoker{resp: &ChatInvokeResponse{Content: "request"}})
+	reply, err = chat.Complete(scoped, nil, "selected", input, 128)
+	if reply != "request" || err != nil {
+		t.Fatal(reply, err)
 	}
 }

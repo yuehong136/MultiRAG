@@ -20,7 +20,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cloudwego/eino/components/model"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	"multirag/internal/agent/chat"
 	"multirag/internal/agent/component/prompts"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity/models"
@@ -102,86 +102,35 @@ type LLMOutput struct {
 	Tokens  int
 }
 
-// ChatInvoker is the abstraction the LLM component uses to talk to a
-// chat model. The default implementation lives in this file; tests can
-// override the package-level defaultChatInvoker to inject a stub.
-type ChatInvoker interface {
-	Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRequest) (*ChatInvokeResponse, error)
-}
+// Share the same invoker with retrieval tools without making them depend
+// on the component registry.
+type ChatInvoker = chat.Invoker
+type ChatInvokeRequest = chat.Request
+type ChatInvokeResponse = chat.Response
 
-// ChatInvokeRequest is the minimal surface the LLM component needs to
-// dispatch a chat call. Driver / APIKey / ModelName are kept here so the
-// invoker can wire the right provider without the component caring.
-type ChatInvokeRequest struct {
-	// Set only for direct, untransformed terminal answers. Auxiliary model
-	// calls (summaries, grounding, structured retries) never inherit this.
-	emit             runtime.MessageEmitter
-	Thinking         string
-	Driver           string
-	ModelName        string
-	APIKey           string
-	BaseURL          string
-	Messages         []schema.Message
-	Temperature      *float64
-	MaxTokens        *int
-	TopP             *float64
-	PresencePenalty  *float64
-	FrequencyPenalty *float64
-}
+func init() { SetDefaultChatInvoker(nil) }
 
-// ChatInvokeResponse mirrors what the LLM component writes to its outputs.
-type ChatInvokeResponse struct {
-	Content  string
-	Thinking string
-	Model    string
-	Stopped  bool
-	Tokens   int
-}
-
-// defaultChatInvokerMu guards defaultChatInvoker swaps during tests.
-var defaultChatInvokerMu sync.RWMutex
-
-// defaultChatInvoker is the production ChatInvoker. Replaced in tests.
-var defaultChatInvoker ChatInvoker = &einoChatInvoker{}
-
-// SetDefaultChatInvoker swaps the package-level ChatInvoker (test helper).
-// Pass nil to restore the default. Concurrent-safe.
-func SetDefaultChatInvoker(inv ChatInvoker) {
-	defaultChatInvokerMu.Lock()
-	defer defaultChatInvokerMu.Unlock()
-	defaultChatInvoker = inv
-}
-
-// getDefaultChatInvoker returns the current default ChatInvoker.
-func getDefaultChatInvoker() ChatInvoker {
-	defaultChatInvokerMu.RLock()
-	defer defaultChatInvokerMu.RUnlock()
-	if defaultChatInvoker == nil {
-		return &einoChatInvoker{}
+func SetDefaultChatInvoker(invoker ChatInvoker) {
+	if invoker == nil {
+		invoker = &einoChatInvoker{}
 	}
-	return defaultChatInvoker
+	chat.SetDefaultInvoker(invoker)
 }
 
-// ModelResolver resolves an already authorized tenant model in the request context.
-// DSL parameters never supply credentials or a provider endpoint.
+func getDefaultChatInvoker() ChatInvoker { return chat.DefaultInvoker() }
+
 type ModelResolver func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error)
 type modelResolverContextKey struct{}
-type chatInvokerContextKey struct{}
 
 func WithModelResolver(ctx context.Context, resolve ModelResolver) context.Context {
 	return context.WithValue(ctx, modelResolverContextKey{}, resolve)
 }
 
 func WithChatInvoker(ctx context.Context, invoker ChatInvoker) context.Context {
-	return context.WithValue(ctx, chatInvokerContextKey{}, invoker)
+	return chat.WithInvoker(ctx, invoker)
 }
 
-func chatInvokerFor(ctx context.Context) ChatInvoker {
-	if invoker, ok := ctx.Value(chatInvokerContextKey{}).(ChatInvoker); ok && invoker != nil {
-		return invoker
-	}
-	return getDefaultChatInvoker()
-}
+func chatInvokerFor(ctx context.Context) ChatInvoker { return chat.InvokerFor(ctx) }
 
 func resolveChatModel(ctx context.Context, db *gorm.DB, modelID string) (model.ToolCallingChatModel, error) {
 	resolve, ok := ctx.Value(modelResolverContextKey{}).(ModelResolver)
@@ -240,8 +189,8 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvok
 		options = append(options, model.WithMaxTokens(*req.MaxTokens))
 	}
 	var out *schema.Message
-	if req.emit != nil {
-		out, err = streamModelAnswer(ctx, chatModel, toEinoMessages(req.Messages), req.emit, options...)
+	if req.Emit != nil {
+		out, err = streamModelAnswer(ctx, chatModel, toEinoMessages(req.Messages), req.Emit, options...)
 	} else {
 		out, err = chatModel.Generate(ctx, toEinoMessages(req.Messages), options...)
 	}
@@ -467,7 +416,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[strin
 		PresencePenalty: p.PresencePenalty, FrequencyPenalty: p.FrequencyPenalty,
 	}
 	if !p.JSONOutput && p.OutputStructure == nil {
-		request.emit = runtime.MessageEmitterFromContext(ctx)
+		request.Emit = runtime.MessageEmitterFromContext(ctx)
 	}
 	resp, err := inv.Invoke(ctx, db, request)
 	if err != nil {
