@@ -25,8 +25,8 @@ func TestReduceExtracts_MergesProvenance(t *testing.T) {
 	if ids := reduced.Entities[0].SourceChunkIDs; len(ids) != 2 {
 		t.Fatalf("entity provenance = %#v, want 2 chunk ids", ids)
 	}
-	if len(reduced.Claims) != 2 {
-		t.Fatalf("claims=%d, want 2", len(reduced.Claims))
+	if len(reduced.Claims) != 1 || strings.Join(reduced.Claims[0].SourceChunkIDs, ",") != "c1,c2" {
+		t.Fatalf("expected one claim with both independent sources, got %#v", reduced.Claims)
 	}
 }
 

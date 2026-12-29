@@ -134,22 +134,12 @@ Return a JSON compilation plan with one or more page entries:
 }
 
 Rules:
-- Prefer one page per high-signal entity or concept when the batch supports it.
+- Group candidates only when they share a coherent topic. Assign every candidate exactly once.
 - Use page_type=entity for entity pages, page_type=concept for concept pages, and page_type=topic for cross-cutting themes.
 - entity_names must name the entities and concepts that justify the page.
 - related_kb_pages should list other slugs from the same plan that the page should cross-link to.
 - Keep the page in the source language.
 - Return ONLY the JSON object.`
-
-const wikiPlanMergeUserTemplate = `## Knowledge base context
-Document id: {doc_id}
-
-## Partial plans
-{candidates}
-
-Merge the partial plans into one final compilation plan with the same JSON shape as above.
-Preserve distinct pages when they cover different entities or concepts; drop only near-duplicate slugs.
-Return ONLY the JSON object.`
 
 const wikiPlanReconcileSystem = `You are a wiki page reconciliation engine. Compare a planned wiki page with existing wiki pages and decide whether the planned page should UPDATE one of them or CREATE a new page. Return only valid JSON.`
 
