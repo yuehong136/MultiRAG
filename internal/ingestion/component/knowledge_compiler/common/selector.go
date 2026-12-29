@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // Selector represents one compiler source. Empty drafts can be edited but
@@ -187,25 +189,14 @@ func SavedTemplates(rows []map[string]any) ([]Template, error) {
 			return nil, err
 		}
 		if variant == VariantTree {
-			if raw, present := cfg["raptor"]; present {
-				settings, ok := raw.(map[string]any)
-				if !ok {
-					return nil, errors.New("invalid tree settings")
-				}
-				if raw, present := settings["tree_order"]; present {
-					order, ok := raw.(float64)
-					if !ok || order < 2 || order > 16 || order != float64(int(order)) {
-						return nil, errors.New("invalid tree order")
-					}
-				}
-				if value, present := settings["rechunk"]; present {
-					enabled, ok := value.(bool)
-					if !ok || (enabled && rechunk) {
-						return nil, errors.New("invalid tree rechunk selection")
-					}
-					rechunk = rechunk || enabled
-				}
+			settings, err := common.TreeRaptorSettings(cfg)
+			if err != nil {
+				return nil, err
 			}
+			if settings.Rechunk && rechunk {
+				return nil, errors.New("invalid tree rechunk selection")
+			}
+			rechunk = rechunk || settings.Rechunk
 		}
 		result = append(result, Template{ID: id, Kind: kind, Variant: variant, ParserConfig: cfg})
 	}

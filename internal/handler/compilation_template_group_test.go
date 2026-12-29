@@ -16,7 +16,7 @@ func TestCompilationGroupsScratch(t *testing.T) {
 		t.Helper()
 		return compilationResult(t, r, who, method, base+path, body, status)
 	}
-	const create = `{"name":"Literal %_","description":"test","templates":[{"id":"tree","name":"one","kind":"tree","config":{"raptor":{"tree_order":4}}},{"name":"two","kind":"mind_map","config":{}}]}`
+	const create = `{"name":"Literal %_","description":"test","templates":[{"id":"tree","name":"one","kind":"tree","config":{"raptor":{"clustering_threshold":0,"clustering_ratio":1}}},{"name":"two","kind":"mind_map","config":{}}]}`
 	request("", "GET", "", "", 401)
 	for _, bad := range []string{"?page=0", "?page=2&page=2", "?page_size=101", "?page_size=NaN", "?page=9999999999999999999999", "?desc=yes", "?keywords=a&keywords=b", "?scope=invalid"} {
 		request("tenant", "GET", bad, "", 422)
