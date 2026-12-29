@@ -836,7 +836,7 @@ func TestBatchGoAPI(t *testing.T) {
 			}
 		}))
 		configtest.Override(t, func(v *serverconfig.Settings) {
-			v.UserDefaultLLM.DefaultModels.ChatModel = serverconfig.ModelConfig{Name: "gpt-4o", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: modelHTTP.URL + "/v1"}
+			v.UserDefaultLLM.DefaultModels.ChatModel = serverconfig.ModelConfig{Name: "gpt-5.4-mini", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: modelHTTP.URL + "/v1"}
 		})
 		embeddingHTTP := newOwnedOptInHTTPServer(t, "registration-embedding", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer owned-default-secret" || r.URL.Path != "/v1/embeddings" {
@@ -865,7 +865,7 @@ func TestBatchGoAPI(t *testing.T) {
 		value := check("POST", "/api/v1/users", "", req, 0)
 		_ = value
 		var defaultRef, extra, apiKey string
-		if err := read.QueryRow("SELECT t.llm_id,i.extra,i.api_key FROM t_ai_tenants t JOIN tenant_model_provider p ON p.tenant_id=t.id JOIN tenant_model_instance i ON i.provider_id=p.id JOIN t_ai_users u ON u.id=t.id WHERE u.email='created@owned.invalid' AND i.instance_name='default-chat'").Scan(&defaultRef, &extra, &apiKey); err != nil || defaultRef != "gpt-4o@default-chat@OpenAI" || apiKey != "owned-default-secret" || !strings.Contains(extra, modelHTTP.URL) {
+		if err := read.QueryRow("SELECT t.llm_id,i.extra,i.api_key FROM t_ai_tenants t JOIN tenant_model_provider p ON p.tenant_id=t.id JOIN tenant_model_instance i ON i.provider_id=p.id JOIN t_ai_users u ON u.id=t.id WHERE u.email='created@owned.invalid' AND i.instance_name='default-chat'").Scan(&defaultRef, &extra, &apiKey); err != nil || defaultRef != "gpt-5.4-mini@default-chat@OpenAI" || apiKey != "owned-default-secret" || !strings.Contains(extra, modelHTTP.URL) {
 			t.Fatal("default initialization invalid", err)
 		}
 		if count("tenant_model") != before["tenant_model"]+2 {
