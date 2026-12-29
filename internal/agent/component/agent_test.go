@@ -418,7 +418,7 @@ func TestAgent_ReActExhaustsSteps(t *testing.T) {
 }
 
 func TestAgent_UnavailableToolFailsBeforeModel(t *testing.T) {
-	for _, name := range []string{"code_exec", "jin10", "retrieval", "search_my_dateset", "wencai"} {
+	for _, name := range []string{"code_exec", " CodeExec ", "jin10", "retrieval", " SearchMyDataset ", "search_my_dateset", "wencai"} {
 		calls := 0
 		ctx := WithModelResolver(context.Background(), func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) {
 			calls++
@@ -962,6 +962,67 @@ func TestAgentRejectsInvalidToolMetadata(t *testing.T) {
 		_, err := bindAgentChildren(t.Context(), []einotool.BaseTool{tool}, nil)
 		if err == nil || tool.err != nil && !errors.Is(err, cause) {
 			t.Fatal("unchecked metadata", err)
+		}
+	}
+}
+
+type configuredAgentSandbox struct{}
+
+func (configuredAgentSandbox) ExecuteCode(context.Context, agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+	return &agenttool.SandboxResponse{Stdout: "fixture"}, nil
+}
+
+func TestAgentCanvasToolBinding(t *testing.T) {
+	prior := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(configuredAgentSandbox{})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prior) })
+	node, err := New("Agent", map[string]any{"model_id": "fixture", "user_prompt": "request", "tools": []any{map[string]any{"component_name": " CodeExec "}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := buildAgentTools(t.Context(), node.(*AgentComponent).param)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("configured sandbox: %v", err)
+	}
+	info, err := tools[0].Info(t.Context())
+	if err != nil || info.Name != "execute_code" {
+		t.Fatal("wrong sandbox binding")
+	}
+	if _, err = bindAgentChildren(t.Context(), append(tools, tools...), nil); err == nil {
+		t.Fatal("duplicate non-retrieval accepted")
+	}
+
+	for _, ids := range [][]string{{"first", "second"}, {"second", "first"}} {
+		rows := make([]any, 0, 2)
+		for _, id := range ids {
+			rows = append(rows, map[string]any{"component_name": "Retrieval", "params": map[string]any{"dataset_ids": []any{id}}})
+		}
+		c, err := New("Agent", map[string]any{"model_id": "fixture", "tools": rows, "tool_params": map[string]any{"retrieval": map[string]any{"dataset_ids": []any{"fallback"}}, "SEARCH_MY_DATESET_1": map[string]any{"dataset_ids": []any{"explicit"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.(*AgentComponent).param
+		for i, key := range []string{"search_my_dateset_0", "search_my_dateset_1"} {
+			selected := p.ToolParams[key]["dataset_ids"].([]any)
+			if len(selected) != 1 || selected[0] != []string{ids[0], "explicit"}[i] {
+				t.Fatal("tools share settings", p.ToolParams)
+			}
+		}
+		built, err := agenttool.BuildAll(p.Tools, p.ToolParams)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mixed, err := bindAgentChildren(t.Context(), built, []*childAgent{{name: "search_my_dateset_1"}})
+		if err != nil || len(mixed) != 3 {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, tool := range mixed {
+			metadata, err := tool.Info(t.Context())
+			if err != nil || names[metadata.Name] {
+				t.Fatal("tool and child collision")
+			}
+			names[metadata.Name] = true
 		}
 	}
 }

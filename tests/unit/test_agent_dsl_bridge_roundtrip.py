@@ -68,3 +68,21 @@ assert component_class("RetrievalParam") is retrieval.RetrievalParam
         check=True,
         timeout=180,
     )
+
+
+def test_canvas_tool_classes_keep_distinct_model_names() -> None:
+    from agent.component import component_class
+    from agent.tools.base import ToolBase
+
+    names = {"CodeExec", "GoogleScholar", "KeenableSearch", "QueritSearch", "TavilyExtract", "TavilySearch", "YahooFinance"}
+    model_names = set()
+    for name in names:
+        implementation = component_class(name)
+        param = component_class(name + "Param")()
+        assert issubclass(implementation, ToolBase)
+        assert implementation.component_name == name
+        metadata = param.get_meta()["function"]
+        assert metadata["name"] and metadata["name"] not in model_names
+        assert metadata["parameters"]["type"] == "object"
+        model_names.add(metadata["name"])
+    assert len(model_names) == len(names)

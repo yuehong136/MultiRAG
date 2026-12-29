@@ -90,6 +90,7 @@ type chunkPayload struct {
 // SetRetrievalService. When no service is registered, the call
 // surfaces ErrRetrievalServiceMissing.
 type RetrievalTool struct {
+	name     string
 	defaults retrievalArgs
 }
 
@@ -106,14 +107,14 @@ func NewRetrievalToolWithDefaults(defaults retrievalArgs) *RetrievalTool {
 		defaults.DatasetIDs = append([]string(nil), defaults.KBIDs...)
 	}
 	defaults.DatasetIDs = slices.Clone(defaults.DatasetIDs)
-	return &RetrievalTool{defaults: defaults}
+	return &RetrievalTool{name: retrievalToolName, defaults: defaults}
 }
 
 // Info exposes only the query to the model. Dataset scope and retrieval
 // settings belong to the configured tool, as in Python RetrievalParam.
 func (r *RetrievalTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{
-		Name: retrievalToolName,
+		Name: r.name,
 		Desc: retrievalToolDescription,
 		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
 			"query": {

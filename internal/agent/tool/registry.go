@@ -68,11 +68,8 @@ var registry = map[string]Factory{
 	"pubmed":                     buildPubMedTool,
 	"querit":                     buildQueritTool,
 	"querit_search":              buildQueritTool,
-	"queritsearch":               buildQueritTool,
 	"qweather":                   noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
 	"retrieval":                  buildRetrievalTool,
-	"search_my_dataset":          buildRetrievalTool,
-	"search_my_dateset":          buildRetrievalTool,
 	"searxng":                    buildSearXNGTool,
 	"tavily":                     buildTavilyTool,
 	"tavily_extract":             buildTavilyExtractTool,
@@ -96,25 +93,31 @@ func noConfig(name string, fn func() einotool.BaseTool) Factory {
 // RegisteredNames returns the names and aliases visible to registry consumers.
 func RegisteredNames() []string { return slices.Sorted(maps.Keys(registry)) }
 
+var canvasToolNames = map[string]string{
+	"codeexec":          "code_exec",
+	"googlescholar":     "google_scholar",
+	"keenablesearch":    "keenable",
+	"queritsearch":      "querit_search",
+	"tavilyextract":     "tavily_extract",
+	"tavilysearch":      "tavily",
+	"yahoofinance":      "yahoo_finance",
+	"searchmydataset":   "retrieval",
+	"search_my_dataset": "retrieval",
+	"search_my_dateset": "retrieval",
+}
+
+// RegistryKey resolves Canvas component names before capability checks and construction.
+func RegistryKey(name string) string {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if canonical, ok := canvasToolNames[key]; ok {
+		return canonical
+	}
+	return key
+}
+
 // BuildByName resolves a tool name into an Eino BaseTool.
 func BuildByName(name string, params map[string]any) (einotool.BaseTool, error) {
-	key := strings.ToLower(strings.TrimSpace(name))
-	switch key {
-	case "googlescholar":
-		key = "google_scholar"
-	case "keenablesearch":
-		key = "keenable"
-	case "tavilysearch":
-		key = "tavily"
-	case "tavilyextract":
-		key = "tavily_extract"
-	case "yahoofinance":
-		key = "yahoo_finance"
-	case "searchmydataset":
-		key = "retrieval"
-	case "codeexec":
-		key = "code_exec"
-	}
+	key := RegistryKey(name)
 	if key == "" {
 		return nil, fmt.Errorf("agent tool: empty tool name")
 	}
@@ -150,24 +153,61 @@ func BuildByName(name string, params map[string]any) (einotool.BaseTool, error) 
 	return factory(params)
 }
 
-// BuildAll resolves a list of tool names into Eino BaseTool instances.
-// perToolParams is keyed by the Agent-visible tool name.
+// InstanceKeys gives repeated Retrieval components independent function and
+// configuration names. Single tools keep their model-facing names.
+func InstanceKeys(names []string) []string {
+	keys := make([]string, len(names))
+	retrievals := 0
+	for _, name := range names {
+		if RegistryKey(name) == "retrieval" {
+			retrievals++
+		}
+	}
+	if retrievals > 1 {
+		for i, name := range names {
+			if RegistryKey(name) == "retrieval" {
+				keys[i] = fmt.Sprintf("%s_%d", retrievalToolName, i)
+			}
+		}
+	}
+	return keys
+}
+
+// BuildAll prefers the canonical configuration unless a registry key is
+// shared. Each explicitly configured instance then owns even an empty map.
 func BuildAll(names []string, perToolParams map[string]map[string]any) ([]einotool.BaseTool, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	tools := make([]einotool.BaseTool, 0, len(names))
+	counts := make(map[string]int, len(names))
 	for _, name := range names {
+		counts[RegistryKey(name)]++
+	}
+	instances := InstanceKeys(names)
+	tools := make([]einotool.BaseTool, 0, len(names))
+	for i, name := range names {
+		canonical := RegistryKey(name)
+		lower := strings.ToLower(strings.TrimSpace(name))
+		lookup := []string{canonical, lower, name}
+		if counts[canonical] > 1 {
+			lookup = []string{name, lower, canonical}
+		}
+		if instances[i] != "" {
+			lookup = append([]string{instances[i]}, lookup...)
+		}
 		var params map[string]any
-		if perToolParams != nil {
-			params = perToolParams[strings.ToLower(strings.TrimSpace(name))]
-			if params == nil {
-				params = perToolParams[name]
+		for _, key := range lookup {
+			if p, ok := perToolParams[key]; ok {
+				params = p
+				break
 			}
 		}
 		t, err := BuildByName(name, params)
 		if err != nil {
 			return nil, err
+		}
+		if retrieval, ok := t.(*RetrievalTool); ok && instances[i] != "" {
+			retrieval.name = instances[i]
 		}
 		tools = append(tools, t)
 	}
