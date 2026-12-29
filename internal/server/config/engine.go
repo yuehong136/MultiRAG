@@ -14,6 +14,7 @@ type DocEngineConfig struct {
 	Type     EngineType           `mapstructure:"type"`
 	ES       *ElasticsearchConfig `mapstructure:"es"`
 	Infinity *InfinityConfig      `mapstructure:"infinity"`
+	SereneDB *SereneDBConfig      `mapstructure:"serenedb"`
 	Milvus   *MilvusConfig        `mapstructure:"milvus"`
 }
 
@@ -24,6 +25,7 @@ const (
 	EngineElasticsearch EngineType = "elasticsearch"
 	EngineInfinity      EngineType = "infinity"
 	EngineMilvus        EngineType = "milvus"
+	EngineSereneDB      EngineType = "serenedb"
 )
 
 // ElasticsearchConfig Elasticsearch configuration
@@ -55,6 +57,7 @@ type MilvusConfig struct {
 func (cfg DocEngineConfig) clone() DocEngineConfig {
 	cfg.ES = clonePtr(cfg.ES)
 	cfg.Infinity = clonePtr(cfg.Infinity)
+	cfg.SereneDB = clonePtr(cfg.SereneDB)
 	cfg.Milvus = clonePtr(cfg.Milvus)
 	return cfg
 }
@@ -86,7 +89,10 @@ func (cfg *DocEngineConfig) resolve(v *viper.Viper) error {
 	}
 	cfg.Type = EngineType(strings.ToLower(string(cfg.Type)))
 	switch cfg.Type {
+	case EngineSereneDB:
+		return cfg.resolveSereneDB(v)
 	case EngineElasticsearch, EngineInfinity, EngineMilvus:
+		cfg.SereneDB = nil
 		return nil
 	}
 	return fmt.Errorf("invalid document engine")

@@ -274,9 +274,11 @@ _LAZY: dict[str, Callable[[], Any]] = {
     # ---- 文档引擎（仅选中引擎的 section 非空，镜像旧行为）----
     "DOC_ENGINE": _doc_engine,
     "DOC_ENGINE_INFINITY": lambda: _doc_engine() == "infinity",
+    "DOC_ENGINE_SERENEDB": lambda: _doc_engine() == "serenedb",
     "DOC_ENGINE_OCEANBASE": lambda: _doc_engine() == "oceanbase",
     "ES": lambda: _engine_gated("es", {"elasticsearch"}),
     "MILVUS": lambda: _engine_gated("milvus", {"milvus"}),
+    "SERENEDB": lambda: get_app_config().serenedb.model_dump() if _doc_engine() == "serenedb" and not os.environ.get("SERENEDB_DSN") else {},
     "INFINITY": lambda: _engine_gated("infinity", {"infinity"}, _INFINITY_DEFAULT),
     "OS": lambda: _engine_gated("os", {"opensearch"}),
     "OB": lambda: _engine_gated("oceanbase", {"oceanbase"}) or _engine_gated("seekdb", {"seekdb"}),
