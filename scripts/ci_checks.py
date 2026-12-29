@@ -223,6 +223,7 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/service::TestAgentDownloadAuthority",
         "multirag/internal/service::TestAgentDownloadStorageFailures",
         "multirag/internal/storage::TestListObjectsScopedAcrossStores",
+        "multirag/internal/storage::TestRuntimeUploadStorageSnapshotsPreserveOwners",
         "multirag/internal/storage::TestMinioStorage_BucketExists",
         "multirag/internal/storage::TestMinioStorage_Copy",
         "multirag/internal/storage::TestMinioStorage_Copy_NonExistentSource",

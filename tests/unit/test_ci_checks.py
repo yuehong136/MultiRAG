@@ -357,6 +357,7 @@ def test_go_minio_integration_group_is_complete() -> None:
         "multirag/internal/ingestion/pipeline::TestResumeTemplateChatEndpoint",
         "multirag/internal/storage::TestMinioStorage_Health",
         "multirag/internal/storage::TestListObjectsScopedAcrossStores",
+        "multirag/internal/storage::TestRuntimeUploadStorageSnapshotsPreserveOwners",
         "multirag/internal/router::TestAfter33GManagementHTTPAndSQL",
         "multirag/internal/router::TestAfter33GManagementHTTPAndSQL/built_CLI_consumer",
         "multirag/internal/handler::TestHandlerInternalErrorsSQLHTTP",
