@@ -81,8 +81,8 @@ func (s *observedStore) Search(ctx context.Context, r *types.SearchRequest) (*ty
 	return s.DocEngine.Search(ctx, r)
 }
 
-func TestIncrementalPublicationScratch(t *testing.T) {
-	f := scratch.New(t)
+func scratchCompilationIndex(t *testing.T, f *scratch.Services) (scope, engine.DocEngine, func(string, string) error) {
+	t.Helper()
 	cfg := f.Config.Elasticsearch
 	host, err := url.Parse(cfg.Hosts)
 	if err != nil || host.Scheme != "http" || host.Hostname() != "127.0.0.1" || host.Port() == "" || host.Path != "" || host.User != nil || host.RawQuery != "" || host.Fragment != "" {
@@ -134,6 +134,14 @@ func TestIncrementalPublicationScratch(t *testing.T) {
 		}
 		f.Journal.Event("removed-elasticsearch", map[string]any{"index": base})
 	})
+	return key, client, admin
+}
+
+func TestIncrementalPublicationScratch(t *testing.T) {
+	f := scratch.New(t)
+	key, client, admin := scratchCompilationIndex(t, f)
+	base := "multirag_" + key.TenantID
+	ctx := t.Context()
 	db := f.DB
 	if err := db.AutoMigrate(&entity.KnowledgeCompileDoc{}, &entity.KnowledgeCompileJob{}); err != nil {
 		t.Fatal(err)
