@@ -41,6 +41,15 @@ def test_agent_history_real_web_jwt_and_sql(after5e_consumer_http: dict[str, Any
     headers = {"Authorization": "Bearer " + env["tokens"][0]}
     invalid = requests.get(env["base"] + f"/api/v1/agents/{agent}/sessions", headers={"Authorization": "Bearer invalid-fixture-token"}, timeout=15)
     assert invalid.status_code == 401
+    sessions = f"{env['base']}/api/v1/agents/{agent}/sessions"
+    by_title = requests.get(sessions, headers=headers, params={"keywords": "AFTER5E", "page_size": 1}, timeout=15).json()
+    assert by_title["code"] == 0 and by_title["total"] == 2 and len(by_title["data"]) == 1
+    assert by_title["data"][0]["name"] == "After5e session" and "sessions" not in by_title
+    for keyword in ("History question", "saved [ID:3]"):
+        no_match = requests.get(sessions, headers=headers, params={"keywords": keyword}, timeout=15).json()
+        assert no_match["code"] == 0 and no_match["data"] == [] and no_match["total"] == 0
+    page = requests.get(sessions, headers=headers, params={"id": sparse, "page": 2}, timeout=15).json()
+    assert page["code"] == 0 and page["data"] == [] and page["total"] == 1
 
     def readback() -> dict[str, Any] | None:
         with Session(env["engine"]) as reader:
