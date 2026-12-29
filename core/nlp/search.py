@@ -11,6 +11,7 @@ from typing import Any, SupportsFloat
 import numpy as np
 
 from api.db.db_models import async_db_connection, db_connection
+from common import settings
 from common.constants import DEFAULT_FUSION_WEIGHTS, PAGERANK_FLD, TAG_FLD
 from common.doc_store.doc_store_base import (
     EXACT_SCORE_NO_VECTOR,
@@ -27,7 +28,13 @@ from core.nlp import is_english, query, rag_tokenizer
 
 
 def index_name(uid: str | list[str], kb_names: str | list[str] | None = None) -> list[str]:
-    # return [f"multirag_{uid}_{kb_name}" for kb_name in kb_names]
+    if settings.DOC_ENGINE_SERENEDB:
+        # All datasets of one tenant share a physical table. Keep the
+        # distinct KB IDs in the bound query even when a table is repeated.
+        tenants = [uid] if isinstance(uid, str) else uid
+        if any(not isinstance(tenant, str) or not tenant.strip() for tenant in tenants):
+            raise ValueError("A tenant id is required")
+        return list(dict.fromkeys(f"multirag_{tenant}" for tenant in tenants))
     if kb_names is None:
         kb_names = []
     elif isinstance(kb_names, str):
@@ -68,7 +75,9 @@ def index_name(uid: str | list[str], kb_names: str | list[str] | None = None) ->
     return []
 
 
-def index_name_one(uid, kb_name):
+def index_name_one(uid: str, kb_name: str) -> str:
+    if settings.DOC_ENGINE_SERENEDB:
+        return index_name(uid)[0]
     return f"multirag_{uid}_{kb_name}"
 
 
@@ -317,7 +326,7 @@ class Dealer:
         src: list[str] = list(req.get("fields", default_fields))
         if req.get("source_read"):
             src.extend(("removed_kwd", "toc_kwd"))
-            if self.dataStore.db_type() in ("milvus", "elasticsearch", "opensearch"):
+            if self.dataStore.db_type() in ("milvus", "elasticsearch", "opensearch", "serenedb"):
                 src.append("compile_kwd")
         if self.dataStore.db_type() == "infinity":
             if "row_id()" not in src:
@@ -1033,6 +1042,8 @@ class Dealer:
                 # BM25 原始分和融合分无法拆出分量，保持未计算。排序特征在下方另行叠加。
                 tsim = None
                 vsim = sim.copy() if weight_sparse <= 0 else None
+            elif db_type == "serenedb":
+                sim, tsim, vsim = self.rerank(sres, question, weight_sparse, weight_dense, rank_feature=rank_feature)
             elif db_type in ["elasticsearch", "opensearch"]:
                 if sres.query_vector:
                     knn_scores = await self._knn_scores(sres, idxnms, search_kb_ids, self.get_filters(req))
@@ -1143,7 +1154,13 @@ class Dealer:
 
         return ranks
 
-    def sql_retrieval(self, sql, fetch_size=128, format="json"):
+    def sql_retrieval(self, sql: str, fetch_size: int = 128, format: str = "json", *, table_name: str = "", kb_ids: list[str] | None = None) -> Any:
+        if self.dataStore.db_type() == "serenedb":
+            from core.utils.serenedb_conn import SereneDBConnection
+
+            if not isinstance(self.dataStore, SereneDBConnection):
+                raise ValueError("Expected the selected SereneDB store")
+            return self.dataStore.sql(sql, fetch_size, format, table_name=table_name, kb_ids=kb_ids)
 
         # from api.settings import chat_logger
         sql = re.sub(r"[ `]+", " ", sql)

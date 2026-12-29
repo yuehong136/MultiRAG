@@ -163,7 +163,7 @@ func buildFilters(args *arguments, condition map[string]any, kbIDs []string, met
 	}
 	filters = append(filters, "kb_id IN ("+strings.Join(scope, ",")+")")
 	if !metadata && !includeUnavailable {
-		filters = append(filters, "(available_int IS NULL OR available_int >= 1)")
+		filters = append(filters, "COALESCE(available_int,1) = 1")
 	}
 	valid := func(name string) bool {
 		if metadata {
