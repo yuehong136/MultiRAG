@@ -253,7 +253,10 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
 
     async def run(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         calls.append(kwargs["webhook_payload"]["input"])
+        node = {"component_id": "Message:answer", "component_name": "Status", "component_type": "Message"}
+        yield {"event": "node_started", "message_id": "reply", "data": {**node, "inputs": {"private": object()}}}
         yield {"event": "message", "data": {"content": "verified"}}
+        yield {"event": "node_finished", "message_id": "reply", "data": {**node, "outputs": {"private": float("nan")}}}
         yield {"event": "workflow_finished", "data": {}}
 
     monkeypatch.setattr(Canvas, "run", run)
@@ -283,7 +286,14 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
     assert response.json()["success"] is True, response.text
     assert len(calls) == 2 and calls[-1]["headers"]["x-public"] == "ok"
     assert not {"authorization", "x-webhook-authorization", "cookie"}.intersection(calls[-1]["headers"])
-    assert client.get(url + "/logs", params={"since_ts": 0}, headers=owner).json()["data"]["webhook_id"]
+    first = client.get(url + "/logs", params={"since_ts": 0}, headers=owner).json()["data"]
+    assert first["webhook_id"]
+    trace = client.get(url + "/logs", params={"since_ts": first["next_since_ts"], "webhook_id": first["webhook_id"]}, headers=owner).json()["data"]
+    assert trace["finished"] and trace["events"][-1]["success"] is True
+    nodes = [event for event in trace["events"] if event["event"].startswith("node_")]
+    assert [event["event"] for event in nodes] == ["node_started", "node_finished"]
+    assert all(event["data"] == {"component_id": "Message:answer", "component_name": "Status", "component_type": "Message"} for event in nodes)
+    assert all(event["message_id"] == "reply" and event["run_id"] and event["task_id"] == event["session_id"] for event in nodes)
     assert client.get(url + "/logs", params={"since_ts": 0}, headers=peer).json()["retcode"] == 103
 
     configure({"auth_type": "none", "allow_anonymous": True, "max_body_size": "1KB"})

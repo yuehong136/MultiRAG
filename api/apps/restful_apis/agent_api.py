@@ -2609,7 +2609,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
                         if agent_event_error(ans) or canvas.error:
                             raise RuntimeError("Webhook execution failed.")
                         if is_test:
-                            append_webhook_trace(agent_id, start_ts, ans)
+                            append_webhook_trace(agent_id, start_ts, normalize_agent_event(ans))
                         if background:
                             continue
                         if ans["event"] == "message":
