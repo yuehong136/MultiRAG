@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,12 +16,12 @@ import (
 	"gorm.io/gorm"
 
 	"multirag/internal/agent/audio"
+	"multirag/internal/agenticrag"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service/nlp"
 	"multirag/internal/tokenizer"
 )
 
@@ -389,6 +388,8 @@ func (s *ChatPipelineService) buildGenConf(dialog *entity.Chat, config map[strin
 type completionKnowledge struct {
 	model            *models.ChatModel
 	researchProgress string
+	researchStatus   agenticrag.Status
+	recheck          func(context.Context) error
 	sql              *AnswerFrame
 	history          []models.Message
 	chunks           []SourcedChunk
@@ -632,60 +633,30 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	}
 	web := s.shouldUseWebSearch(dialog, config["internet"])
 	var result *RetrievalTestResponse
-	var embedding *models.EmbeddingModel
-	var recordEmbedding sync.Once
-	retrieve := func(ctx context.Context, query string) (*nlp.RetrievalResult, error) {
-		if len(kbIDs) == 0 {
-			return &nlp.RetrievalResult{}, nil
-		}
-		request := *req
-		request.Question = query
-		res, err := s.chunks.RetrievalTest(ctx, &request, actor)
-		if err != nil {
-			return nil, err
-		}
-		if res == nil {
-			return nil, fmt.Errorf("chat retrieval returned no result")
-		}
-		if res.embedding != nil {
-			recordEmbedding.Do(func() { embedding = res.embedding })
-		}
-		return &nlp.RetrievalResult{Chunks: res.Chunks, DocAggs: res.DocAggs, Total: res.Total}, nil
-	}
 	if depth := researchDepth(dialog.PromptConfig["reasoning"], config["reasoning"]); depth > 0 {
-		model, err := s.completionModel(ctx, dialog)
+		knowledge.model, err = s.completionModel(ctx, dialog)
 		if err != nil {
 			return nil, err
 		}
-		dr := NewDeepResearcher(model, dialog.PromptConfig, retrieve, web)
-		dr.maxDepth = depth
-		info := map[string]interface{}{"chunks": []map[string]interface{}{}, "total": int64(0), "doc_aggs": []interface{}{}}
-		researchCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		var progress func(string)
-		var sendErr error
-		if sender != nil {
-			var mu sync.Mutex
-			progress = func(message string) {
-				mu.Lock()
-				defer mu.Unlock()
-				if sendErr != nil {
-					return
+		request := agenticrag.Request{
+			Question: question, Query: req.Question, Depth: depth, History: researchHistory(history),
+			Complete: planningComplete(knowledge.model),
+			Progress: func(message string) error {
+				if sender == nil {
+					return ctx.Err()
 				}
 				knowledge.researchProgress += message + "\n"
-				if sendErr = sender(AnswerFrame{ReasoningContent: knowledge.researchProgress}); sendErr != nil {
-					cancel()
-				}
-			}
+				return sender(AnswerFrame{ReasoningContent: knowledge.researchProgress})
+			},
 		}
-		err = dr.Research(researchCtx, info, req.Question, req.Question, progress)
-		if sendErr != nil {
-			return nil, sendErr
+		if web {
+			key, _ := dialog.PromptConfig["tavily_api_key"].(string)
+			request.Web = researchWeb(tavilyEndpoint, key)
 		}
+		result, knowledge.researchStatus, knowledge.recheck, err = s.agenticSearch(ctx, actor, req, request)
 		if err != nil {
 			return nil, err
 		}
-		result = &RetrievalTestResponse{Chunks: chunksFromKBInfos(info), embedding: embedding}
 	} else {
 		result = &RetrievalTestResponse{}
 		if len(kbIDs) > 0 {
@@ -710,8 +681,8 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			result.Chunks = chunksFromKBInfos(info)
 		}
 		if web {
-			dr := NewDeepResearcher(nil, dialog.PromptConfig, nil, true)
-			info, err := dr.tavilyRetrieve(ctx, req.Question)
+			key, _ := dialog.PromptConfig["tavily_api_key"].(string)
+			info, err := tavilyRetrieve(ctx, tavilyEndpoint, key, question)
 			if err != nil {
 				return nil, err
 			}
@@ -734,9 +705,11 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	}
 	window := tokenizer.DefaultContextWindow
 	if len(chunks) > 0 {
-		knowledge.model, err = s.completionModel(ctx, dialog)
-		if err != nil {
-			return nil, err
+		if knowledge.model == nil {
+			knowledge.model, err = s.completionModel(ctx, dialog)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if limit := knowledge.model.ModelConfig.MaxTokens; limit != nil && *limit > 0 {
 			window = *limit
@@ -772,6 +745,16 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			system += "\n\n" + prompt
 		}
 	}
+	switch knowledge.researchStatus {
+	case agenticrag.Partial:
+		system += "\nAnswer only the supported parts. Clearly identify the parts for which evidence is missing."
+	case agenticrag.Conflict:
+		system += "\nDistinguish conflicting sources and explain what cannot be resolved. Do not silently choose a side."
+	case agenticrag.Insufficient:
+		if attachmentText == "" && !hasImages {
+			system += "\nThe search did not establish an answer. Explain that there is insufficient evidence in the user's language. Do not invent claims or citations."
+		}
+	}
 	if knowledge.citations && len(selected) > 0 {
 		system += "\nUse [ID:chunk_id] with actual chunk IDs from the provided knowledge blocks."
 	}
@@ -780,6 +763,11 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 }
 
 func (s *ChatPipelineService) finalizeCompletion(ctx context.Context, actor string, knowledge *completionKnowledge, answer string) (string, map[string]interface{}, error) {
+	if knowledge.recheck != nil {
+		if err := knowledge.recheck(ctx); err != nil {
+			return "", nil, err
+		}
+	}
 	if len(knowledge.chunks) == 0 {
 		answer, _ = cleanAnswerCitations(answer, nil, false)
 		return answer, answerReference(nil), ctx.Err()

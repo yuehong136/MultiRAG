@@ -480,3 +480,18 @@ async def test_navigation_walk_restricts_compilation_before_lookup(tool_name: st
     assert json.loads(answer)[0]["chunk_id"] == "a1"
     assert len(calls) == 2 and calls[-1]["chunk_ids"] == ["a1"]
     assert len(tools.compilation["kb"]) == 4
+
+
+def test_source_keywords_preserve_literal_phrases_numeric_positions_and_dataset_ownership() -> None:
+    from core.advanced_rag.harness.tools.search import _narrow_result
+
+    quote = {"kb_id": ["one"], "doc_id": "d", "chunk_id": "x", "content_with_weight": "The bridge\ntolls remain 3.14.\n终止日期未定。", "positions": [[1, 2, 3, 4, 5]], "img_id": "image"}
+    other = {**quote, "kb_id": "two", "content_with_weight": "a bridge with higher tolls"}
+    groups = [{"kb_id": "one", "doc_id": "d"}, {"kb_id": "two", "doc_id": "d"}]
+    source: Row = {"chunks": [quote, other], "doc_aggs": groups}
+    for keywords in ("BRIDGE tolls", "absent，3.14", "缺失、终止日期", "absent；bridge tolls"):
+        result = _narrow_result(source, keywords)
+        assert result == {"chunks": [quote], "doc_aggs": groups[:1], "total": 1}
+        assert result["chunks"][0] is quote and quote["content_with_weight"].endswith("3.14.\n终止日期未定。")
+    assert not _narrow_result(source, "no match")["chunks"]
+    assert _narrow_result(source, "  ")["chunks"] == [quote, other]
