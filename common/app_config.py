@@ -229,6 +229,14 @@ class VastbaseConfig(_Section):
         super().__init__(**data)
 
 
+class BrowserFetchConfig(_Section):
+    """A single worker's shared browser budget for document and runtime uploads."""
+
+    concurrency: PositiveInt = 2
+    acquire_timeout: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+    timeout: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+
+
 class SmtpConfig(_Section):
     mail_server: str = ""
     mail_port: int = 0
@@ -1351,6 +1359,7 @@ class AppConfig(BaseModel):
     user_default_llm: UserDefaultLLMConfig = UserDefaultLLMConfig()
     oauth: dict[str, Any] = {}
     authentication: AuthenticationConfig = AuthenticationConfig()
+    browser_fetch: BrowserFetchConfig = BrowserFetchConfig()
     smtp: SmtpConfig = SmtpConfig()
     task_executor: TaskExecutorConfig = TaskExecutorConfig()
     log: LogConfig = LogConfig()

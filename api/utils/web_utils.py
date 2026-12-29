@@ -26,6 +26,7 @@ from selenium.webdriver.support.expected_conditions import staleness_of
 from selenium.webdriver.support.ui import WebDriverWait
 from webdriver_manager.chrome import ChromeDriverManager
 
+from api.utils.browser_fetch import browser_fetch_slot
 from api.utils.email_templates import EMAIL_TEMPLATES
 from api.utils.file_response import CONTENT_TYPE_MAP, should_force_attachment
 from common import settings
@@ -123,8 +124,8 @@ def html2pdf(
 ) -> bytes:
     if print_options is None:
         print_options = {}
-    result = __get_pdf_from_html(source, timeout, install_driver, print_options)
-    return result
+    with browser_fetch_slot() as fetch_timeout:
+        return __get_pdf_from_html(source, timeout, install_driver, print_options, fetch_timeout)
 
 
 def __send_devtools(driver, cmd, params=None):
@@ -170,7 +171,7 @@ def _managed_chromedriver_service() -> Service:
     return Service(str(driver_path))
 
 
-def __get_pdf_from_html(path: str, timeout: int, install_driver: bool, print_options: dict[str, Any]) -> bytes:
+def __get_pdf_from_html(path: str, timeout: int, install_driver: bool, print_options: dict[str, Any], fetch_timeout: float) -> bytes:
     webdriver_options = Options()
     webdriver_prefs: dict[str, Any] = {}
     webdriver_options.add_argument("--headless")
@@ -189,6 +190,8 @@ def __get_pdf_from_html(path: str, timeout: int, install_driver: bool, print_opt
 
     conversion_failed = False
     try:
+        driver.set_page_load_timeout(fetch_timeout)
+        driver.set_script_timeout(fetch_timeout)
         driver.get(path)
         try:
             WebDriverWait(driver, timeout).until(staleness_of(driver.find_element(by=By.TAG_NAME, value="html")))

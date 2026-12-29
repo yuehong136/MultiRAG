@@ -35,6 +35,7 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.pipeline_analysis_service import PipelineAnalysisService
 from api.db.services.task_service import TaskService
 from api.utils.api_utils import Principal, async_current_user, construct_error_response, construct_json_result, convert_datetime_to_str, get_data_error_result, get_json_result, server_error_response
+from api.utils.browser_fetch import BrowserFetchError
 from api.utils.document_upload import UploadDocumentsManifest, UploadManifestValidationError, resolve_document_upload_names
 from api.utils.file_utils import filename_type, thumbnail
 from api.utils.web_utils import html2pdf, is_valid_url
@@ -684,7 +685,13 @@ def web_crawl(request_body: WebCrawlRequest, db: Session = Depends(get_db), user
     if not check_kb_team_permission(db, kb, user.id):
         return get_json_result(data=False, retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
 
-    blob = html2pdf(url)
+    try:
+        blob = html2pdf(url)
+    except BrowserFetchError as exc:
+        return construct_json_result(data=False, message=str(exc), code=RetCode.SERVER_ERROR)
+    except Exception as exc:
+        logging.error("Web document conversion failed (%s)", type(exc).__name__)
+        return construct_json_result(data=False, message="Web document conversion failed.", code=RetCode.SERVER_ERROR)
     if not blob:
         return construct_error_response(ValueError("Download failure."))
 

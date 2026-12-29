@@ -66,6 +66,7 @@ from api.run_platform.reading import Holding, holding
 from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
+from api.utils.browser_fetch import BrowserFetchError
 from api.utils.file_response import apply_download_file_response_headers, apply_preview_file_response_headers, resolve_attachment_content_type
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from common.constants import RetCode
@@ -1301,6 +1302,8 @@ async def upload(
         return get_json_result(data=await FileService.upload_infos(db, owner_id, file, url))
     except UploadInfoArgumentError as error:
         return get_data_error_result(retmsg=str(error))
+    except BrowserFetchError as error:
+        return get_json_result(data=False, retmsg=str(error), retcode=RetCode.SERVER_ERROR)
     except Exception:
         logging.warning("Agent runtime file upload failed")
         return get_json_result(data=False, retmsg="Unable to upload agent file.", retcode=RetCode.EXCEPTION_ERROR)

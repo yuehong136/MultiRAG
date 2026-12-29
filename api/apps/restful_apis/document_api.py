@@ -45,6 +45,7 @@ from api.utils.api_utils import (
     get_result,
     server_error_response,
 )
+from api.utils.browser_fetch import BrowserFetchError
 from api.utils.document_update_contract import DocumentUpdatePatch
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.validation_utils import DocumentIngestRequest, validate_upload_parser_config
@@ -126,6 +127,8 @@ async def upload_info(
         return get_result(data=await FileService.upload_infos(db, principal.platform_user_id, file, url))
     except UploadInfoArgumentError as exc:
         return get_error_argument_result(str(exc))
+    except BrowserFetchError as exc:
+        return get_result(retcode=RetCode.SERVER_ERROR, retmsg=str(exc))
     except UploadInfoCleanupError as exc:
         return get_result(retcode=RetCode.EXCEPTION_ERROR, retmsg=str(exc))
     except Exception:
@@ -380,9 +383,11 @@ async def upload_documents(
             return get_result(data=result)
         except document_api_service.DocumentCreationError as e:
             return get_error_data_result(retmsg=str(e), retcode=e.retcode)
-        except Exception:
-            logger.exception("Web document creation failed")
-            return get_error_data_result(retmsg="Internal server error")
+        except BrowserFetchError as exc:
+            return get_error_data_result(retmsg=str(exc), retcode=RetCode.SERVER_ERROR)
+        except Exception as exc:
+            logger.error("Web document creation failed (%s)", type(exc).__name__)
+            return get_error_data_result(retmsg="Web document creation failed.", retcode=RetCode.SERVER_ERROR)
 
     if mode == "empty":
         try:

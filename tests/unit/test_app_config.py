@@ -9,6 +9,7 @@ import base64
 import json
 import textwrap
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,21 @@ class TestSourcePrecedence:
 
 
 class TestEnvOverlay:
+    def test_browser_fetch_limits(self, conf_dir: Callable[[str, str], None], monkeypatch: pytest.MonkeyPatch) -> None:
+        conf_dir(SERVICE_CONF, BASE_YAML)
+        defaults = load_app_config().browser_fetch
+        assert (defaults.concurrency, defaults.acquire_timeout, defaults.timeout) == (2, 5, 60)
+        monkeypatch.setenv("MULTIRAG_BROWSER_FETCH__CONCURRENCY", "3")
+        monkeypatch.setenv("MULTIRAG_BROWSER_FETCH__ACQUIRE_TIMEOUT", "0")
+        monkeypatch.setenv("MULTIRAG_BROWSER_FETCH__TIMEOUT", "12.5")
+        limits = load_app_config().browser_fetch
+        assert (limits.concurrency, limits.acquire_timeout, limits.timeout) == (3, 0, 12.5)
+        for name, value in [("CONCURRENCY", "0"), ("ACQUIRE_TIMEOUT", "-1"), ("TIMEOUT", "0"), ("TIMEOUT", ".inf")]:
+            with monkeypatch.context() as invalid:
+                invalid.setenv(f"MULTIRAG_BROWSER_FETCH__{name}", value)
+                with pytest.raises(AppConfigError, match="browser_fetch"):
+                    load_app_config()
+
     def test_nested_path_creates_dicts(self, conf_dir, monkeypatch):
         conf_dir(SERVICE_CONF, BASE_YAML)
         monkeypatch.setenv("MULTIRAG_AUTHENTICATION__CLIENT__SWITCH", "true")

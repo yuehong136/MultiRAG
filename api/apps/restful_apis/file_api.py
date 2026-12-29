@@ -39,6 +39,7 @@ from api.skills import core_files
 from api.skills.package import MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_SIZE
 from api.skills.schemas import SkillError
 from api.utils.api_utils import async_current_tenant_id, async_runtime_upload_owner, construct_json_result, get_error_argument_result, get_error_data_result, get_result, server_error_response
+from api.utils.browser_fetch import BrowserFetchError
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.web_utils import CONTENT_TYPE_MAP, apply_safe_file_response_headers
 from common.constants import RetCode
@@ -208,6 +209,8 @@ async def upload_info(
         return get_result(data=await FileService.upload_infos(db, owner_id, files, url))
     except UploadInfoArgumentError as exc:
         return get_error_argument_result(str(exc))
+    except BrowserFetchError as exc:
+        return get_result(retcode=RetCode.SERVER_ERROR, retmsg=str(exc))
     except UploadInfoCleanupError as exc:
         return get_result(retcode=RetCode.EXCEPTION_ERROR, retmsg=str(exc))
     except Exception:

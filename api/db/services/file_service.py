@@ -26,6 +26,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentDeletePrecondition, DocumentService
 from api.db.services.file2document_service import File2DocumentService
 from api.skills.file_guard import SKILL_SOURCES, file_folder_lock, ordinary_folders
+from api.utils.browser_fetch import async_browser_fetch_slot
 from api.utils.document_parser_mode import media_parser
 from api.utils.file_utils import filename_type, read_potential_broken_pdf, sanitize_path, thumbnail_img
 from api.utils.validation_utils import validate_upload_parser_config
@@ -942,30 +943,31 @@ class FileService(CommonService):
             return FileService.store_runtime_file(user_id, filename, blob, content_type)
 
         if url:
-            current_url, host_pins = await asyncio.to_thread(FileService._resolve_safe_crawl_url, url)
+            async with async_browser_fetch_slot():
+                current_url, host_pins = await asyncio.to_thread(FileService._resolve_safe_crawl_url, url)
 
-            from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CrawlResult, DefaultMarkdownGenerator, PruningContentFilter
+                from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, DefaultMarkdownGenerator, PruningContentFilter
 
-            filename = re.sub(r"\?.*", "", url.split("/")[-1])
+                filename = re.sub(r"\?.*", "", url.split("/")[-1])
 
-            network = SafeCrawlNetwork(host_pins)
-            # Unrouted browser traffic (workers, sockets, background requests)
-            # falls back to an owned, bound but non-listening loopback socket.
-            # Python fulfills each HTTP request through its DNS-pinned relay.
-            with socket.socket() as denied_proxy:
-                denied_proxy.bind(("127.0.0.1", 0))
-                browser_config = BrowserConfig(
-                    headless=True,
-                    verbose=False,
-                    ignore_https_errors=False,
-                    proxy_config={"server": f"http://127.0.0.1:{denied_proxy.getsockname()[1]}"},
-                    extra_args=["--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
-                )
-                crawler = AsyncWebCrawler(config=browser_config)
-                crawler.crawler_strategy.set_hook("on_page_context_created", network.install)
-                async with crawler:
-                    crawler_config = CrawlerRunConfig(markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilter()), pdf=True, screenshot=False)
-                    page: CrawlResult = await crawler.arun(url=current_url, config=crawler_config)
+                network = SafeCrawlNetwork(host_pins)
+                # Unrouted browser traffic (workers, sockets, background requests)
+                # falls back to an owned, bound but non-listening loopback socket.
+                # Python fulfills each HTTP request through its DNS-pinned relay.
+                with socket.socket() as denied_proxy:
+                    denied_proxy.bind(("127.0.0.1", 0))
+                    browser_config = BrowserConfig(
+                        headless=True,
+                        verbose=False,
+                        ignore_https_errors=False,
+                        proxy_config={"server": f"http://127.0.0.1:{denied_proxy.getsockname()[1]}"},
+                        extra_args=["--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+                    )
+                    crawler = AsyncWebCrawler(config=browser_config)
+                    crawler.crawler_strategy.set_hook("on_page_context_created", network.install)
+                    async with crawler:
+                        crawler_config = CrawlerRunConfig(markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilter()), pdf=True, screenshot=False)
+                        page = await crawler.arun(url=current_url, config=crawler_config)
 
             if network.blocked:
                 raise ValueError("URL crawl blocked an unsafe or unavailable network request.")
