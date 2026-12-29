@@ -24,7 +24,8 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine/redis"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -52,7 +53,7 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := redis.Init(&server.RedisConfig{Host: redisIP, Port: redisPort, DB: 6}); err != nil {
+	if err := redis.InitWithConfig(serverconfig.RedisConfig{Host: redisIP, Port: redisPort, DB: 6}); err != nil {
 		t.Fatal("Redis init failed")
 	}
 	t.Cleanup(func() {
@@ -81,7 +82,7 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if err := db.AutoMigrate(&entity.Document{}, &entity.File{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.NewMinioStorage(&server.MinioConfig{Host: minioHost, User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
+	store, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: minioHost, User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
 	if err != nil {
 		t.Fatal("MinIO init failed")
 	}

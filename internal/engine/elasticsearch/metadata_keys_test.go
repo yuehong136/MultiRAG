@@ -99,7 +99,7 @@ func TestSearchEmptyExplicitScopeDoesNotBroaden(t *testing.T) {
 
 func TestFieldsPreserveIndexedArraysAndCallerInput(t *testing.T) {
 	input := map[string]interface{}{"id": "chunk", "important_kwd": []string{"indexed"}, "question_kwd": []string{"question"}, "content": "source", "content_with_weight": "indexed content"}
-	e := &elasticsearchEngine{}
+	e := &Engine{}
 	got := e.GetFields([]map[string]interface{}{input}, []string{"important_kwd", "question_kwd", "content_with_weight"})["chunk"]
 	if len(got) != 3 || !reflect.DeepEqual(got["important_kwd"], []string{"indexed"}) || got["content_with_weight"] != "indexed content" {
 		t.Fatal(got)
@@ -110,7 +110,7 @@ func TestFieldsPreserveIndexedArraysAndCallerInput(t *testing.T) {
 }
 
 func TestESResultConsumersHaveStableIDsCountsAndSafeHighlight(t *testing.T) {
-	e := &elasticsearchEngine{}
+	e := &Engine{}
 	chunks := []map[string]interface{}{
 		{"id": "logical", "_id": "physical", "tag_kwd": []interface{}{"two", "one"}, "content_with_weight": "<script>alert(1)</script> Alpha 中文"},
 		{"_id": "fallback", "tag_kwd": "two###three", "highlight": map[string]interface{}{"content_with_weight": []interface{}{"<em>Alpha</em><img src=x onerror=bad>"}}},
@@ -132,7 +132,7 @@ func TestESResultConsumersHaveStableIDsCountsAndSafeHighlight(t *testing.T) {
 }
 
 func TestESDocumentNamesAggregateLiterally(t *testing.T) {
-	e := &elasticsearchEngine{}
+	e := &Engine{}
 	chunks := []map[string]interface{}{
 		{"docnm_kwd": "Report, Q1.pdf"},
 		{"docnm_kwd": "Report, Q1.pdf"},

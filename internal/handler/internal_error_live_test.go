@@ -74,7 +74,7 @@ func (s *failingHandlerStorage) Get(string, string, ...string) ([]byte, error) {
 
 func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	f := scratch.New(t)
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

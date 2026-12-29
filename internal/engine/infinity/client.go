@@ -32,6 +32,7 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 const (
@@ -85,7 +86,7 @@ type infinityClient struct {
 
 // NewInfinityClient validates the endpoint without opening a socket. The first
 // health check makes the connection with separate dial and I/O limits.
-func NewInfinityClient(cfg *server.InfinityConfig) (*infinityClient, error) {
+func NewInfinityClient(cfg *serverconfig.InfinityConfig) (*infinityClient, error) {
 	if cfg == nil {
 		return nil, errors.New("missing Infinity configuration")
 	}
@@ -254,21 +255,17 @@ func (c *infinityClient) WaitForHealthy(ctx context.Context, timeout time.Durati
 }
 
 // Engine Infinity engine implementation using Go SDK
-type infinityEngine struct {
-	config                 *server.InfinityConfig
+type Engine struct {
+	config                 *serverconfig.InfinityConfig
 	client                 *infinityClient
 	mappingFileName        string
 	docMetaMappingFileName string
 }
 
 // NewEngine creates an Infinity engine
-func NewEngine(cfg interface{}) (*infinityEngine, error) {
-	infConfig, ok := cfg.(*server.InfinityConfig)
-	if !ok {
-		return nil, fmt.Errorf("invalid infinity config type, expected *config.InfinityConfig")
-	}
+func NewEngine(infConfig serverconfig.InfinityConfig) (*Engine, error) {
 
-	client, err := NewInfinityClient(infConfig)
+	client, err := NewInfinityClient(&infConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -282,8 +279,8 @@ func NewEngine(cfg interface{}) (*infinityEngine, error) {
 		docMetaMappingFileName = "doc_meta_infinity_mapping.json"
 	}
 
-	engine := &infinityEngine{
-		config:                 infConfig,
+	engine := &Engine{
+		config:                 &infConfig,
 		client:                 client,
 		mappingFileName:        mappingFileName,
 		docMetaMappingFileName: docMetaMappingFileName,
@@ -303,21 +300,21 @@ func NewEngine(cfg interface{}) (*infinityEngine, error) {
 }
 
 // Type returns the engine type
-func (e *infinityEngine) Type() string {
+func (e *Engine) Type() string {
 	return "infinity"
 }
 
 // SupportsPageRank returns false because Infinity does not support pagerank.
-func (e *infinityEngine) SupportsPageRank() bool {
+func (e *Engine) SupportsPageRank() bool {
 	return false
 }
 
 // Ping verifies node readiness over a dedicated checkout.
-func (e *infinityEngine) Ping(ctx context.Context) error { return e.client.checkHealth(ctx) }
-func (e *infinityEngine) Close() error                   { return e.client.close() }
+func (e *Engine) Ping(ctx context.Context) error { return e.client.checkHealth(ctx) }
+func (e *Engine) Close() error                   { return e.client.close() }
 
 // MigrateDB creates the database if it does not exist.
-func (e *infinityEngine) MigrateDB(ctx context.Context) error {
+func (e *Engine) MigrateDB(ctx context.Context) error {
 	conn, release, err := e.client.checkoutConn(ctx, "creating database")
 	if err != nil {
 		return err

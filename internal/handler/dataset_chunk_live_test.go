@@ -222,9 +222,9 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 	var store engine.DocEngine
 	switch kind {
 	case "infinity":
-		store, err = infengine.NewEngine(&cfg.Infinity)
+		store, err = infengine.NewEngine(cfg.Infinity)
 	case "elasticsearch":
-		store, err = esengine.NewEngine(&cfg.ES)
+		store, err = esengine.NewEngine(cfg.ES)
 	default:
 		t.Fatal("explicit document engine kind required")
 	}

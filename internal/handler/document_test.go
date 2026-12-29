@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"bytes"
@@ -31,7 +32,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/router"
-	"multirag/internal/server"
+
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -156,12 +157,12 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir("../..")
-	index, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")})
+	index, err := elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")})
 	if err != nil {
 		t.Fatal("scratch Elasticsearch unavailable")
 	}
 	ctx := t.Context()
-	objects, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
+	objects, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
 	if err != nil {
 		t.Fatal("scratch MinIO unavailable")
 	}
@@ -172,7 +173,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	svc := docsvc.NewDocumentService(index)
 	runtime := redis.NewClient(&redis.Options{Addr: os.Getenv("MULTIRAG_GO_PATCH_TEST_REDIS")})
 	t.Cleanup(func() { runtime.Close() })
-	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, serverconfig.EngineElasticsearch))
 	f.serve(t, svc)
 	kb, doc, file, sibling := patchTestID(), patchTestID(), patchTestID(), patchTestID()
 	foreignKB := patchTestID()
@@ -395,11 +396,11 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	// Reject object deletes at the real store after ES has removed the chunks.
 	// A fresh service instance must recover the image addresses on retry.
-	rejected, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: "unregistered", Password: patchTestID()})
+	rejected, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: "unregistered", Password: patchTestID()})
 	if err != nil {
 		t.Fatal("object fault fixture unavailable")
 	}
-	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, rejected, server.EngineElasticsearch))
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, rejected, serverconfig.EngineElasticsearch))
 	patch(`{"parse_type":2,"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	receipt := fmt.Sprintf("document-reparse-images:%q:%q:%q", f.owner, kb, doc)
 	remainingKeys, err := runtime.SCard(ctx, receipt).Result()
@@ -408,7 +409,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	f.journal.Event("object-rejection-readback", map[string]any{"remaining_chunks": 0, "remaining_owned_images": 2, "pending_addresses": remainingKeys, "sql_preserved": true})
 	svc = docsvc.NewDocumentService(index)
-	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, serverconfig.EngineElasticsearch))
 	f.serve(t, svc)
 	reply = patch(`{"parse_type":2,"pipeline_id":"pipeline-one","parser_id":"paper","parser_config":{"read":{"pdf":{"remove_toc":false,"pages":[[4,4],[2,2],[1,2]]}},"split":{"chunk_token_size":128}}}`, 0)["data"].(map[string]any)
 	if reply["pipeline_id"] != "pipeline-one" || reply["parser_id"] != "" || reply["chunk_method"] != nil {
@@ -895,7 +896,7 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 	if err != nil || endpoint.Hostname() != "127.0.0.1" || endpoint.Scheme != "http" {
 		t.Fatal("scratch elasticsearch required")
 	}
-	store, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	store, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}

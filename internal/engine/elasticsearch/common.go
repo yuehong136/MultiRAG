@@ -98,7 +98,7 @@ func responseJSON(res *esapi.Response, target interface{}) error {
 	}
 	return nil
 }
-func (e *elasticsearchEngine) indexExists(ctx context.Context, index string) (bool, error) {
+func (e *Engine) indexExists(ctx context.Context, index string) (bool, error) {
 	if err := validateIndex(index); err != nil {
 		return false, err
 	}
@@ -115,7 +115,7 @@ func (e *elasticsearchEngine) indexExists(ctx context.Context, index string) (bo
 	}
 	return true, nil
 }
-func (e *elasticsearchEngine) dropIndex(ctx context.Context, index string) error {
+func (e *Engine) dropIndex(ctx context.Context, index string) error {
 	if err := validateIndex(index); err != nil {
 		return err
 	}
@@ -134,7 +134,7 @@ func (e *elasticsearchEngine) dropIndex(ctx context.Context, index string) error
 	}
 	return nil
 }
-func (e *elasticsearchEngine) createIndex(ctx context.Context, index, mapping string, vectorSizes ...int) error {
+func (e *Engine) createIndex(ctx context.Context, index, mapping string, vectorSizes ...int) error {
 	if err := validateIndex(index); err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ func bulkErrorCategory(status int, raw json.RawMessage) string {
 	return fmt.Sprintf("HTTP %d", status)
 }
 
-func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, documents []map[string]interface{}, dataset string, identities ...map[string]string) ([]string, error) {
+func (e *Engine) bulkInsert(ctx context.Context, index string, documents []map[string]interface{}, dataset string, identities ...map[string]string) ([]string, error) {
 	operations := make([]string, 0, len(documents))
 	if err := validateIndex(index); err != nil {
 		return nil, err
@@ -300,7 +300,7 @@ func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, docu
 	}
 	return failed, nil
 }
-func (e *elasticsearchEngine) byQuery(ctx context.Context, index string, query, script map[string]interface{}, update bool) (int64, error) {
+func (e *Engine) byQuery(ctx context.Context, index string, query, script map[string]interface{}, update bool) (int64, error) {
 	if err := validateIndex(index); err != nil {
 		return 0, err
 	}

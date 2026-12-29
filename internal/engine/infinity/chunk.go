@@ -88,7 +88,7 @@ func normalizeMemoryMessageChunks(rows []map[string]any) {
 	}
 }
 
-func (e *infinityEngine) getMemoryMessage(ctx context.Context, index, id string, memories []string) (any, error) {
+func (e *Engine) getMemoryMessage(ctx context.Context, index, id string, memories []string) (any, error) {
 	number, err := types.MemoryMessageID(index, id, memories)
 	if err != nil {
 		return nil, err
@@ -111,7 +111,7 @@ func (e *infinityEngine) getMemoryMessage(ctx context.Context, index, id string,
 	return row, nil
 }
 
-func (e *infinityEngine) updateSingleMemoryMessage(ctx context.Context, index, memory string, condition, updates map[string]any) error {
+func (e *Engine) updateSingleMemoryMessage(ctx context.Context, index, memory string, condition, updates map[string]any) error {
 	id, number, status, err := types.MemoryStatusUpdate(index, memory, condition, updates)
 	if err != nil {
 		return err
@@ -165,7 +165,7 @@ var pagerankAdjustLocks [pagerankAdjustLockCount]sync.Mutex
 
 // AdjustChunkPagerank changes the integer pagerank_fea defined by infinity_mapping.json.
 // The service distributes whole points before dispatching an Infinity adjustment.
-func (e *infinityEngine) AdjustChunkPagerank(ctx context.Context, baseName, chunkID, datasetID string, delta, minWeight, maxWeight float64) error {
+func (e *Engine) AdjustChunkPagerank(ctx context.Context, baseName, chunkID, datasetID string, delta, minWeight, maxWeight float64) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}

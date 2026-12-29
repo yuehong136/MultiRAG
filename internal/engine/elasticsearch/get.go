@@ -25,18 +25,18 @@ import (
 )
 
 // GetChunk gets a chunk by ID from an Elasticsearch index.
-func (e *elasticsearchEngine) GetChunk(ctx context.Context, indexName, chunkID string, kbIDs []string) (interface{}, error) {
+func (e *Engine) GetChunk(ctx context.Context, indexName, chunkID string, kbIDs []string) (interface{}, error) {
 	if strings.HasPrefix(indexName, "memory_") {
 		return e.getMemoryMessage(ctx, indexName, chunkID, kbIDs)
 	}
 	return e.getChunk(ctx, indexName, chunkID, kbIDs, false)
 }
 
-func (e *elasticsearchEngine) GetChunkForManagement(ctx context.Context, indexName, chunkID string, kbIDs []string) (interface{}, error) {
+func (e *Engine) GetChunkForManagement(ctx context.Context, indexName, chunkID string, kbIDs []string) (interface{}, error) {
 	return e.getChunk(ctx, indexName, chunkID, kbIDs, true)
 }
 
-func (e *elasticsearchEngine) getChunk(ctx context.Context, indexName, chunkID string, kbIDs []string, includeUnavailable bool) (interface{}, error) {
+func (e *Engine) getChunk(ctx context.Context, indexName, chunkID string, kbIDs []string, includeUnavailable bool) (interface{}, error) {
 	if len(kbIDs) == 0 {
 		return nil, nil
 	}

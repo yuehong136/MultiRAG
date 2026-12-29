@@ -10,15 +10,13 @@ import (
 
 func TestLogConfigAndSafePrint(t *testing.T) {
 	t.Chdir(t.TempDir())
-	previous, v, logger := globalConfig, globalViper, zapLogger
+	preserveConfig(t)
 	level := common.GetLogLevel()
 	t.Cleanup(func() {
-		globalConfig, globalViper, zapLogger = previous, v, logger
 		if err := common.Init(level, common.FileOutput{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
-	SetLogger(common.Logger)
 	if err := common.Init("info", common.FileOutput{Path: "config.log"}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -30,10 +28,10 @@ func TestLogConfigAndSafePrint(t *testing.T) {
 		if err := os.WriteFile("test.yaml", []byte(config), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := FromConfigFile("test.yaml"); err != nil {
+		if err := Init("test.yaml"); err != nil {
 			t.Fatal(err)
 		}
-		log := GetConfig().Log
+		log := GetConfig().Log()
 		if log.Path != "custom.log" || log.MaxSize != 2 || log.MaxAge != 4 || log.MaxBackups != 3 || common.ResolveCompress(log.Compress) != tc.want || (log.Compress == nil) != (tc.config == "") {
 			t.Fatal("incorrect log settings", log)
 		}
@@ -47,8 +45,7 @@ func TestLogConfigAndSafePrint(t *testing.T) {
 
 func TestServiceConfigDefaultsAndOverrides(t *testing.T) {
 	t.Chdir(t.TempDir())
-	previous, v := globalConfig, globalViper
-	t.Cleanup(func() { globalConfig, globalViper = previous, v })
+	preserveConfig(t)
 	for _, tc := range []struct {
 		name, source, host, mode, key string
 		port                          int
@@ -62,10 +59,10 @@ func TestServiceConfigDefaultsAndOverrides(t *testing.T) {
 			if err := os.WriteFile("test.yaml", []byte(tc.source), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := FromConfigFile("test.yaml"); err != nil {
+			if err := Init("test.yaml"); err != nil {
 				t.Fatal(err)
 			}
-			got := GetConfig().Server
+			got := GetConfig().Server()
 			if got.Port != tc.port || got.Host != tc.host || got.Mode != tc.mode || got.SecretKey != tc.key {
 				t.Errorf("wrong service configuration, port=%d mode=%s", got.Port, got.Mode)
 			}

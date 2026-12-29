@@ -170,19 +170,13 @@ func TestAfter98RouterContractsJWTAPIAndSQL(t *testing.T) {
 		}
 	})
 	previousKey := server.GetSecretKey()
-	var previousConfig *server.Config
-	if current := server.GetConfig(); current != nil {
-		copy := *current
-		previousConfig = &copy
-	}
+	previousConfig := server.GetConfig()
 	t.Cleanup(func() {
 		server.SetSecretKey(previousKey)
-		if previousConfig != nil && server.GetConfig() != nil {
-			*server.GetConfig() = *previousConfig
-		}
+		server.Activate(previousConfig)
 	})
 	server.SetSecretKey("")
-	if err = server.FromConfigFile(keyPath); err != nil {
+	if err = server.Init(keyPath); err != nil {
 		t.Fatal("load owned signing config")
 	}
 	if err = server.InitVariables(nil); err != nil || server.GetSecretKey() != secret {

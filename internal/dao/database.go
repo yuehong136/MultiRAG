@@ -31,6 +31,7 @@ import (
 	"multirag/internal/entity"
 	modelModule "multirag/internal/entity/models"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"os"
 	"sync"
 
@@ -54,10 +55,10 @@ func ConnectDB(ctx context.Context) error {
 		return err
 	}
 	cfg := server.GetConfig()
-	dbCfg := cfg.Database
+	dbCfg := cfg.Database()
 
 	var gormLogLevel gormLogger.LogLevel
-	if cfg.Server.Mode == "debug" {
+	if cfg.Server().Mode == "debug" {
 		gormLogLevel = gormLogger.Info
 	} else {
 		gormLogLevel = gormLogger.Silent
@@ -242,7 +243,7 @@ func migrateDatabase(ctx context.Context) error {
 
 // PostgresDSN configures search_path on every pooled connection, including
 // connections opened after initialization. Never interpolate SQL identifiers.
-func PostgresDSN(cfg server.DatabaseConfig) (string, error) {
+func PostgresDSN(cfg serverconfig.DatabaseConfig) (string, error) {
 	schema := cfg.Schema
 	if schema == "" {
 		schema = "usr_ai"
@@ -395,5 +396,5 @@ func autoMigrateSafely(ctx context.Context, db *gorm.DB, model any) error {
 // IsPostgres reports the active SQL dialect for the shared migration callers.
 func IsPostgres() bool {
 	cfg := server.GetConfig()
-	return cfg.Database.Driver == "postgres" || cfg.Database.Driver == "postgresql"
+	return cfg.Database().Driver == "postgres" || cfg.Database().Driver == "postgresql"
 }

@@ -79,7 +79,7 @@ func memoryHTTPFixture(t *testing.T) (*chatRESTFixture, memoryESStore, func(stri
 			t.Error("index survived")
 		}
 	})
-	engine, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	engine, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal("ES engine")
 	}
@@ -153,7 +153,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("expected private Redis client")
 	}
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

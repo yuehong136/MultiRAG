@@ -25,21 +25,17 @@ import (
 	"go.uber.org/zap"
 
 	"multirag/internal/common"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // milvusEngine Milvus engine implementation
 type milvusEngine struct {
 	client *milvusclient.Client
-	config *server.MilvusConfig
+	config *serverconfig.MilvusConfig
 }
 
 // NewEngine creates a Milvus engine
-func NewEngine(cfg interface{}) (*milvusEngine, error) {
-	milvusConfig, ok := cfg.(*server.MilvusConfig)
-	if !ok || milvusConfig == nil {
-		return nil, fmt.Errorf("invalid Milvus config type, expected *server.MilvusConfig")
-	}
+func NewEngine(milvusConfig serverconfig.MilvusConfig) (*milvusEngine, error) {
 
 	// Parse hosts URL to get address
 	addr := milvusConfig.Hosts
@@ -58,7 +54,7 @@ func NewEngine(cfg interface{}) (*milvusEngine, error) {
 	}
 
 	common.Info("Milvus engine connected", zap.String("address", addr))
-	return &milvusEngine{client: cli, config: milvusConfig}, nil
+	return &milvusEngine{client: cli, config: &milvusConfig}, nil
 }
 
 // Type returns the engine type

@@ -189,7 +189,7 @@ func memoryMessageStatusBool(value interface{}) bool {
 	}
 }
 
-func (e *elasticsearchEngine) getMemoryMessage(ctx context.Context, index, id string, memories []string) (any, error) {
+func (e *Engine) getMemoryMessage(ctx context.Context, index, id string, memories []string) (any, error) {
 	number, err := types.MemoryMessageID(index, id, memories)
 	if err != nil {
 		return nil, err
@@ -219,7 +219,7 @@ func (e *elasticsearchEngine) getMemoryMessage(ctx context.Context, index, id st
 	return hit.Source, nil
 }
 
-func (e *elasticsearchEngine) updateSingleMemoryMessage(ctx context.Context, index, memory string, condition, updates map[string]any) error {
+func (e *Engine) updateSingleMemoryMessage(ctx context.Context, index, memory string, condition, updates map[string]any) error {
 	id, number, status, err := types.MemoryStatusUpdate(index, memory, condition, updates)
 	if err != nil {
 		return err
@@ -281,7 +281,7 @@ func parseMemoryMessageVectorSize(field string) (int, bool) {
 	return vectorSize, true
 }
 
-func (e *elasticsearchEngine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
+func (e *Engine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
 	req := esapi.IndicesGetMappingRequest{
 		Index: []string{indexName},
 	}
@@ -326,7 +326,7 @@ func (e *elasticsearchEngine) memoryMessageVectorMappingExists(ctx context.Conte
 	return true, nil
 }
 
-func (e *elasticsearchEngine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
+func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
 	if vectorSize <= 0 || vectorSize > 4096 {
 		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
 	}
@@ -367,7 +367,7 @@ func (e *elasticsearchEngine) ensureMemoryMessageVectorMapping(ctx context.Conte
 	return nil
 }
 
-func (e *elasticsearchEngine) ensureMemoryMessageVectorMappingsForDocs(ctx context.Context, indexName string, chunks []map[string]interface{}) error {
+func (e *Engine) ensureMemoryMessageVectorMappingsForDocs(ctx context.Context, indexName string, chunks []map[string]interface{}) error {
 	seen := map[int]struct{}{}
 	for _, chunk := range chunks {
 		for field := range chunk {
@@ -387,7 +387,7 @@ func (e *elasticsearchEngine) ensureMemoryMessageVectorMappingsForDocs(ctx conte
 	return nil
 }
 
-func (e *elasticsearchEngine) ensureMemoryMessageSearchVectorMappings(ctx context.Context, indexNames []string, vectorFieldName string, fallbackVectorSize int) error {
+func (e *Engine) ensureMemoryMessageSearchVectorMappings(ctx context.Context, indexNames []string, vectorFieldName string, fallbackVectorSize int) error {
 	vectorSize, ok := parseMemoryMessageVectorSize(vectorFieldName)
 	if !ok || vectorSize != fallbackVectorSize {
 		return fmt.Errorf("invalid memory vector dimension")
@@ -475,7 +475,7 @@ func getMemoryMessageMapping(vectorSize int) map[string]interface{} {
 
 // InsertMemoryMessage uses the same physical key and field names as Python.
 // Create-only semantics protect history if a restored Redis counter is stale.
-func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, memory string, raw map[string]any) ([]string, error) {
+func (e *Engine) InsertMemoryMessage(ctx context.Context, index, memory string, raw map[string]any) ([]string, error) {
 	id, _ := raw["id"].(string)
 	number, err := types.MemoryMessageID(index, id, []string{memory})
 	if err != nil || number <= 0 || raw["message_id"] != number || raw["memory_id"] != memory || raw["message_type"] == nil {
@@ -539,7 +539,7 @@ func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, me
 
 // AdjustChunkPagerank atomically adjusts pagerank_fea and clamps it to
 // [minWeight, maxWeight].
-func (e *elasticsearchEngine) AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error {
+func (e *Engine) AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error {
 	if strings.TrimSpace(kbID) == "" || strings.TrimSpace(chunkID) == "" {
 		return fmt.Errorf("dataset and chunk IDs are required")
 	}

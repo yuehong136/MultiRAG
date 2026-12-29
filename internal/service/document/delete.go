@@ -26,6 +26,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/knowledge_compile"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
 )
@@ -47,15 +48,15 @@ type DocumentDeleteService struct {
 	redis      *redis.Client
 	index      engine.DocEngine
 	objects    storage.Storage
-	engineType server.EngineType
+	engineType serverconfig.EngineType
 }
 
-func NewDocumentDeleteService(db *gorm.DB, redisClient *redis.Client, index engine.DocEngine, objects storage.Storage, engineTypes ...server.EngineType) *DocumentDeleteService {
-	var engineType server.EngineType
+func NewDocumentDeleteService(db *gorm.DB, redisClient *redis.Client, index engine.DocEngine, objects storage.Storage, engineTypes ...serverconfig.EngineType) *DocumentDeleteService {
+	var engineType serverconfig.EngineType
 	if len(engineTypes) > 0 {
 		engineType = engineTypes[0]
 	} else if cfg := server.GetConfig(); cfg != nil {
-		engineType = cfg.DocEngine.Type
+		engineType = cfg.DocEngine().Type
 	}
 	return &DocumentDeleteService{db: db, redis: redisClient, index: index, objects: objects, engineType: engineType}
 }
@@ -678,9 +679,9 @@ func readDocumentDeleteFiles(tx *gorm.DB, tenantID string, ids []string, lock bo
 
 func (s *DocumentDeleteService) documentDeleteBase(kb *entity.Knowledgebase) (string, error) {
 	switch s.engineType {
-	case server.EngineElasticsearch, server.EngineType("opensearch"):
+	case serverconfig.EngineElasticsearch, serverconfig.EngineType("opensearch"):
 		return "multirag_" + kb.TenantID, nil
-	case server.EngineInfinity:
+	case serverconfig.EngineInfinity:
 		return "multirag_" + kb.TenantID + "_" + kb.Name, nil
 	default:
 		return "", errors.New("document deletion is unavailable for this Go engine")

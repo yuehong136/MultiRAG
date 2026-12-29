@@ -35,22 +35,22 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 		t.Skip("requires owned PostgreSQL and JetStream fixtures")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := server.FromConfigFile(path); err != nil {
+	if err := server.Init(path); err != nil {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.Database.Host != "127.0.0.1" ||
-		cfg.Database.Driver != "postgres" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") {
+	if cfg.NATS().Host != "127.0.0.1" || cfg.Database().Host != "127.0.0.1" ||
+		cfg.Database().Driver != "postgres" || !strings.HasPrefix(cfg.Database().Database, "multirag_batch_g_") {
 		t.Fatal("unowned fixtures")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()
 	defer queue.Close()
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	conn, err := nats.Connect("nats://" + net.JoinHostPort(cfg.Nats.Host, strconv.Itoa(cfg.Nats.Port)))
+	conn, err := nats.Connect("nats://" + net.JoinHostPort(cfg.NATS().Host, strconv.Itoa(cfg.NATS().Port)))
 	if err != nil {
 		t.Fatal(err)
 	}

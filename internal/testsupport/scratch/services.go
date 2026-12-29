@@ -24,16 +24,17 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"multirag/internal/dao"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
 )
 
 type Config struct {
-	Database      server.DatabaseConfig
-	Redis         server.RedisConfig
-	MinIO         server.MinioConfig
-	Elasticsearch server.ElasticsearchConfig
+	Database      serverconfig.DatabaseConfig
+	Redis         serverconfig.RedisConfig
+	MinIO         serverconfig.MinioConfig
+	Elasticsearch serverconfig.ElasticsearchConfig
 }
 
 type Services struct {
@@ -246,7 +247,7 @@ func New(t testing.TB) *Services {
 		t.Fatal("create owned bucket")
 	}
 	cfg.MinIO.Bucket = bucket
-	store, err := storage.NewMinioStorage(&cfg.MinIO)
+	store, err := storage.NewMinioStorage(cfg.MinIO)
 	if err != nil {
 		t.Fatal("owned storage adapter")
 	}

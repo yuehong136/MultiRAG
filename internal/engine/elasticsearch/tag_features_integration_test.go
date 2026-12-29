@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/testsupport"
 )
 
@@ -27,7 +27,7 @@ func TestTagFeatureStorageAndScopedUpdateLive(t *testing.T) {
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "" || u.User != nil || u.RawQuery != "" {
 		t.Fatal("isolated loopback Elasticsearch required")
 	}
-	engine, err := NewEngine(&server.ElasticsearchConfig{Hosts: endpoint})
+	engine, err := NewEngine(serverconfig.ElasticsearchConfig{Hosts: endpoint})
 	if err != nil {
 		t.Fatal(err)
 	}

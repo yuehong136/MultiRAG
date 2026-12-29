@@ -34,6 +34,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
@@ -263,11 +264,11 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 	parserIDs := "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email"
 
 	if cfg != nil {
-		chatModel = cfg.UserDefaultLLM.DefaultModels.ChatModel.Name
-		embeddingModel = cfg.UserDefaultLLM.DefaultModels.EmbeddingModel.Name
-		asrModel = cfg.UserDefaultLLM.DefaultModels.ASRModel.Name
-		vlmModel = cfg.UserDefaultLLM.DefaultModels.Image2TextModel.Name
-		rerankModel = cfg.UserDefaultLLM.DefaultModels.RerankModel.Name
+		chatModel = cfg.UserDefaultLLM().DefaultModels.ChatModel.Name
+		embeddingModel = cfg.UserDefaultLLM().DefaultModels.EmbeddingModel.Name
+		asrModel = cfg.UserDefaultLLM().DefaultModels.ASRModel.Name
+		vlmModel = cfg.UserDefaultLLM().DefaultModels.Image2TextModel.Name
+		rerankModel = cfg.UserDefaultLLM().DefaultModels.RerankModel.Name
 	}
 
 	tenantStatus := "1"
@@ -305,7 +306,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 
 	// Registration and admin creation use the same current catalog and transaction.
 	if cfg != nil {
-		if err := service.InitializeAdminTenantModels(tx, tenant, cfg.UserDefaultLLM.DefaultModels); err != nil {
+		if err := service.InitializeAdminTenantModels(tx, tenant, cfg.UserDefaultLLM().DefaultModels); err != nil {
 			rollbackTx()
 			return nil, fmt.Errorf("failed to initialize tenant models: %w", err)
 		}
@@ -959,14 +960,14 @@ func (s *Service) DeleteUserAPIToken(ctx context.Context, username, key string) 
 // visibleServiceConfigs assigns the same public IDs for list and detail.
 // Runtime heartbeats replace the static API and executor placeholders.
 func visibleServiceConfigs(configs []map[string]any) []map[string]any {
-	current := server.StorageMinio
-	if cfg := server.GetConfig(); cfg != nil && cfg.StorageEngine.Type != "" {
-		current = cfg.StorageEngine.Type
+	current := serverconfig.StorageMinio
+	if cfg := server.GetConfig(); cfg != nil && cfg.StorageEngine().Type != "" {
+		current = cfg.StorageEngine().Type
 	}
 	return selectedServiceConfigs(configs, current)
 }
 
-func selectedServiceConfigs(configs []map[string]any, active server.StorageType) []map[string]any {
+func selectedServiceConfigs(configs []map[string]any, active serverconfig.StorageType) []map[string]any {
 	result := make([]map[string]any, 0, len(configs))
 	for _, config := range configs {
 		if config["service_type"] == "file_store" {
@@ -986,7 +987,11 @@ func selectedServiceConfigs(configs []map[string]any, active server.StorageType)
 }
 
 func (s *Service) ListServices(ctx context.Context) ([]map[string]interface{}, error) {
-	result := visibleServiceConfigs(server.GetAllConfigs())
+	rows, err := server.GetAllConfigs()
+	if err != nil {
+		return nil, err
+	}
+	result := visibleServiceConfigs(rows)
 	for i, config := range result {
 		detail, err := s.GetServiceDetails(ctx, config)
 		config["status"] = "timeout"
@@ -1022,9 +1027,9 @@ func (s *Service) GetServiceDetails(ctx context.Context, configDict map[string]i
 	case "tracing":
 		cfg := server.GetConfig()
 		status := "unknown"
-		if cfg != nil && cfg.OTel.Enabled {
+		if cfg != nil && cfg.OTel().Enabled {
 			status = "timeout"
-			if server.TracingAlive(context.Background(), cfg.OTel) {
+			if server.TracingAlive(context.Background(), cfg.OTel()) {
 				status = "alive"
 			}
 		}
@@ -1170,7 +1175,7 @@ func (s *Service) getESClusterStats(name string) (map[string]interface{}, error)
 
 	// Get ES config from server config
 	cfg := server.GetConfig()
-	if cfg == nil || cfg.DocEngine.ES == nil {
+	if cfg == nil || cfg.DocEngine().ES == nil {
 		return map[string]interface{}{
 			"service_name": name,
 			"status":       "timeout",
@@ -1179,7 +1184,7 @@ func (s *Service) getESClusterStats(name string) (map[string]interface{}, error)
 	}
 
 	// Create ES engine and get cluster stats
-	esEngine, err := elasticsearch.NewEngine(cfg.DocEngine.ES)
+	esEngine, err := elasticsearch.NewEngine(*cfg.DocEngine().ES)
 	if err != nil {
 		return map[string]interface{}{
 			"service_name": name,
@@ -1218,11 +1223,12 @@ func (s *Service) getInfinityStatus(name string) (map[string]interface{}, error)
 func (s *Service) checkOlapAlive(name string) (map[string]any, error) {
 	unavailable := map[string]any{"service_name": name, "status": "timeout", "message": "ClickHouse unavailable"}
 	cfg := server.GetConfig()
-	if cfg == nil || !cfg.ClickHouse.Enabled {
+	if cfg == nil || !cfg.ClickHouse().Enabled {
 		return map[string]any{"service_name": name, "status": "unknown", "message": "ClickHouse disabled"}, nil
 	}
 	if clickhouse.GetDriver() == nil {
-		if err := clickhouse.Init(&cfg.ClickHouse, context.Background()); err != nil {
+		analytics := cfg.ClickHouse()
+		if err := clickhouse.Init(&analytics, context.Background()); err != nil {
 			return unavailable, nil
 		}
 	}
@@ -1240,7 +1246,10 @@ func (s *Service) checkMultiRAGServerAlive(name string) (map[string]interface{},
 	// Get multirag config from allConfigs
 	var host string
 	var port int
-	allConfigs := server.GetAllConfigs()
+	allConfigs, err := server.GetAllConfigs()
+	if err != nil {
+		return nil, err
+	}
 	for _, config := range allConfigs {
 		if serviceType, ok := config["service_type"].(string); ok && serviceType == "multirag_server" {
 			if h, ok := config["host"].(string); ok {
@@ -1309,7 +1318,10 @@ func (s *Service) checkMinioAlive(name string) (map[string]interface{}, error) {
 	var secure bool
 	var verify bool = true
 
-	allConfigs := server.GetAllConfigs()
+	allConfigs, err := server.GetAllConfigs()
+	if err != nil {
+		return nil, err
+	}
 	for _, config := range allConfigs {
 		if serviceType, ok := config["service_type"].(string); ok && serviceType == "file_store" && config["name"] == "minio" {
 			// Get host from config
@@ -1509,7 +1521,10 @@ func (s *Service) SetVariable(ctx context.Context, varName, varValue string) err
 // ListAllConfigs get all configs
 // Returns all service configurations from the config file
 func (s *Service) ListAllConfigs() ([]map[string]interface{}, error) {
-	configs := server.GetAllConfigs()
+	configs, err := server.GetAllConfigs()
+	if err != nil {
+		return nil, err
+	}
 	rows := make([]map[string]interface{}, 0, len(configs))
 	for _, config := range configs {
 		rows = append(rows, publicServiceConfig(config))
@@ -1651,7 +1666,7 @@ func (s *Service) HandleHeartbeat(message *common.BaseMessage) (common.ErrorCode
 // InitDefaultAdmin initialize default admin user
 // This matches Python's init_default_admin behavior
 func (s *Service) InitDefaultAdmin() error {
-	cfg := server.GetConfig().DefaultSuperUser
+	cfg := server.GetConfig().DefaultSuperUser()
 
 	// Query superusers
 	var users []*entity.User

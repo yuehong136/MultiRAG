@@ -40,7 +40,7 @@ func TestMapMemoryMessageESUpdateFieldsRefreshesTokens(t *testing.T) {
 }
 
 func TestMemoryRejectsUnboundExtractionBeforeInsert(t *testing.T) {
-	engine := &elasticsearchEngine{}
+	engine := &Engine{}
 	for _, tc := range []struct {
 		kind   string
 		source int64

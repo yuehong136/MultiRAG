@@ -135,7 +135,7 @@ func TestAfter298RoutesHTTPAndSQL(t *testing.T) {
 		}
 	})
 	oldKey := server.GetSecretKey()
-	if err = server.FromConfigFile(private); err != nil {
+	if err = server.Init(private); err != nil {
 		t.Fatal("private config")
 	}
 	if err = server.InitVariables(nil); err != nil {

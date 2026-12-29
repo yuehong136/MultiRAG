@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"multirag/internal/common"
+
 	"github.com/spf13/viper"
 )
 
@@ -51,6 +53,7 @@ func Load(path string) (*Snapshot, error) {
 		if path != "" || !errors.As(err, &missing) {
 			return nil, fmt.Errorf("read configuration: %w", err)
 		}
+		common.Info("Config file not found, using environment variables only")
 	}
 	var values Settings
 	if err := v.Unmarshal(&values); err != nil {

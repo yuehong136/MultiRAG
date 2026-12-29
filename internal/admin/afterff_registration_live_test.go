@@ -19,8 +19,10 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/configtest"
 )
 
 func encryptedRegistrationPassword(t *testing.T) string {
@@ -48,12 +50,12 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
 	requireAfterFFDatabase(t, cfg)
-	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
+	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database().Database, "schema": cfg.Database().Schema, "host": cfg.Database().Host, "port": cfg.Database().Port})
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
@@ -62,7 +64,7 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,9 +166,9 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 			}
 		}
 	})
-	previousDefaults := cfg.UserDefaultLLM.DefaultModels
-	cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{ASRModel: server.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: "owned-admin-asr-fixture", BaseURL: "https://owned.invalid/v1"}}
-	t.Cleanup(func() { cfg.UserDefaultLLM.DefaultModels = previousDefaults })
+	configtest.Override(t, func(v *serverconfig.Settings) {
+		v.UserDefaultLLM.DefaultModels = serverconfig.DefaultModelsConfig{ASRModel: serverconfig.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: "owned-admin-asr-fixture", BaseURL: "https://owned.invalid/v1"}}
+	})
 	definition, err := dao.GetModelProviderManager().GetModelByName("Groq", "whisper-large-v3")
 	if err != nil || definition.MaxTokens != 0 {
 		t.Fatal("zero-limit ASR catalog fixture changed")

@@ -14,14 +14,14 @@ import (
 	esengine "multirag/internal/engine/elasticsearch"
 	infengine "multirag/internal/engine/infinity"
 	"multirag/internal/engine/types"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 type engineStoreLiveConfig struct {
 	Tenant   string
-	Database server.DatabaseConfig
-	ES       server.ElasticsearchConfig
-	Infinity server.InfinityConfig
+	Database serverconfig.DatabaseConfig
+	ES       serverconfig.ElasticsearchConfig
+	Infinity serverconfig.InfinityConfig
 }
 
 func TestEngineStoresLive(t *testing.T) {
@@ -48,9 +48,9 @@ func TestEngineStoresLive(t *testing.T) {
 	var store engine.DocEngine
 	switch kind {
 	case "elasticsearch":
-		store, err = esengine.NewEngine(&cfg.ES)
+		store, err = esengine.NewEngine(cfg.ES)
 	case "infinity":
-		store, err = infengine.NewEngine(&cfg.Infinity)
+		store, err = infengine.NewEngine(cfg.Infinity)
 	default:
 		t.Fatal("explicit engine kind required")
 	}

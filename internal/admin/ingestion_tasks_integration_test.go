@@ -34,11 +34,11 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	if path == "" {
 		t.Fatal("owned JetStream fixture required")
 	}
-	if err := server.FromConfigFile(path); err != nil {
+	if err := server.Init(path); err != nil {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.Ingestor.MQType != "nats" {
+	if cfg.NATS().Host != "127.0.0.1" || cfg.Ingestor().MQType != "nats" {
 		t.Fatal("local JetStream fixture required")
 	}
 	if err := f.db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}); err != nil {
@@ -143,7 +143,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 		t.Fatal(result)
 	}
 	// Exercise a failed publish against our own closed connection.
-	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	assertQueue := func(want string) {
@@ -166,11 +166,11 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	if err == nil || statusOf("running") != "STOPPING" {
 		t.Fatal("failed notification did not preserve stop intent", err)
 	}
-	if err = engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err = engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.GetMessageQueueEngine().Close()
-	conn, err := nats.Connect("nats://" + net.JoinHostPort(cfg.Nats.Host, strconv.Itoa(cfg.Nats.Port)))
+	conn, err := nats.Connect("nats://" + net.JoinHostPort(cfg.NATS().Host, strconv.Itoa(cfg.NATS().Port)))
 	if err != nil {
 		t.Fatal(err)
 	}

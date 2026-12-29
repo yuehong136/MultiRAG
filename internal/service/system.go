@@ -52,8 +52,8 @@ type ConfigResponse struct {
 func (s *SystemService) GetConfig() (*ConfigResponse, error) {
 	cfg := server.GetConfig()
 	return &ConfigResponse{
-		RegisterEnabled:      cfg.RegisterEnabled,
-		DisablePasswordLogin: cfg.Authentication.DisablePasswordLogin,
+		RegisterEnabled:      cfg.RegisterEnabled(),
+		DisablePasswordLogin: cfg.Authentication().DisablePasswordLogin,
 	}, nil
 }
 
@@ -193,7 +193,7 @@ func (s *SystemService) GetPublicConfigs() (map[string]any, error) {
 	if cfg == nil {
 		return nil, errors.New("configuration unavailable")
 	}
-	return map[string]any{"RegisterEnabled": cfg.RegisterEnabled, "Language": cfg.Language, "Log": map[string]any{"Level": common.GetLogLevel()}, "Database": map[string]any{"Driver": cfg.Database.Driver}, "DocEngine": map[string]any{"Type": cfg.DocEngine.Type}, "StorageEngine": map[string]any{"Type": cfg.StorageEngine.Type}}, nil
+	return map[string]any{"RegisterEnabled": cfg.RegisterEnabled(), "Language": cfg.Language(), "Log": map[string]any{"Level": common.GetLogLevel()}, "Database": map[string]any{"Driver": cfg.Database().Driver}, "DocEngine": map[string]any{"Type": cfg.DocEngine().Type}, "StorageEngine": map[string]any{"Type": cfg.StorageEngine().Type}}, nil
 }
 
 // ListAllVariables list all variables

@@ -34,7 +34,7 @@ import (
 	"multirag/internal/common"
 	rediscli "multirag/internal/engine/redis"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func webhookRedis(t *testing.T) *miniredis.Miniredis {
@@ -47,7 +47,7 @@ func webhookRedis(t *testing.T) *miniredis.Miniredis {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rediscli.Init(&server.RedisConfig{Host: r.Host(), Port: port}); err != nil {
+	if err := rediscli.InitWithConfig(serverconfig.RedisConfig{Host: r.Host(), Port: port}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

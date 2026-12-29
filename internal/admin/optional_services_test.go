@@ -2,9 +2,11 @@ package admin
 
 import (
 	"encoding/json"
-	"multirag/internal/server"
+
 	"strings"
 	"testing"
+
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestPublicOptionalServiceInventory(t *testing.T) {
@@ -35,12 +37,12 @@ func TestOnlyActiveFileStoreHasPublicID(t *testing.T) {
 		{"id": 8, "service_type": "file_store", "name": "s3", "extra": map[string]any{"store_type": "s3"}},
 	}
 	for _, tc := range []struct {
-		mode  server.StorageType
+		mode  serverconfig.StorageType
 		names []string
 	}{
-		{server.StorageMinio, []string{"minio", "elasticsearch"}},
-		{server.StorageS3, []string{"elasticsearch", "s3"}},
-		{server.StorageOSS, []string{"elasticsearch"}},
+		{serverconfig.StorageMinio, []string{"minio", "elasticsearch"}},
+		{serverconfig.StorageS3, []string{"elasticsearch", "s3"}},
+		{serverconfig.StorageOSS, []string{"elasticsearch"}},
 	} {
 		items := selectedServiceConfigs(raw, tc.mode)
 		if len(items) != len(tc.names) {

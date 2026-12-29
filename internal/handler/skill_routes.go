@@ -16,12 +16,13 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service"
 )
 
 // AttachSkillCore registers the explicit namespace and chosen legacy alias.
 // Core tables, objects and index namespaces belong to this Go deployment.
-func AttachSkillCore(r *gin.Engine, cfg *server.Config, authenticate func(context.Context, string, string) (string, error), listModels func(context.Context, string) (any, error), blobs service.SkillBlobStore) (func(), error) {
+func AttachSkillCore(r *gin.Engine, docs serverconfig.DocEngineConfig, authenticate func(context.Context, string, string) (string, error), listModels func(context.Context, string) (any, error), blobs service.SkillBlobStore) (func(), error) {
 	protocol, e := server.SkillsProtocol()
 	if e != nil {
 		return nil, e
@@ -37,7 +38,7 @@ func AttachSkillCore(r *gin.Engine, cfg *server.Config, authenticate func(contex
 		registerSkillProtocols(r, protocol, false)
 		return func() {}, nil
 	}
-	if cfg.DocEngine.Type != server.EngineMilvus || cfg.DocEngine.Milvus == nil {
+	if docs.Type != serverconfig.EngineMilvus || docs.Milvus == nil {
 		return unavailable(fmt.Errorf("Go Skills core requires the verified Milvus adapter"))
 	}
 	if blobs == nil {
@@ -47,7 +48,7 @@ func AttachSkillCore(r *gin.Engine, cfg *server.Config, authenticate func(contex
 		return unavailable(e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := cfg.DocEngine.Milvus
+	m := docs.Milvus
 	connect, done := context.WithTimeout(ctx, 10*time.Second)
 	doc, e := engine.NewSkillMilvus(connect, &mc.ClientConfig{Address: m.Hosts, Username: m.Username, Password: m.Password, APIKey: m.Token, DBName: m.DBName})
 	done()

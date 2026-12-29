@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 
 	"bytes"
@@ -91,7 +92,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	var cfg struct {
 		Host, User, Password, Database string
 		Port                           int
-		Elasticsearch                  server.ElasticsearchConfig
+		Elasticsearch                  serverconfig.ElasticsearchConfig
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(raw, &cfg) != nil || cfg.Host != "127.0.0.1" || cfg.Port != 5432 || cfg.Database != database || cfg.Elasticsearch.Hosts != "http://localhost:1200" {
@@ -153,7 +154,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 		t.Fatal("write owned runtime configuration")
 	}
 
-	if server.FromConfigFile(configPath) != nil || server.InitVariables(nil) != nil {
+	if server.Init(configPath) != nil || server.InitVariables(nil) != nil {
 		t.Fatal("load owned runtime configuration")
 	}
 	// InitDB migrates only this already-owned scratch database and loads the
@@ -343,7 +344,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	if err := nlp.InitQueryBuilderFromTokenizer("resource"); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.Init(&server.DocEngineConfig{Type: server.EngineElasticsearch, ES: &cfg.Elasticsearch}); err != nil {
+	if err := engine.InitWithConfig(serverconfig.DocEngineConfig{Type: serverconfig.EngineElasticsearch, ES: &cfg.Elasticsearch}); err != nil {
 		message := err.Error()
 		for _, value := range []string{cfg.Elasticsearch.Username, cfg.Elasticsearch.Password} {
 			if value != "" {

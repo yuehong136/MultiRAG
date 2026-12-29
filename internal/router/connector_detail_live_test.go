@@ -186,7 +186,7 @@ func TestConnectorDetailHTTPJWTAndSQL(t *testing.T) {
 	if configPath == "" {
 		t.Fatal("pre-registered authentication config required")
 	}
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.InitVariables(nil); err != nil {

@@ -21,13 +21,14 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
 )
 
 type documentFilesExternalConfig struct {
-	MinIO server.MinioConfig
+	MinIO serverconfig.MinioConfig
 	Redis struct {
 		Host, Password string
 		DB             int
@@ -227,7 +228,7 @@ func TestDocumentFilesMinioRedis(t *testing.T) {
 		t.Fatal("owned F MinIO bucket creation failed")
 	}
 	cfg.MinIO.Bucket = cfg.Bucket
-	store, err := storage.NewMinioStorage(&cfg.MinIO)
+	store, err := storage.NewMinioStorage(cfg.MinIO)
 	if err != nil {
 		t.Fatal("real F MinIO adapter unavailable")
 	}

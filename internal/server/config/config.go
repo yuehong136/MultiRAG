@@ -2,6 +2,7 @@
 package config
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 
@@ -41,6 +42,9 @@ type Snapshot struct {
 	sharedPort int
 }
 
+// Loaded reports whether this snapshot was created by Load or With.
+func (s *Snapshot) Loaded() bool { return s != nil && s.values != nil }
+
 func (s *Snapshot) Sections() []string                   { return slices.Clone(s.sections) }
 func (s *Snapshot) General() GeneralConfig               { return s.values.General }
 func (s *Snapshot) ClickHouse() clickhouse.Config        { return s.values.ClickHouse }
@@ -79,6 +83,9 @@ func clonePtr[T any](value *T) *T {
 
 // With applies startup overrides to a private copy, then revalidates it.
 func (s *Snapshot) With(apply func(*Settings)) (*Snapshot, error) {
+	if !s.Loaded() || apply == nil {
+		return nil, fmt.Errorf("loaded configuration and override are required")
+	}
 	next := *s
 	values := s.values.clone()
 	apply(values)

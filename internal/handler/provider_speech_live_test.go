@@ -54,10 +54,10 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("load owned speech config")
 	}
-	if !regexp.MustCompile(`^multirag_after1c_b_speech_[a-z0-9_]{6,32}$`).MatchString(server.GetConfig().Database.Database) {
+	if !regexp.MustCompile(`^multirag_after1c_b_speech_[a-z0-9_]{6,32}$`).MatchString(server.GetConfig().Database().Database) {
 		t.Fatal("unowned speech database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -68,7 +68,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

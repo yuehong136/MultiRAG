@@ -32,7 +32,7 @@ import (
 )
 
 // DropTable deletes a table/index
-func (e *infinityEngine) dropTable(ctx context.Context, indexName string) error {
+func (e *Engine) dropTable(ctx context.Context, indexName string) error {
 	if err := validateStoreName(indexName); err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func (e *infinityEngine) dropTable(ctx context.Context, indexName string) error 
 }
 
 // TableExists checks if table/index exists
-func (e *infinityEngine) tableExists(ctx context.Context, indexName string) (bool, error) {
+func (e *Engine) tableExists(ctx context.Context, indexName string) (bool, error) {
 	if err := validateStoreName(indexName); err != nil {
 		return false, err
 	}
@@ -285,32 +285,32 @@ func validateChunkScope(base, dataset string) error {
 	}
 	return validateStoreName(buildChunkTableName(base, dataset))
 }
-func (e *infinityEngine) ChunkStoreExists(ctx context.Context, base, dataset string) (bool, error) {
+func (e *Engine) ChunkStoreExists(ctx context.Context, base, dataset string) (bool, error) {
 	if err := validateChunkScope(base, dataset); err != nil {
 		return false, err
 	}
 	return e.tableExists(ctx, buildChunkTableName(base, dataset))
 }
-func (e *infinityEngine) DropChunkStore(ctx context.Context, base, dataset string) error {
+func (e *Engine) DropChunkStore(ctx context.Context, base, dataset string) error {
 	if err := validateChunkScope(base, dataset); err != nil {
 		return err
 	}
 	return e.dropTable(ctx, buildChunkTableName(base, dataset))
 }
-func (e *infinityEngine) MetadataStoreExists(ctx context.Context, tenant string) (bool, error) {
+func (e *Engine) MetadataStoreExists(ctx context.Context, tenant string) (bool, error) {
 	if strings.TrimSpace(tenant) == "" {
 		return false, fmt.Errorf("tenant is required")
 	}
 	return e.tableExists(ctx, buildMetadataTableName(tenant))
 }
-func (e *infinityEngine) DropMetadataStore(ctx context.Context, tenant string) error {
+func (e *Engine) DropMetadataStore(ctx context.Context, tenant string) error {
 	if strings.TrimSpace(tenant) == "" {
 		return fmt.Errorf("tenant is required")
 	}
 	return e.dropTable(ctx, buildMetadataTableName(tenant))
 }
 
-func (e *infinityEngine) deleteRows(ctx context.Context, condition map[string]interface{}, tableName string) (int64, error) {
+func (e *Engine) deleteRows(ctx context.Context, condition map[string]interface{}, tableName string) (int64, error) {
 	if err := validateStoreName(tableName); err != nil {
 		return 0, err
 	}
@@ -348,7 +348,7 @@ func (e *infinityEngine) deleteRows(ctx context.Context, condition map[string]in
 	return delResp.DeletedRows, nil
 }
 
-func (e *infinityEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, base, dataset string) (int64, error) {
+func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interface{}, base, dataset string) (int64, error) {
 	if err := validateChunkScope(base, dataset); err != nil {
 		return 0, err
 	}
@@ -370,7 +370,7 @@ func (e *infinityEngine) DeleteChunks(ctx context.Context, condition map[string]
 	scoped["kb_id"] = dataset
 	return e.deleteRows(ctx, scoped, buildChunkTableName(base, dataset))
 }
-func (e *infinityEngine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenant string) (int64, error) {
+func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenant string) (int64, error) {
 	if strings.TrimSpace(tenant) == "" || len(condition) == 0 {
 		return 0, fmt.Errorf("tenant and metadata deletion condition are required")
 	}

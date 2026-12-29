@@ -52,10 +52,10 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("owned config could not be loaded")
 	}
-	if len(server.GetConfig().Server.SecretKey) < 32 {
+	if len(server.GetConfig().Server().SecretKey) < 32 {
 		t.Fatal("owned fixture requires a configured signing key")
 	}
 	// The configured key initializes process-local runtime variables without
@@ -64,10 +64,10 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 		t.Fatal("fixture runtime signing variables unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
+	if cfg.Database().Host != "127.0.0.1" || cfg.Database().Port != 5432 || cfg.Database().Database != "multirag_batch_g_afterff_20261028" || cfg.Database().Schema != "usr_ai" {
 		t.Fatal("exact owned PostgreSQL target required")
 	}
-	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
+	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database().Database, "schema": cfg.Database().Schema, "host": cfg.Database().Host, "port": cfg.Database().Port})
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
@@ -76,7 +76,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,7 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 var (
@@ -51,7 +52,7 @@ type Client struct {
 	luaDeleteIfEqual *redis.Script
 	luaTokenBucket   *redis.Script
 	luaAutoIncrement *redis.Script
-	config           *server.RedisConfig
+	config           *serverconfig.RedisConfig
 }
 
 // Message represents a message from Redis Stream
@@ -112,13 +113,16 @@ const (
 
 // Init publishes a connected client. A failed attempt may be retried; an
 // initialized client stays in use until Close is called.
-func Init(cfg *server.RedisConfig) error {
-	if cfg == nil {
+func Init() error {
+	snapshot := server.GetConfig()
+	if snapshot == nil {
 		return fmt.Errorf("redis configuration is required")
 	}
-	config := *cfg
-	// The existing config loader preserves the brackets in [IPv6]:port.
-	// Normalize only a valid bracketed IPv6 address before JoinHostPort.
+	return InitWithConfig(snapshot.Redis())
+}
+
+// InitWithConfig owns a copy of the settings for this connection.
+func InitWithConfig(config serverconfig.RedisConfig) error {
 	if strings.HasPrefix(config.Host, "[") && strings.HasSuffix(config.Host, "]") {
 		address, err := netip.ParseAddr(config.Host[1 : len(config.Host)-1])
 		if err != nil || !address.Is6() {

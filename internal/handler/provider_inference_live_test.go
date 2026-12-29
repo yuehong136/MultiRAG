@@ -38,10 +38,10 @@ func TestModelInferenceLiveHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("load private config failed")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_inference_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_inference_") {
 		t.Fatal("requires owned database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -49,7 +49,7 @@ func TestModelInferenceLiveHTTPAndSQL(t *testing.T) {
 	}
 	pool, _ := dao.DB.DB()
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

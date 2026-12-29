@@ -36,7 +36,7 @@ import (
 )
 
 // CreateMetadataStore creates the document metadata table
-func (e *infinityEngine) CreateMetadataStore(ctx context.Context, tenantID string) error {
+func (e *Engine) CreateMetadataStore(ctx context.Context, tenantID string) error {
 	if strings.TrimSpace(tenantID) == "" {
 		return fmt.Errorf("tenant is required")
 	}
@@ -51,7 +51,7 @@ func (e *infinityEngine) CreateMetadataStore(ctx context.Context, tenantID strin
 	return e.createMetadataStore(ctx, db, indexName)
 }
 
-func (e *infinityEngine) createMetadataStore(ctx context.Context, db *infinity.Database, indexName string) error {
+func (e *Engine) createMetadataStore(ctx context.Context, db *infinity.Database, indexName string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func (e *infinityEngine) createMetadataStore(ctx context.Context, db *infinity.D
 // InsertMetadata inserts document metadata into tenant's metadata table
 // Table name format: multirag_doc_meta_{tenant_id}
 // Replace existing metadata with same id and kb_id
-func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[string]interface{}, tenantID string) ([]string, error) {
+func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]interface{}, tenantID string) ([]string, error) {
 	if strings.TrimSpace(tenantID) == "" {
 		return nil, fmt.Errorf("tenant is required")
 	}
@@ -222,10 +222,10 @@ func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[stri
 }
 
 // UpdateMetadata replaces the entire logical object.
-func (e *infinityEngine) UpdateMetadata(ctx context.Context, docID, kbID string, metaFields map[string]any, tenantID string) error {
+func (e *Engine) UpdateMetadata(ctx context.Context, docID, kbID string, metaFields map[string]any, tenantID string) error {
 	return e.writeMetadata(ctx, docID, kbID, metaFields, nil, tenantID, false)
 }
-func (e *infinityEngine) PatchMetadata(ctx context.Context, docID, kbID string, fields map[string]any, removed []string, tenantID string) error {
+func (e *Engine) PatchMetadata(ctx context.Context, docID, kbID string, fields map[string]any, removed []string, tenantID string) error {
 	if len(removed) > 0 {
 		if err := types.ValidateMetadataKeys(removed); err != nil {
 			return err
@@ -237,7 +237,7 @@ func (e *infinityEngine) PatchMetadata(ctx context.Context, docID, kbID string, 
 	return e.writeMetadata(ctx, docID, kbID, fields, removed, tenantID, true)
 }
 
-func (e *infinityEngine) writeMetadata(ctx context.Context, docID, kbID string, metaFields map[string]any, removed []string, tenantID string, patch bool) error {
+func (e *Engine) writeMetadata(ctx context.Context, docID, kbID string, metaFields map[string]any, removed []string, tenantID string, patch bool) error {
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(docID) == "" || strings.TrimSpace(kbID) == "" {
 		return fmt.Errorf("tenant, document and dataset are required")
 	}
@@ -395,7 +395,7 @@ func decodeMetadataColumn(values []interface{}, count int) ([]interface{}, error
 
 // SearchMetadata reads the tenant directory directly; metadata tables have no
 // chunk visibility, token or vector columns.
-func (e *infinityEngine) SearchMetadata(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *Engine) SearchMetadata(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

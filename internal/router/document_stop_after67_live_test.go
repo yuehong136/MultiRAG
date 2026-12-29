@@ -1,6 +1,7 @@
 package router
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"context"
@@ -50,8 +51,8 @@ func TestDocumentStopAfter67Live(t *testing.T) {
 		t.Fatal("private config unavailable")
 	}
 	var cfg struct {
-		Database server.DatabaseConfig
-		Redis    server.RedisConfig
+		Database serverconfig.DatabaseConfig
+		Redis    serverconfig.RedisConfig
 	}
 	if json.Unmarshal(raw, &cfg) != nil {
 		t.Fatal("invalid private config")
@@ -84,7 +85,7 @@ func TestDocumentStopAfter67Live(t *testing.T) {
 		}
 	})
 	previousKey := server.GetSecretKey()
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal("config load")
 	}
 	if err := server.InitVariables(nil); err != nil {

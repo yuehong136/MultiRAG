@@ -1,10 +1,13 @@
 package main
 
 import (
+	"path/filepath"
+
 	"context"
 	"errors"
 	"flag"
-	"multirag/internal/server"
+
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/server/local"
 	"net"
 	"net/http"
@@ -153,16 +156,29 @@ func TestAPIReportsBindFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cfg server.Config
-	cfg.General.HeartbeatInterval = time.Second
-	cfg.Server.Host = "127.0.0.1"
-	cfg.Server.Port, err = strconv.Atoi(port)
+	boundPort, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err = os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := serverconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = cfg.With(func(options *serverconfig.Settings) {
+		options.General.HeartbeatInterval = time.Second
+		options.Server.Host = "127.0.0.1"
+		options.Server.Port = boundPort
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	err = serveAPI(ctx, &cfg, "reserved-port", gin.New())
+	err = serveAPI(ctx, cfg, "reserved-port", gin.New())
 	var op *net.OpError
 	if !errors.As(err, &op) || op.Op != "listen" {
 		t.Fatalf("listener collision did not reach caller: %v", err)

@@ -81,7 +81,7 @@ func (e *aggregateTagsMockEngine) Search(ctx context.Context, req *types.SearchR
 
 func tagTestStore(t *testing.T, f *scratch.Services) *aggregateTagsMockEngine {
 	t.Helper()
-	es, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	es, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}

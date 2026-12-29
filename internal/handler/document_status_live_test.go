@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 	docsvc "multirag/internal/service/document"
 
@@ -37,12 +38,12 @@ import (
 
 type liveDocumentStatusConfig struct {
 	SecretKey     string
-	Database      server.DatabaseConfig
+	Database      serverconfig.DatabaseConfig
 	InfinityURI   string
 	InfinityDB    string
-	EngineType    server.EngineType
-	Milvus        server.MilvusConfig
-	Elasticsearch server.ElasticsearchConfig
+	EngineType    serverconfig.EngineType
+	Milvus        serverconfig.MilvusConfig
+	Elasticsearch serverconfig.ElasticsearchConfig
 }
 
 // This private signing key avoids writing the global system Redis secret.
@@ -101,16 +102,16 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	t.Log("three concurrently held PostgreSQL connections resolve usr_ai")
 	var store engine.DocEngine
 	switch cfg.EngineType {
-	case server.EngineElasticsearch:
-		store, err = esengine.NewEngine(&cfg.Elasticsearch)
+	case serverconfig.EngineElasticsearch:
+		store, err = esengine.NewEngine(cfg.Elasticsearch)
 		if err == nil && os.Getenv("RAG_DICT_PATH") != "" {
 			err = tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1, DictPath: os.Getenv("RAG_DICT_PATH")})
 			defer tokenizer.Close()
 		}
-	case server.EngineInfinity:
-		store, err = infengine.NewEngine(&server.InfinityConfig{URI: cfg.InfinityURI, DBName: cfg.InfinityDB})
-	case server.EngineMilvus:
-		store, err = milvusengine.NewEngine(&cfg.Milvus)
+	case serverconfig.EngineInfinity:
+		store, err = infengine.NewEngine(serverconfig.InfinityConfig{URI: cfg.InfinityURI, DBName: cfg.InfinityDB})
+	case serverconfig.EngineMilvus:
+		store, err = milvusengine.NewEngine(cfg.Milvus)
 	}
 	if err != nil {
 		t.Fatal(err)

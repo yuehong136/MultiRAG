@@ -86,7 +86,7 @@ func TestKGInfinityDenseSimilarityFiniteAndExplicitZero(t *testing.T) {
 }
 
 func TestKGInfinityInvalidSimilarityFailsBeforeSDKAccess(t *testing.T) {
-	store := &infinityEngine{}
+	store := &Engine{}
 	request := &types.SearchRequest{
 		IndexNames: []string{"multirag_owned"},
 		KbIDs:      []string{"owned-kb"},

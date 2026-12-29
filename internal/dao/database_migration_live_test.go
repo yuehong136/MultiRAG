@@ -28,10 +28,10 @@ func migrationTestDB(t *testing.T) *gorm.DB {
 		}
 		t.Skip("requires owned SQL fixture")
 	}
-	if err := server.FromConfigFile(path); err != nil {
+	if err := server.Init(path); err != nil {
 		t.Fatal(err)
 	}
-	cfg := server.GetConfig().Database
+	cfg := server.GetConfig().Database()
 	if cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}

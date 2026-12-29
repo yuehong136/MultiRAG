@@ -50,7 +50,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("server:\n  secret_key: owned-document-list-secret-key-32-characters\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(cfg); err != nil {
+	if err := server.Init(cfg); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

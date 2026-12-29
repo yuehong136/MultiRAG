@@ -476,7 +476,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		if redisengine.Get() != nil {
 			t.Fatal("previous Redis engine owner must close its client before this case")
 		}
-		if err := redisengine.Init(&env.Config.Redis); err != nil {
+		if err := redisengine.InitWithConfig(env.Config.Redis); err != nil {
 			t.Fatal("initialize actual Redis engine for public Agent execution")
 		}
 		client := redisengine.Get().GetClient()

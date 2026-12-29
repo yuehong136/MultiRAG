@@ -32,7 +32,8 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 )
@@ -41,7 +42,7 @@ import (
 type ChunkService struct {
 	models     *ModelProviderService
 	docEngine  engine.DocEngine
-	engineType server.EngineType
+	engineType serverconfig.EngineType
 
 	kbDAO *dao.KnowledgebaseDAO
 }

@@ -1,6 +1,7 @@
 package router
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 	docsvc "multirag/internal/service/document"
 
@@ -101,7 +102,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("multirag:\n  secret_key: "+strings.Repeat("t", 37)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(cfgPath); err != nil {
+	if err := server.Init(cfgPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.InitVariables(nil); err != nil {
@@ -246,7 +247,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 			t.Fatal("put owned object")
 		}
 	}
-	baseStore, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_AFTER53_G_MINIO_HOST"), User: os.Getenv("MULTIRAG_AFTER53_G_MINIO_USER"), Password: os.Getenv("MULTIRAG_AFTER53_G_MINIO_PASSWORD")})
+	baseStore, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: os.Getenv("MULTIRAG_AFTER53_G_MINIO_HOST"), User: os.Getenv("MULTIRAG_AFTER53_G_MINIO_USER"), Password: os.Getenv("MULTIRAG_AFTER53_G_MINIO_PASSWORD")})
 	if err != nil {
 		t.Fatal("storage init")
 	}
@@ -684,7 +685,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	if closeErr := file.Close(); err != nil || closeErr != nil {
 		t.Fatal("private signing config")
 	}
-	if server.FromConfigFile(cfg) != nil || server.InitVariables(nil) != nil {
+	if server.Init(cfg) != nil || server.InitVariables(nil) != nil {
 		t.Fatal("signing config")
 	}
 	oldAdmin := local.GetAdminStatus()

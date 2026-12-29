@@ -1,6 +1,7 @@
 package handler
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"bytes"
@@ -111,7 +112,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 		t.Fatal("owned TCP F database required")
 	}
 	var external struct {
-		MinIO server.MinioConfig
+		MinIO serverconfig.MinioConfig
 		Redis struct {
 			Host, Username, Password string
 			DB                       int
@@ -248,7 +249,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	minioCfg := external.MinIO
 	minioCfg.Bucket = bucket
 	minioCfg.PrefixPath = ""
-	store, err := storage.NewMinioStorage(&minioCfg)
+	store, err := storage.NewMinioStorage(minioCfg)
 	if err != nil {
 		t.Fatal("HTTP MinIO storage unavailable")
 	}
@@ -272,7 +273,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("HTTP live test requires uninitialized private Redis client")
 	}
-	if err := redisengine.Init(&server.RedisConfig{Host: redisHost, Port: port, Password: external.Redis.Password, DB: external.Redis.DB}); err != nil {
+	if err := redisengine.InitWithConfig(serverconfig.RedisConfig{Host: redisHost, Port: port, Password: external.Redis.Password, DB: external.Redis.DB}); err != nil {
 		t.Fatal("HTTP Redis connection failed")
 	}
 	t.Cleanup(func() { _ = redisengine.Close() })

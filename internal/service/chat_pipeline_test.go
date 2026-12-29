@@ -14,7 +14,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestNormalizeSQL_StripsThinkBlocks(t *testing.T) {
@@ -855,7 +855,7 @@ func TestBuildSQLReference_ISOTimestampStripped(t *testing.T) {
 
 func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
 	kb := &entity.Knowledgebase{ID: "11111111111111111111111111111111", TenantID: "22222222222222222222222222222222"}
-	for _, engineType := range []server.EngineType{"elasticsearch", "infinity"} {
+	for _, engineType := range []serverconfig.EngineType{"elasticsearch", "infinity"} {
 		t.Run(string(engineType), func(t *testing.T) {
 			var rows []map[string]interface{}
 			expected := "multirag_" + kb.TenantID

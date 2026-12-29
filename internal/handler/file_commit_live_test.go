@@ -3,6 +3,7 @@
 package handler
 
 import (
+	serverconfig "multirag/internal/server/config"
 	filesvc "multirag/internal/service/file"
 
 	"context"
@@ -24,14 +25,13 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
 
 	"multirag/internal/storage"
 )
 
 type fileCommitLiveConfig struct {
 	DSN, User, Other, Tenant, Folder, File, First string
-	Minio                                         server.MinioConfig
+	Minio                                         serverconfig.MinioConfig
 }
 
 func fileCommitRecord(t *testing.T, event map[string]any) {
@@ -107,7 +107,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sqlDB.Close()
-	st, err := storage.NewMinioStorage(&cfg.Minio)
+	st, err := storage.NewMinioStorage(cfg.Minio)
 	if err != nil {
 		t.Fatal("open owned MinIO bucket")
 	}
@@ -197,7 +197,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	}
 
 	// A failed working-object cleanup must not skip the snapshot object.
-	checker, err := storage.NewMinioStorage(&cfg.Minio)
+	checker, err := storage.NewMinioStorage(cfg.Minio)
 	if err != nil {
 		t.Fatal(err)
 	}

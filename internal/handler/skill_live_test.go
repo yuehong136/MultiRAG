@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	filesvc "multirag/internal/service/file"
 
 	modelModule "multirag/internal/entity/models"
@@ -41,10 +42,10 @@ func TestSkillCoreLiveServer(t *testing.T) {
 		t.Fatal(e)
 	}
 	var cfg struct {
-		Database  server.DatabaseConfig
+		Database  serverconfig.DatabaseConfig
 		SecretKey string
 		Milvus    mc.ClientConfig
-		Minio     server.MinioConfig
+		Minio     serverconfig.MinioConfig
 	}
 	if e = json.Unmarshal(raw, &cfg); e != nil {
 		t.Fatal(e)
@@ -71,12 +72,12 @@ func TestSkillCoreLiveServer(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	plain, e := storage.NewMinioStorage(&cfg.Minio)
+	plain, e := storage.NewMinioStorage(cfg.Minio)
 	if e != nil {
 		t.Fatal(e)
 	}
 	storage.GetStorageFactory().SetStorage(plain)
-	config := &server.Config{DocEngine: server.DocEngineConfig{Type: server.EngineMilvus, Milvus: &server.MilvusConfig{Hosts: cfg.Milvus.Address, Username: cfg.Milvus.Username, Password: cfg.Milvus.Password, DBName: cfg.Milvus.DBName}}}
+	config := serverconfig.DocEngineConfig{Type: serverconfig.EngineMilvus, Milvus: &serverconfig.MilvusConfig{Hosts: cfg.Milvus.Address, Username: cfg.Milvus.Username, Password: cfg.Milvus.Password, DBName: cfg.Milvus.DBName}}
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())

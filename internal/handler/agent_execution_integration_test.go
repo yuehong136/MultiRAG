@@ -37,7 +37,8 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/router"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
@@ -132,8 +133,8 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if v.MergeInConfig() != nil {
 		t.Fatal("private overlay required")
 	}
-	pg := server.DatabaseConfig{Driver: "postgres", Host: v.GetString("postgresql.host"), Port: v.GetInt("postgresql.port"), Username: v.GetString("postgresql.user"), Password: v.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
-	rc := server.RedisConfig{Host: v.GetString("redis.host"), Port: v.GetInt("redis.port"), Password: v.GetString("redis.password"), DB: v.GetInt("redis.db")}
+	pg := serverconfig.DatabaseConfig{Driver: "postgres", Host: v.GetString("postgresql.host"), Port: v.GetInt("postgresql.port"), Username: v.GetString("postgresql.user"), Password: v.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
+	rc := serverconfig.RedisConfig{Host: v.GetString("redis.host"), Port: v.GetInt("redis.port"), Password: v.GetString("redis.password"), DB: v.GetInt("redis.db")}
 	if host, port, err := net.SplitHostPort(rc.Host); err == nil {
 		rc.Host = host
 		if _, err := fmt.Sscan(port, &rc.Port); err != nil {
@@ -216,7 +217,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if err := db.Create(&entity.Tenant{ID: owner, Status: &status}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := redisengine.Init(&rc); err != nil {
+	if err := redisengine.InitWithConfig(rc); err != nil {
 		t.Fatal("required Redis unavailable")
 	}
 	client := redisengine.Get().GetClient()

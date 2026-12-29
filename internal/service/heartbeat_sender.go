@@ -70,11 +70,12 @@ func (h *HeartbeatSender) InitHTTPClient() error {
 	if h.logger == nil {
 		h.logger = zap.NewNop()
 	}
-	adminConfig := server.GetAdminConfig()
-	if adminConfig == nil {
+	snapshot := server.GetConfig()
+	if snapshot == nil {
 		return fmt.Errorf("admin configuration not found")
 	}
 
+	adminConfig := snapshot.Admin()
 	h.client = utility.NewHTTPClientBuilder().
 		WithHost(adminConfig.Host).
 		WithPort(adminConfig.Port).

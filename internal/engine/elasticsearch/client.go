@@ -22,7 +22,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"multirag/internal/server"
 	"net/http"
 	"os"
 	"strings"
@@ -30,21 +29,19 @@ import (
 
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/esapi"
+
+	serverconfig "multirag/internal/server/config"
 )
 
 // Engine Elasticsearch engine implementation
-type elasticsearchEngine struct {
-	client *elasticsearch.Client
-	config *server.ElasticsearchConfig
+type Engine struct {
+	client    *elasticsearch.Client
+	config    *serverconfig.ElasticsearchConfig
+	transport *http.Transport
 }
 
 // NewEngine creates an Elasticsearch engine
-func NewEngine(cfg interface{}) (*elasticsearchEngine, error) {
-	esConfig, ok := cfg.(*server.ElasticsearchConfig)
-	if !ok {
-		return nil, fmt.Errorf("invalid Elasticsearch config type, expected *config.ElasticsearchConfig")
-	}
-
+func NewEngine(esConfig serverconfig.ElasticsearchConfig) (*Engine, error) {
 	// Trust the configured private CA without disabling host verification.
 	var tlsConfig *tls.Config
 	if esConfig.CACerts != "" {
@@ -58,15 +55,22 @@ func NewEngine(cfg interface{}) (*elasticsearchEngine, error) {
 		}
 		tlsConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
+	transport := &http.Transport{
+		MaxIdleConnsPerHost:   10,
+		TLSClientConfig:       tlsConfig,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	published := false
+	defer func() {
+		if !published {
+			transport.CloseIdleConnections()
+		}
+	}()
 	client, err := elasticsearch.NewClient(elasticsearch.Config{
 		Addresses: []string{esConfig.Hosts},
 		Username:  esConfig.Username,
 		Password:  esConfig.Password,
-		Transport: &http.Transport{
-			MaxIdleConnsPerHost:   10,
-			TLSClientConfig:       tlsConfig,
-			ResponseHeaderTimeout: 30 * time.Second,
-		},
+		Transport: transport,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Elasticsearch client: %w", err)
@@ -87,26 +91,28 @@ func NewEngine(cfg interface{}) (*elasticsearchEngine, error) {
 		return nil, fmt.Errorf("Elasticsearch returned error: %s", res.Status())
 	}
 
-	engine := &elasticsearchEngine{
-		client: client,
-		config: esConfig,
+	engine := &Engine{
+		client:    client,
+		config:    &esConfig,
+		transport: transport,
 	}
 
+	published = true
 	return engine, nil
 }
 
 // Type returns the engine type
-func (e *elasticsearchEngine) Type() string {
+func (e *Engine) Type() string {
 	return "elasticsearch"
 }
 
 // SupportsPageRank returns true because Elasticsearch supports pagerank.
-func (e *elasticsearchEngine) SupportsPageRank() bool {
+func (e *Engine) SupportsPageRank() bool {
 	return true
 }
 
 // Ping health check
-func (e *elasticsearchEngine) Ping(ctx context.Context) error {
+func (e *Engine) Ping(ctx context.Context) error {
 	req := esapi.InfoRequest{}
 	res, err := req.Do(ctx, e.client)
 	if err != nil {
@@ -120,14 +126,16 @@ func (e *elasticsearchEngine) Ping(ctx context.Context) error {
 }
 
 // Close closes the connection
-func (e *elasticsearchEngine) Close() error {
-	// Go-elasticsearch client doesn't have a Close method, connection is managed by the transport
+func (e *Engine) Close() error {
+	if e.transport != nil {
+		e.transport.CloseIdleConnections()
+	}
 	return nil
 }
 
 // GetClusterStats gets Elasticsearch cluster statistics
 // Reference: curl -XGET "http://{es_host}/_cluster/stats" -H "kbn-xsrf: reporting"
-func (e *elasticsearchEngine) GetClusterStats() (map[string]interface{}, error) {
+func (e *Engine) GetClusterStats() (map[string]interface{}, error) {
 	req := esapi.ClusterStatsRequest{}
 	res, err := req.Do(context.Background(), e.client)
 	if err != nil {
@@ -268,7 +276,7 @@ func convertBytes(bytes int64) string {
 
 // GetIndexStats returns the requested CAT index metrics. Never send an empty
 // selector to Elasticsearch, where it would enumerate all indices.
-func (e *elasticsearchEngine) GetIndexStats(indices []string) ([]map[string]interface{}, error) {
+func (e *Engine) GetIndexStats(indices []string) ([]map[string]interface{}, error) {
 	if len(indices) == 0 {
 		return []map[string]interface{}{}, nil
 	}

@@ -27,7 +27,7 @@ func newAgentTraceFixture(t *testing.T) *chatRESTFixture {
 	if redisengine.Get() != nil {
 		t.Fatal("expected a private Redis client")
 	}
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

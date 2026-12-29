@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/testsupport"
 )
 
@@ -54,7 +57,7 @@ func newRegisteredRedis(t *testing.T) (*miniredis.Miniredis, *testsupport.CaseJo
 	return nil, nil
 }
 
-func redisTestConfig(t *testing.T, instance *miniredis.Miniredis) server.RedisConfig {
+func redisTestConfig(t *testing.T, instance *miniredis.Miniredis) serverconfig.RedisConfig {
 	t.Helper()
 	host, port, err := net.SplitHostPort(instance.Addr())
 	if err != nil {
@@ -64,7 +67,7 @@ func redisTestConfig(t *testing.T, instance *miniredis.Miniredis) server.RedisCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return server.RedisConfig{Host: host, Port: number}
+	return serverconfig.RedisConfig{Host: host, Port: number}
 }
 
 func resetRedisLifecycle(t *testing.T) {
@@ -91,10 +94,42 @@ func waitForRedisConnections(t *testing.T, instance *miniredis.Miniredis, want i
 	t.Fatalf("Redis connections=%d, want %d", instance.CurrentConnectionCount(), want)
 }
 
+func TestInitReadsPublishedRedis(t *testing.T) {
+	resetRedisLifecycle(t)
+	previous := server.GetConfig()
+	if err := server.Activate(nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := server.Activate(previous); err != nil {
+			t.Error(err)
+		}
+	})
+	if Init() == nil || Get() != nil || IsEnabled() {
+		t.Fatal("uninitialized server opened a Redis client")
+	}
+	redis, _ := newRegisteredRedis(t)
+	path := filepath.Join(t.TempDir(), "settings.yaml")
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("redis: {host: %q, db: 2}\n", redis.Addr())), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Init(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Get().GetClient().Set(t.Context(), "config-readback", "ok", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := redis.DB(2).Get("config-readback"); err != nil || v != "ok" || redis.Exists("config-readback") {
+		t.Fatal("Redis ignored the selected server or database")
+	}
+}
+
 func TestInitRejectsInvalidConfiguration(t *testing.T) {
 	resetRedisLifecycle(t)
-	for _, config := range []*server.RedisConfig{
-		nil,
+	for _, config := range []serverconfig.RedisConfig{
 		{},
 		{Host: " ", Port: 6379},
 		{Host: " localhost", Port: 6379},
@@ -105,7 +140,7 @@ func TestInitRejectsInvalidConfiguration(t *testing.T) {
 		{Host: "localhost", Port: 65536},
 		{Host: "localhost", Port: 6379, DB: -1},
 	} {
-		if err := Init(config); err == nil {
+		if err := InitWithConfig(config); err == nil {
 			t.Fatalf("invalid configuration succeeded: %+v", config)
 		}
 		if Get() != nil || IsEnabled() {
@@ -121,11 +156,11 @@ func TestInitPreservesBracketedIPv6LoaderContract(t *testing.T) {
 	instance, journal := newRegisteredRedis(t)
 	resetRedisLifecycle(t)
 	config := redisTestConfig(t, instance)
-	// server.FromConfigFile's existing [IPv6]:port parser retains brackets.
+	// Injected IPv6 addresses may still have their URI brackets.
 	// An IPv4-mapped IPv6 address exercises a real socket against our owned
 	// IPv4 listener without requiring an optional host IPv6 interface.
 	config.Host = "[::ffff:" + config.Host + "]"
-	if err := Init(&config); err != nil {
+	if err := InitWithConfig(config); err != nil {
 		t.Fatalf("loader's bracketed IPv6 host was rejected: %v", err)
 	}
 	client := Get()
@@ -139,7 +174,7 @@ func TestInitPreservesBracketedIPv6LoaderContract(t *testing.T) {
 	for _, host := range []string{"[::1]", "::1", "[fe80::1%lo0]", "fe80::1%lo0"} {
 		candidate := config
 		candidate.Host = host
-		if err := Init(&candidate); err != nil || Get() != client {
+		if err := InitWithConfig(candidate); err != nil || Get() != client {
 			t.Fatalf("valid IPv6 configuration rejected before idempotent reuse: host=%s error=%v", host, err)
 		}
 	}
@@ -151,7 +186,7 @@ func TestInitFailureRetryCloseAndReinitialize(t *testing.T) {
 	resetRedisLifecycle(t)
 	config := redisTestConfig(t, instance)
 	instance.SetError("ERR intentional initialization rejection")
-	if err := Init(&config); err == nil {
+	if err := InitWithConfig(config); err == nil {
 		t.Fatal("failed server initialization succeeded")
 	}
 	if Get() != nil || IsEnabled() {
@@ -160,21 +195,21 @@ func TestInitFailureRetryCloseAndReinitialize(t *testing.T) {
 	waitForRedisConnections(t, instance, 0)
 	journal.Event("failed-redis-candidate-closed", map[string]any{"connections": instance.CurrentConnectionCount()})
 	instance.SetError("")
-	if err := Init(&config); err != nil {
+	if err := InitWithConfig(config); err != nil {
 		t.Fatalf("initialization failure poisoned retry: %v", err)
 	}
 	first := Get()
 	if first == nil || !IsEnabled() || first.GetClient() == nil {
 		t.Fatal("connected client not published")
 	}
-	if err := Init(&config); err != nil || Get() != first {
+	if err := InitWithConfig(config); err != nil || Get() != first {
 		t.Fatalf("repeated initialization replaced the active client: %v", err)
 	}
 	config.DB = 1
 	if first.config.DB != 0 {
 		t.Fatal("published configuration aliases caller memory")
 	}
-	if err := Init(nil); err == nil || Get() != first {
+	if err := InitWithConfig(serverconfig.RedisConfig{}); err == nil || Get() != first {
 		t.Fatal("invalid initialization must fail without replacing active client")
 	}
 	lock := NewDistributedLock("lock", "value", time.Second, 0)
@@ -195,7 +230,7 @@ func TestInitFailureRetryCloseAndReinitialize(t *testing.T) {
 		t.Fatalf("old snapshot connection pool remains open: %v", err)
 	}
 	waitForRedisConnections(t, instance, 0)
-	if err := Init(&config); err != nil {
+	if err := InitWithConfig(config); err != nil {
 		t.Fatalf("initialization after Close failed: %v", err)
 	}
 	if Get() == first || Get().config.DB != 1 || lock.client != first || bucket.client != first {
@@ -219,7 +254,7 @@ func TestConcurrentRedisLifecycleSnapshots(t *testing.T) {
 				if (worker+iteration)%3 == 0 {
 					err = Close()
 				} else {
-					err = Init(&config)
+					err = InitWithConfig(config)
 				}
 				if err != nil {
 					errors <- err
@@ -251,7 +286,7 @@ func TestPingContextDeadlineInterruptsWarmedSocket(t *testing.T) {
 	instance, journal := newRegisteredRedis(t)
 	resetRedisLifecycle(t)
 	config := redisTestConfig(t, instance)
-	if err := Init(&config); err != nil {
+	if err := InitWithConfig(config); err != nil {
 		t.Fatal(err)
 	}
 	client := Get()
@@ -335,7 +370,7 @@ func TestTaskExecutorHeartbeatsReadOnlyBounds(t *testing.T) {
 	instance, journal := newRegisteredRedis(t)
 	resetRedisLifecycle(t)
 	config := redisTestConfig(t, instance)
-	if err := Init(&config); err != nil {
+	if err := InitWithConfig(config); err != nil {
 		t.Fatal(err)
 	}
 	client := Get()

@@ -34,22 +34,23 @@ import (
 	"multirag/internal/common"
 )
 
-// The document engine installs its provider at startup, avoiding an import
-// cycle with the Elasticsearch SQL tokenizer.
-var configuredEngine atomic.Pointer[func() string]
+// The engine publishes its selected type after successful initialization.
+// Keeping only the value avoids a dependency cycle with the SQL tokenizer.
+var configuredEngine atomic.Pointer[string]
 
-func engineTypeProvider() string {
-	if get := configuredEngine.Load(); get != nil {
-		return (*get)()
+func EngineType() string {
+	if value := configuredEngine.Load(); value != nil {
+		return *value
 	}
 	return ""
 }
-func RegisterEngineType(get func() string) {
-	if get == nil {
+
+func SetEngineType(value string) {
+	if value == "" {
 		configuredEngine.Store(nil)
 		return
 	}
-	configuredEngine.Store(&get)
+	configuredEngine.Store(&value)
 }
 
 // PoolConfig configures the elastic analyzer pool
@@ -490,7 +491,7 @@ func Tokenize(text string) (string, error) {
 
 // Tokenize tokenizes the text using the tokenizer's request-scoped language.
 func (t Tokenizer) Tokenize(text string) (string, error) {
-	if engineTypeProvider() == "infinity" {
+	if EngineType() == "infinity" {
 		return text, nil
 	}
 	return withAnalyzerResult(t.lang, func(a *rag.Analyzer) (string, error) {
@@ -544,7 +545,7 @@ func FineGrainedTokenize(tokens string) (string, error) {
 // FineGrainedTokenize performs fine-grained tokenization using the tokenizer's
 // request-scoped language.
 func (t Tokenizer) FineGrainedTokenize(tokens string) (string, error) {
-	if engineTypeProvider() == "infinity" {
+	if EngineType() == "infinity" {
 		return tokens, nil
 	}
 	return withAnalyzerResult(t.lang, func(a *rag.Analyzer) (string, error) {

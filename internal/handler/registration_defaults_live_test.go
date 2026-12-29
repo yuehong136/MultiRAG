@@ -22,7 +22,9 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service"
+	"multirag/internal/testsupport/configtest"
 )
 
 func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
@@ -37,16 +39,16 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 	if err := common.Init("warn", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal(err)
 	}
 	oldSecret := server.GetSecretKey()
-	server.GetConfig().Server.SecretKey = "isolated-registration-fixture-signing-key"
+	configtest.Override(t, func(v *serverconfig.Settings) { v.Server.SecretKey = "isolated-registration-fixture-signing-key" })
 	if err := server.InitVariables(nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { server.SetSecretKey(oldSecret) })
-	cfg := server.GetConfig().Database
+	cfg := server.GetConfig().Database()
 	if cfg.Driver != "postgres" || cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}
@@ -194,7 +196,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 	if err := os.WriteFile(unsetConfig, []byte("authentication:\n  enable_register: true\nserver:\n  secret_key: isolated-registration-fixture-key\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(unsetConfig); err != nil {
+	if err := server.Init(unsetConfig); err != nil {
 		t.Fatal(err)
 	}
 	const unsetEmail = "unset-media@fixture.invalid"

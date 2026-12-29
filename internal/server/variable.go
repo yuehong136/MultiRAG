@@ -61,8 +61,8 @@ func InitVariables(store VariableStore) error {
 	if globalVariables != nil && globalVariables.SecretKey != "" {
 		return nil
 	}
-	if cfg := GetConfig(); cfg != nil && len(cfg.Server.SecretKey) >= 32 {
-		globalVariables = &Variables{SecretKey: cfg.Server.SecretKey}
+	if cfg := GetConfig(); cfg != nil && len(cfg.Server().SecretKey) >= 32 {
+		globalVariables = &Variables{SecretKey: cfg.Server().SecretKey}
 		return nil
 	}
 	generatedKey, err := utility.GenerateSecretKey()
@@ -163,7 +163,7 @@ func GetOrCreateKey(store VariableStore, key string, newValue string) (string, e
 // RefreshVariables refreshes all variables from storage
 // Call this when you want to reload variables from persistent storage
 func RefreshVariables(store VariableStore) error {
-	if cfg := GetConfig(); cfg != nil && len(cfg.Server.SecretKey) >= 32 {
+	if cfg := GetConfig(); cfg != nil && len(cfg.Server().SecretKey) >= 32 {
 		return nil
 	}
 	if store == nil {

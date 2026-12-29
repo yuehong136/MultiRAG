@@ -36,10 +36,10 @@ func TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("load private config failed")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_inference_h_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_inference_h_") {
 		t.Fatal("requires owned embedding scratch database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -50,7 +50,7 @@ func TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

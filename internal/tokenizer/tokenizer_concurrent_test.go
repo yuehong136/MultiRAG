@@ -47,6 +47,26 @@ func testDictionaryPath() string {
 	return filepath.Join(utility.GetProjectRoot(), "resource")
 }
 
+func TestSetEngineTypeConcurrent(t *testing.T) {
+	t.Cleanup(saveEngineType())
+	SetEngineType("")
+	var wg sync.WaitGroup
+	for _, mode := range []string{"", "infinity", "milvus", "elasticsearch"} {
+		wg.Go(func() {
+			for range 1200 {
+				SetEngineType(mode)
+				switch EngineType() {
+				case "", "infinity", "milvus", "elasticsearch":
+				default:
+					t.Error("read a partial engine type")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func TestCloseDuringShrink(t *testing.T) {
 	// Reproduce the shutdown interleaving when retrieval setup fails after a
 	// maintenance tick, without depending on the 30-second ticker or a backend.
@@ -206,7 +226,7 @@ func TestConcurrentTokenize(t *testing.T) {
 func TestConcurrentTokenizeLanguageIsolation(t *testing.T) {
 	restore := saveEngineType()
 	defer restore()
-	RegisterEngineType(func() string { return "" })
+	SetEngineType("")
 
 	cfg := &PoolConfig{
 		DictPath:       testDictionaryPath(),

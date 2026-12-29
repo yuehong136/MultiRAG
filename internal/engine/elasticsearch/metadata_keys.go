@@ -11,7 +11,7 @@ import (
 )
 
 // DeleteMetadataKeys preserves Python physical IDs and updates each row atomically.
-func (e *elasticsearchEngine) DeleteMetadataKeys(ctx context.Context, id, kb string, keys []string, tenant string) error {
+func (e *Engine) DeleteMetadataKeys(ctx context.Context, id, kb string, keys []string, tenant string) error {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return err

@@ -1,8 +1,10 @@
 package router
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 	filesvc "multirag/internal/service/file"
+	"multirag/internal/testsupport/configtest"
 
 	"bytes"
 	"context"
@@ -76,7 +78,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			t.Error("signing config survived cleanup")
 		}
 	})
-	if err = server.FromConfigFile(keyPath); err != nil {
+	if err = server.Init(keyPath); err != nil {
 		t.Fatal("read owned signing config")
 	}
 	if err = server.InitVariables(nil); err != nil {
@@ -194,7 +196,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			t.Fatal("seed exact memory message", status)
 		}
 	}
-	engine, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	engine, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal("create actual ES message adapter")
 	}
@@ -218,10 +220,9 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(docsvc.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(filesvc.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil, nil, nil, nil)
 	r.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
-	config := server.GetConfig()
-	priorOrigins := config.Authentication.PasswordRecoveryOrigins
-	config.Authentication.PasswordRecoveryOrigins = []string{"http://localhost:5173"}
-	t.Cleanup(func() { config.Authentication.PasswordRecoveryOrigins = priorOrigins })
+	configtest.Override(t, func(v *serverconfig.Settings) {
+		v.Authentication.PasswordRecoveryOrigins = []string{"http://localhost:5173"}
+	})
 	preflight, _ := http.NewRequest("OPTIONS", httpServer.URL+"/api/v1/auth/password/reset", nil)
 	preflight.Header.Set("Origin", "http://localhost:5173")
 	preflight.Header.Set("Sec-Fetch-Site", "same-site")

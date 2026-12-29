@@ -27,7 +27,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/engine/redis"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestBuildTTSCacheKey(t *testing.T) {
@@ -117,7 +117,7 @@ func TestModelProviderSynthesizerPartitionsCacheAndPreservesFormat(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := redis.Init(&server.RedisConfig{Host: store.Host(), Port: port}); err != nil {
+	if err := redis.InitWithConfig(serverconfig.RedisConfig{Host: store.Host(), Port: port}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

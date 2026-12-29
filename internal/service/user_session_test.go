@@ -194,7 +194,7 @@ func TestEmailLoginLookupErrors(t *testing.T) {
 		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := server.FromConfigFile(path); err != nil {
+		if err := server.Init(path); err != nil {
 			t.Fatal(err)
 		}
 	}

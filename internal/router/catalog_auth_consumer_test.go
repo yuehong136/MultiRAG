@@ -159,7 +159,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		t.Fatal("initialize stdout logger")
 	}
 	cfg := writePrivate("server.yaml", []byte("multirag:\n  secret_key: catalog-owned-test-signing-key-32-characters\n"))
-	if err := server.FromConfigFile(cfg); err != nil {
+	if err := server.Init(cfg); err != nil {
 		t.Fatal("private config load")
 	}
 	if err := server.InitVariables(nil); err != nil {

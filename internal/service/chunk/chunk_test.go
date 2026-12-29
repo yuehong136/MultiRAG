@@ -1,6 +1,7 @@
 package chunk
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"bytes"
@@ -26,7 +27,7 @@ import (
 	"multirag/internal/engine/infinity"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
@@ -132,13 +133,13 @@ func TestAddChunkScratch(t *testing.T) {
 				if host, _, err := net.SplitHostPort(uri); err != nil || host != "127.0.0.1" {
 					t.Fatal("loopback Infinity required")
 				}
-				store, err = infinity.NewEngine(&server.InfinityConfig{URI: uri, DBName: "default_db"})
+				store, err = infinity.NewEngine(serverconfig.InfinityConfig{URI: uri, DBName: "default_db"})
 			} else {
 				endpoint, parseErr := url.Parse(f.Config.Elasticsearch.Hosts)
 				if parseErr != nil || endpoint.Hostname() != "127.0.0.1" || endpoint.Scheme != "http" {
 					t.Fatal("loopback Elasticsearch required")
 				}
-				store, err = elasticsearch.NewEngine(&f.Config.Elasticsearch)
+				store, err = elasticsearch.NewEngine(f.Config.Elasticsearch)
 			}
 			if err != nil {
 				t.Fatal(err)

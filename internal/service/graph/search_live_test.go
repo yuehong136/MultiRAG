@@ -26,7 +26,8 @@ import (
 	"multirag/internal/engine/elasticsearch"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/testsupport"
 )
 
@@ -88,7 +89,7 @@ func TestKGLiveSQLAndES(t *testing.T) {
 			Host, User, Password, Name string
 			Port                       int
 		}
-		ES server.ElasticsearchConfig
+		ES serverconfig.ElasticsearchConfig
 	}
 	if json.Unmarshal(raw, &cfg) != nil || cfg.Tenant != "afteraab_k_20261029" || cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Name != "multirag_afteraab_k_20261029" || cfg.ES.Hosts != "http://127.0.0.1:1200" {
 		t.Fatal("exact owned KG SQL/ES endpoints required")
@@ -242,7 +243,7 @@ func TestKGLiveSQLAndES(t *testing.T) {
 			t.Fatalf("owned KG ES document creation failed: %s", id)
 		}
 	}
-	store, err := elasticsearch.NewEngine(&cfg.ES)
+	store, err := elasticsearch.NewEngine(cfg.ES)
 	if err != nil {
 		t.Fatal("owned KG ES engine initialization failed")
 	}

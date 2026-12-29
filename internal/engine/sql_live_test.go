@@ -19,7 +19,8 @@ import (
 	"multirag/internal/engine/infinity"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service"
 	"multirag/internal/service/nlp"
 )
@@ -40,13 +41,13 @@ func TestChatRetrievalSQLLive(t *testing.T) {
 	var err error
 	switch kind {
 	case "elasticsearch":
-		db, err = elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_CHAT_SQL_ES")})
+		db, err = elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_CHAT_SQL_ES")})
 	case "infinity":
 		port, e := strconv.Atoi(os.Getenv("MULTIRAG_CHAT_SQL_PG_PORT"))
 		if e != nil {
 			t.Fatal(e)
 		}
-		db, err = infinity.NewEngine(&server.InfinityConfig{URI: os.Getenv("MULTIRAG_CHAT_SQL_THRIFT"), PostgresPort: port, DBName: "default_db"})
+		db, err = infinity.NewEngine(serverconfig.InfinityConfig{URI: os.Getenv("MULTIRAG_CHAT_SQL_THRIFT"), PostgresPort: port, DBName: "default_db"})
 		table += "_blue"
 		nameCol = "docnm"
 	default:
@@ -137,7 +138,7 @@ func TestChatRetrievalSQLLive(t *testing.T) {
 	}
 	if kind == "infinity" {
 		port, _ := strconv.Atoi(os.Getenv("MULTIRAG_CHAT_SQL_PG_PORT"))
-		other, err := infinity.NewEngine(&server.InfinityConfig{URI: os.Getenv("MULTIRAG_CHAT_SQL_THRIFT"), PostgresPort: port, DBName: "e_lane_secondary"})
+		other, err := infinity.NewEngine(serverconfig.InfinityConfig{URI: os.Getenv("MULTIRAG_CHAT_SQL_THRIFT"), PostgresPort: port, DBName: "e_lane_secondary"})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func (e *elasticsearchEngine) CreateMetadataStore(ctx context.Context, tenant string) error {
+func (e *Engine) CreateMetadataStore(ctx context.Context, tenant string) error {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return err
@@ -21,21 +21,21 @@ func (e *elasticsearchEngine) CreateMetadataStore(ctx context.Context, tenant st
 	}
 	return e.createIndex(ctx, index, "doc_meta_es_mapping.json")
 }
-func (e *elasticsearchEngine) MetadataStoreExists(ctx context.Context, tenant string) (bool, error) {
+func (e *Engine) MetadataStoreExists(ctx context.Context, tenant string) (bool, error) {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return false, err
 	}
 	return e.indexExists(ctx, index)
 }
-func (e *elasticsearchEngine) DropMetadataStore(ctx context.Context, tenant string) error {
+func (e *Engine) DropMetadataStore(ctx context.Context, tenant string) error {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return err
 	}
 	return e.dropIndex(ctx, index)
 }
-func (e *elasticsearchEngine) InsertMetadata(ctx context.Context, documents []map[string]interface{}, tenant string) ([]string, error) {
+func (e *Engine) InsertMetadata(ctx context.Context, documents []map[string]interface{}, tenant string) ([]string, error) {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return nil, err
@@ -77,11 +77,11 @@ func metadataFields(v interface{}) (map[string]interface{}, error) {
 	}
 	return fields, nil
 }
-func (e *elasticsearchEngine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]any, tenant string) error {
+func (e *Engine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]any, tenant string) error {
 	return e.writeMetadata(ctx, id, kb, fields, nil, tenant, false)
 }
 
-func (e *elasticsearchEngine) PatchMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string) error {
+func (e *Engine) PatchMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string) error {
 	if len(removed) > 0 {
 		if err := types.ValidateMetadataKeys(removed); err != nil {
 			return err
@@ -93,7 +93,7 @@ func (e *elasticsearchEngine) PatchMetadata(ctx context.Context, id, kb string, 
 	return e.writeMetadata(ctx, id, kb, fields, removed, tenant, true)
 }
 
-func (e *elasticsearchEngine) writeMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string, patch bool) error {
+func (e *Engine) writeMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string, patch bool) error {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return err
@@ -143,7 +143,7 @@ func (e *elasticsearchEngine) writeMetadata(ctx context.Context, id, kb string, 
 	}
 	return nil
 }
-func (e *elasticsearchEngine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenant string) (int64, error) {
+func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenant string) (int64, error) {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return 0, err
@@ -164,7 +164,7 @@ func (e *elasticsearchEngine) DeleteMetadata(ctx context.Context, condition map[
 
 // Preserve physical IDs already written by the Python metadata adapter while
 // using document IDs for new rows. Duplicate logical rows fail.
-func (e *elasticsearchEngine) metadataIdentities(ctx context.Context, index string, documents []map[string]interface{}) (map[string]string, error) {
+func (e *Engine) metadataIdentities(ctx context.Context, index string, documents []map[string]interface{}) (map[string]string, error) {
 	identities := map[string]string{}
 	for start := 0; start < len(documents); start += 100 {
 		end := min(start+100, len(documents))

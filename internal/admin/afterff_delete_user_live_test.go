@@ -20,8 +20,10 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/configtest"
 )
 
 type afterFFDeleteFixture struct {
@@ -35,16 +37,16 @@ type afterFFDeleteFixture struct {
 	targetProviders, otherProviders                                                   []string
 }
 
-func requireAfterFFDatabase(t *testing.T, cfg *server.Config) {
+func requireAfterFFDatabase(t *testing.T, cfg *serverconfig.Snapshot) {
 	t.Helper()
 	// Match the document-stop fixture: CI uses the fixed database; registered
 	// local runs own a unique database on a disposable loopback port.
 	runID := os.Getenv("MULTIRAG_RUN_ID")
-	ciTarget := cfg.Database.Database == "multirag_batch_g_afterff_20261028" && cfg.Database.Port == 5432
+	ciTarget := cfg.Database().Database == "multirag_batch_g_afterff_20261028" && cfg.Database().Port == 5432
 	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
-		cfg.Database.Database == "multirag_batch_g_afterff_"+runID &&
-		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Port != 5432
-	if !(ciTarget || runTarget) || cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" {
+		cfg.Database().Database == "multirag_batch_g_afterff_"+runID &&
+		cfg.Database().Port > 0 && cfg.Database().Port <= 65535 && cfg.Database().Port != 5432
+	if !(ciTarget || runTarget) || cfg.Database().Host != "127.0.0.1" || cfg.Database().Schema != "usr_ai" {
 		t.Fatal("exact owned SQL endpoint required")
 	}
 }
@@ -63,12 +65,12 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
 	requireAfterFFDatabase(t, cfg)
-	journal.Event("reserve-admin-delete-schema", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
+	journal.Event("reserve-admin-delete-schema", map[string]any{"database": cfg.Database().Database, "schema": cfg.Database().Schema, "host": cfg.Database().Host, "port": cfg.Database().Port})
 	previousDB := dao.DB
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned SQL schema unavailable")
@@ -79,7 +81,7 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pool.Close(); dao.DB = previousDB })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +125,7 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 						tx.AddError(fmt.Errorf("owned numeric sequence unavailable"))
 						return
 					}
-					journal.Event("reserve-admin-delete-numeric-id", map[string]any{"database": cfg.Database.Database, "sequence": sequence, "table": tx.Statement.Table})
+					journal.Event("reserve-admin-delete-numeric-id", map[string]any{"database": cfg.Database().Database, "sequence": sequence, "table": tx.Statement.Table})
 					var id int64
 					if err := query.Raw("SELECT nextval(?::regclass)", sequence).Scan(&id).Error; err != nil || id <= 0 {
 						tx.AddError(fmt.Errorf("owned numeric identity reservation failed"))
@@ -187,12 +189,12 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 			}
 		}
 	})
-	previousDefaults := cfg.UserDefaultLLM.DefaultModels
-	t.Cleanup(func() { cfg.UserDefaultLLM.DefaultModels = previousDefaults })
 	create := func(email, label string) string {
 		t.Helper()
 		key := "owned-delete-fixture-" + f.prefix + "-" + label
-		cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{ChatModel: server.ModelConfig{Factory: "Groq", Name: "llama-3.3-70b-versatile", APIKey: key + "-chat", BaseURL: "https://owned.invalid/v1"}, EmbeddingModel: server.ModelConfig{Factory: "SiliconFlow", Name: "Qwen/Qwen3-Embedding-0.6B", APIKey: key + "-embedding", BaseURL: "https://owned.invalid/v1"}, ASRModel: server.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: key + "-asr", BaseURL: "https://owned.invalid/v1"}}
+		configtest.Override(t, func(v *serverconfig.Settings) {
+			v.UserDefaultLLM.DefaultModels = serverconfig.DefaultModelsConfig{ChatModel: serverconfig.ModelConfig{Factory: "Groq", Name: "llama-3.3-70b-versatile", APIKey: key + "-chat", BaseURL: "https://owned.invalid/v1"}, EmbeddingModel: serverconfig.ModelConfig{Factory: "SiliconFlow", Name: "Qwen/Qwen3-Embedding-0.6B", APIKey: key + "-embedding", BaseURL: "https://owned.invalid/v1"}, ASRModel: serverconfig.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: key + "-asr", BaseURL: "https://owned.invalid/v1"}}
+		})
 		result, err := f.service.CreateUser(t.Context(), email, encryptedRegistrationPassword(t), "user")
 		if err != nil || result == nil {
 			t.Fatal("actual admin registration failed", err)

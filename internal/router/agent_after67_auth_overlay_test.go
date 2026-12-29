@@ -35,6 +35,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/server/local"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -129,7 +130,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 		}
 	})
 	previousKey := server.GetSecretKey()
-	if err := server.FromConfigFile(keyPath); err != nil {
+	if err := server.Init(keyPath); err != nil {
 		t.Fatal("read owned signing config")
 	}
 	if err := server.InitVariables(nil); err != nil {
@@ -141,9 +142,9 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(previousAdmin.Status, previousAdmin.Reason) })
 	journal.Event("frozen-go-source", map[string]any{"sha": os.Getenv("MULTIRAG_AFTER67_GO_SHA"), "router": "Router.Setup", "auth": "actual signed JWT and SQL API-token middleware"})
 	var cfg struct {
-		AdminDSN   string             `json:"admin_dsn"`
-		PGEndpoint string             `json:"pg_endpoint"`
-		Minio      server.MinioConfig `json:"minio"`
+		AdminDSN   string                   `json:"admin_dsn"`
+		PGEndpoint string                   `json:"pg_endpoint"`
+		Minio      serverconfig.MinioConfig `json:"minio"`
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -358,7 +359,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	})
 	cfg.Minio.Bucket = bucket
 	cfg.Minio.PrefixPath = ""
-	concrete, err := storage.NewMinioStorage(&cfg.Minio)
+	concrete, err := storage.NewMinioStorage(cfg.Minio)
 	if err != nil {
 		t.Fatal(err)
 	}

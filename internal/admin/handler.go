@@ -544,7 +544,12 @@ func (h *Handler) GetService(c *gin.Context) {
 	}
 
 	// Get all services and find the one with matching ID
-	allConfigs := visibleServiceConfigs(server.GetAllConfigs())
+	rows, err := server.GetAllConfigs()
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Service configuration unavailable")
+		return
+	}
+	allConfigs := visibleServiceConfigs(rows)
 
 	var targetService map[string]interface{}
 	for _, config := range allConfigs {

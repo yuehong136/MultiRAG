@@ -1,6 +1,9 @@
 package server
 
 import (
+	"multirag/internal/common"
+	serverconfig "multirag/internal/server/config"
+
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,8 +11,7 @@ import (
 )
 
 func TestOptionalServicesInventory(t *testing.T) {
-	oldCfg, oldViper, oldRows := globalConfig, globalViper, allConfigs
-	t.Cleanup(func() { globalConfig, globalViper, allConfigs = oldCfg, oldViper, oldRows })
+	preserveConfig(t)
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	load := func(enabled string) map[string]map[string]any {
 		t.Helper()
@@ -22,7 +24,7 @@ func TestOptionalServicesInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := make(map[string]map[string]any)
-		for _, item := range GetAllConfigs() {
+		for _, item := range serviceRows(t) {
 			kind, _ := item["service_type"].(string)
 			if kind != "olap" && kind != "tracing" {
 				continue
@@ -42,7 +44,7 @@ func TestOptionalServicesInventory(t *testing.T) {
 		if rows["tracing"]["port"] != 14318 || rows["tracing"]["host"] != "trace" || rows["olap"]["port"] != 19000 || rows["olap"]["host"] != "analytics" {
 			t.Fatal("incorrect inventory")
 		}
-		if cfg := GetConfig().ClickHouse; !cfg.Enabled || !cfg.Secure || cfg.User != "reader" || cfg.Database != "reporting" || cfg.Password != "private-value" {
+		if cfg := GetConfig().ClickHouse(); !cfg.Enabled || !cfg.Secure || cfg.User != "reader" || cfg.Database != "reporting" || cfg.Password != "private-value" {
 			t.Fatal("native connection config lost")
 		}
 	}
@@ -53,17 +55,16 @@ func TestOptionalServicesInventory(t *testing.T) {
 
 func TestOptionalServiceHostValidation(t *testing.T) {
 	for _, host := range []string{"localhost", "clickhouse_1", "analytics.internal", "127.0.0.1", "::1"} {
-		if !validServiceHost(host) {
+		if !common.ValidServiceHost(host) {
 			t.Errorf("rejected %q", host)
 		}
 	}
 	for _, host := range []string{"", "-", "bad host", "http://user:private@server", "alpha:9999", "host/path", "bad?arg=value", "host@other"} {
-		if validServiceHost(host) {
+		if common.ValidServiceHost(host) {
 			t.Error("accepted malformed service host")
 		}
 	}
-	oldCfg, oldViper, oldRows := globalConfig, globalViper, allConfigs
-	t.Cleanup(func() { globalConfig, globalViper, allConfigs = oldCfg, oldViper, oldRows })
+	preserveConfig(t)
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("clickhouse: {enabled: true, host: 'tcp://user:private@host:9000'}\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -71,7 +72,7 @@ func TestOptionalServiceHostValidation(t *testing.T) {
 	if err := Init(path); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range GetAllConfigs() {
+	for _, row := range serviceRows(t) {
 		if row["service_type"] == "olap" {
 			if row["host"] != "-" || row["port"] != "-" {
 				t.Fatal("leaked malformed OLAP address")
@@ -83,8 +84,7 @@ func TestOptionalServiceHostValidation(t *testing.T) {
 }
 
 func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
-	oldCfg, oldViper, oldRows := globalConfig, globalViper, allConfigs
-	t.Cleanup(func() { globalConfig, globalViper, allConfigs = oldCfg, oldViper, oldRows })
+	preserveConfig(t)
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	load := func(extra string) error {
 		t.Helper()
@@ -97,11 +97,11 @@ func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
 	if err := load("ingestor: {mq_type: nats}\n"); err != nil {
 		t.Fatal(err)
 	}
-	if GetConfig().Ingestor.MQType != "nats" {
+	if GetConfig().Ingestor().MQType != "nats" {
 		t.Fatal("Python worker configuration overrode ingestor")
 	}
 	inventory := map[string]map[string]any{}
-	for _, item := range GetAllConfigs() {
+	for _, item := range serviceRows(t) {
 		inventory[item["name"].(string)] = item
 	}
 	cache := inventory["redis"]
@@ -114,10 +114,10 @@ func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
 	if row := inventory["ingestor"]; row["service_type"] != "ingestor" || row["extra"].(map[string]any)["mq_type"] != "nats" {
 		t.Fatal("no ingestor configuration")
 	}
-	if err := load(""); err != nil || GetConfig().Ingestor.MQType != "" {
+	if err := load(""); err != nil || GetConfig().Ingestor().MQType != "" {
 		t.Fatalf("retained a stale queue on reload: %v", err)
 	}
-	for _, item := range GetAllConfigs() {
+	for _, item := range serviceRows(t) {
 		if item["name"] == "ingestor" {
 			t.Fatal("invented an unconfigured ingestor")
 		}
@@ -126,14 +126,13 @@ func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
 		t.Fatal("unsupported Go queue accepted")
 	}
 	t.Setenv("MULTIRAG_INGESTOR_MQ_TYPE", "nats")
-	if err := load(""); err != nil || GetConfig().Ingestor.MQType != "nats" {
+	if err := load(""); err != nil || GetConfig().Ingestor().MQType != "nats" {
 		t.Fatalf("environment override lost: %v", err)
 	}
 }
 
 func TestGeneralHeartbeatSeconds(t *testing.T) {
-	oldCfg, oldViper := globalConfig, globalViper
-	t.Cleanup(func() { globalConfig, globalViper = oldCfg, oldViper })
+	preserveConfig(t)
 	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "")
 	path := filepath.Join(t.TempDir(), "heartbeat.yaml")
 	for _, tc := range []struct {
@@ -155,51 +154,26 @@ func TestGeneralHeartbeatSeconds(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		err := FromConfigFile(path)
+		err := Init(path)
 		if tc.want == 0 {
 			if err == nil {
 				t.Fatalf("accepted invalid heartbeat interval %q", tc.value)
 			}
-		} else if err != nil || globalConfig.General.HeartbeatInterval != tc.want {
+		} else if err != nil || GetConfig().General().HeartbeatInterval != tc.want {
 			t.Fatalf("heartbeat interval %q: expected %v, err=%v", tc.value, tc.want, err)
 		}
 	}
 	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "7")
-	if err := FromConfigFile(path); err != nil || globalConfig.General.HeartbeatInterval != 7*time.Second {
+	if err := Init(path); err != nil || GetConfig().General().HeartbeatInterval != 7*time.Second {
 		t.Fatalf("environment override: %v", err)
 	}
 }
 
-func TestS3ServiceAddress(t *testing.T) {
-	for _, tc := range []struct {
-		endpoint, host string
-		port           int
-	}{
-		{"", "s3.amazonaws.com", 443},
-		{"https://store.example/s3", "store.example", 443},
-		{"http://storage.local", "storage.local", 80},
-		{"http://[::1]:9876", "::1", 9876},
-		{"http://127.0.0.1:9000", "127.0.0.1", 9000},
-		{"https://[::2]", "::2", 443},
-		{"http://[::1", "-", 0},
-		{"http://host:bad", "-", 0},
-		{"http://host:", "-", 0},
-		{"http://host:65536", "-", 0},
-		{"https://host:0", "-", 0},
-		{"https://user:secret@host", "-", 0},
-		{"https://host?token=private", "-", 0},
-		{"https://host#token", "-", 0},
-		{"file:///private", "-", 0},
-	} {
-		if host, port := s3ServiceAddress(tc.endpoint); host != tc.host || port != tc.port {
-			t.Errorf("got %s:%d, want %s:%d", host, port, tc.host, tc.port)
-		}
-	}
-}
 func TestActiveS3Inventory(t *testing.T) {
-	oldCfg, oldViper, oldRows := globalConfig, globalViper, allConfigs
-	t.Cleanup(func() { globalConfig, globalViper, allConfigs = oldCfg, oldViper, oldRows })
+	preserveConfig(t)
 	t.Setenv("STORAGE_IMPL", "AWS_S3")
+	// The shared Python and Go deployment may set MinIO variables alongside S3.
+	t.Setenv("MINIO_HOST", "unused:invalid-port")
 	path := filepath.Join(t.TempDir(), "storage.yaml")
 	data := "minio:\n  host: minio:9000\ns3:\n  bucket: hidden\n  region_name: us-east-2\n  endpoint_url: https://s3.local:8443/path\n  secret_key: private\n  session_token: token\n  access_key: credential\n"
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
@@ -209,11 +183,11 @@ func TestActiveS3Inventory(t *testing.T) {
 		if err := Init(path); err != nil {
 			t.Fatal(err)
 		}
-		if globalConfig.StorageEngine.Type != StorageS3 || globalConfig.StorageEngine.S3.Region != "us-east-2" {
+		if GetConfig().StorageEngine().Type != serverconfig.StorageS3 || GetConfig().StorageEngine().S3.Region != "us-east-2" {
 			t.Fatal("wrong S3 configuration")
 		}
 		count := 0
-		for _, row := range GetAllConfigs() {
+		for _, row := range serviceRows(t) {
 			if row["name"] != "s3" {
 				continue
 			}

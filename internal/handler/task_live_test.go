@@ -17,6 +17,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/router"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 
@@ -28,7 +29,7 @@ import (
 )
 
 type liveTaskConfig struct {
-	Database      server.DatabaseConfig
+	Database      serverconfig.DatabaseConfig
 	RedisAddr     string
 	RedisPassword string
 	RedisDB       int

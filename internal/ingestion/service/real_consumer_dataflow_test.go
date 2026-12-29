@@ -3,6 +3,7 @@
 package service
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"context"
@@ -44,24 +45,24 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("owned PostgreSQL, JetStream, MinIO and Elasticsearch fixtures required")
 	}
 	t.Chdir(filepath.Join("..", "..", ".."))
-	if err := server.FromConfigFile(cfgFile); err != nil {
+	if err := server.Init(cfgFile); err != nil {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.Database.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") || !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
+	if cfg.NATS().Host != "127.0.0.1" || cfg.Database().Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database().Database, "multirag_batch_g_") || !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
 		t.Fatal("unowned fixture")
 	}
 	useResume := os.Getenv("MULTIRAG_GO_INGESTOR_REDIS") == "1"
 	if useResume {
-		if cfg.Redis.Host != "127.0.0.1" || cfg.Redis.Port < 1024 || cfg.Redis.Port == 6379 {
+		if cfg.Redis().Host != "127.0.0.1" || cfg.Redis().Port < 1024 || cfg.Redis().Port == 6379 {
 			t.Fatal("owned Redis required")
 		}
-		if err := redisengine.Init(&cfg.Redis); err != nil {
+		if err := redisengine.Init(); err != nil {
 			t.Fatal(err)
 		}
 		defer redisengine.Close()
 	}
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,22 +84,22 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.AutoMigrate(&entity.CompilationTemplateGroup{}, &entity.KnowledgeCompileDoc{}, &entity.KnowledgeCompileJob{}, &entity.File{}, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.File2Document{}, &entity.PipelineOperationLog{}, &entity.UserCanvas{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	cfg.DocEngine = server.DocEngineConfig{Type: server.EngineElasticsearch, ES: &server.ElasticsearchConfig{Hosts: endpoint}}
-	if err := engine.Init(&cfg.DocEngine); err != nil {
+	doc := serverconfig.DocEngineConfig{Type: serverconfig.EngineElasticsearch, ES: &serverconfig.ElasticsearchConfig{Hosts: endpoint}}
+	if err := engine.InitWithConfig(doc); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	if err := engine.InitMessageQueueEngine("nats"); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()
 	defer queue.Close()
 	old := storage.GetStorageFactory().GetStorage()
-	minioCfg := cfg.StorageEngine.Minio
+	minioCfg := cfg.StorageEngine().Minio
 	if minioCfg == nil || !strings.HasPrefix(minioCfg.Host, "127.0.0.1:") || minioCfg.Bucket != "" || minioCfg.PrefixPath != "" {
 		t.Fatal("owned MinIO required")
 	}
-	store, err := storage.NewMinioStorage(minioCfg)
+	store, err := storage.NewMinioStorage(*minioCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("bucket collision")
 	}
 
-	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc, tableLoc}, "db": cfg.Database.Database, "es": endpoint})
+	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc, tableLoc}, "db": cfg.Database().Database, "es": endpoint})
 	defer func() {
 		if err := store.RemoveBucket(kb); err != nil || store.BucketExists(kb) {
 			t.Error("bucket cleanup", err)
@@ -800,7 +801,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		t.Fatal("duplicate delivery changed the compilation")
 	}
 	if redisengine.Get() != nil {
-		retire := docsvc.NewDocumentDeleteService(db, redisengine.Get().GetClient(), index, store, server.EngineElasticsearch)
+		retire := docsvc.NewDocumentDeleteService(db, redisengine.Get().GetClient(), index, store, serverconfig.EngineElasticsearch)
 		if n, err := retire.DeleteDocuments(ctx, kb, owner, []string{doc}, false); err != nil || n != 1 {
 			t.Fatal("delete compiled document", n, err, errors.Unwrap(err))
 		}

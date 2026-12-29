@@ -38,7 +38,7 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service/nlp"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -149,7 +149,7 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 	if net.ParseIP(pgHost) == nil || !net.ParseIP(pgHost).IsLoopback() || net.ParseIP(redisHost) == nil || !net.ParseIP(redisHost).IsLoopback() || pgPort < 1 || pgPort > 65535 || redisPort < 1 || redisPort > 65535 {
 		t.Fatal("loopback PostgreSQL and Redis are required")
 	}
-	dbCfg := server.DatabaseConfig{Driver: "postgres", Host: pgHost, Port: pgPort, Username: cfg.GetString("postgresql.user"), Password: cfg.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
+	dbCfg := serverconfig.DatabaseConfig{Driver: "postgres", Host: pgHost, Port: pgPort, Username: cfg.GetString("postgresql.user"), Password: cfg.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
 	if dbCfg.Username == "" {
 		t.Fatal("PostgreSQL role required")
 	}

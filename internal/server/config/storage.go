@@ -111,6 +111,7 @@ func (s *StorageConfig) resolve(v *viper.Viper) error {
 		s.Type = StorageMinio
 	case "aws_s3":
 		s.Type = StorageS3
+		return nil
 	case StorageS3, StorageOSS:
 		return nil
 	case StorageMinio:

@@ -30,7 +30,8 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -86,9 +87,9 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	var cfg struct {
-		AdminDSN   string             `json:"admin_dsn"`
-		PGEndpoint string             `json:"pg_endpoint"`
-		Minio      server.MinioConfig `json:"minio"`
+		AdminDSN   string                   `json:"admin_dsn"`
+		PGEndpoint string                   `json:"pg_endpoint"`
+		Minio      serverconfig.MinioConfig `json:"minio"`
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -223,7 +224,7 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 	})
 	cfg.Minio.Bucket = bucket
 	cfg.Minio.PrefixPath = ""
-	concrete, err := storage.NewMinioStorage(&cfg.Minio)
+	concrete, err := storage.NewMinioStorage(cfg.Minio)
 	if err != nil {
 		t.Fatal(err)
 	}

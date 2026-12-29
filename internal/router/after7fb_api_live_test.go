@@ -235,7 +235,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		}
 		return base64.StdEncoding.EncodeToString(raw)
 	}
-	if err = server.FromConfigFile(filepath.Join(private, "config.yaml")); err != nil {
+	if err = server.Init(filepath.Join(private, "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	if err = server.InitVariables(nil); err != nil {

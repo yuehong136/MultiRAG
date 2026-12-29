@@ -1,6 +1,7 @@
 package handler
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"context"
@@ -19,7 +20,6 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
 
 	"multirag/internal/testsupport"
 
@@ -54,8 +54,8 @@ func newDocumentStopHTTPFixture(t *testing.T) *documentStopHTTPFixture {
 		t.Fatal("private config unavailable")
 	}
 	var cfg struct {
-		Database server.DatabaseConfig
-		Redis    server.RedisConfig
+		Database serverconfig.DatabaseConfig
+		Redis    serverconfig.RedisConfig
 	}
 	if json.Unmarshal(raw, &cfg) != nil {
 		t.Fatal("invalid private config")

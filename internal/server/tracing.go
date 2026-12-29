@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"multirag/internal/common"
+	serverconfig "multirag/internal/server/config"
 )
 
 // Only the HTTP servers use this provider. Installing a global provider would
@@ -33,7 +34,7 @@ var (
 	tracerProvider *sdktrace.TracerProvider
 )
 
-func (cfg OTelConfig) tracesURL() string {
+func tracesURL(cfg serverconfig.OTelConfig) string {
 	scheme := "http"
 	if cfg.Secure {
 		scheme = "https"
@@ -56,7 +57,7 @@ func StartServer(ctx context.Context, serverName string) error {
 		return errors.New("server tracing already started")
 	}
 	cfg := GetConfig()
-	if cfg == nil || !cfg.OTel.Enabled {
+	if cfg == nil || !cfg.OTel().Enabled {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -66,7 +67,7 @@ func StartServer(ctx context.Context, serverName string) error {
 		return errors.New("empty tracing service name")
 	}
 	exporter, err := otlptracehttp.New(ctx,
-		otlptracehttp.WithEndpointURL(cfg.OTel.tracesURL()),
+		otlptracehttp.WithEndpointURL(tracesURL(cfg.OTel())),
 		otlptracehttp.WithHTTPClient(collectorClient()),
 		otlptracehttp.WithTimeout(DefaultConnectTimeout),
 		otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
@@ -76,7 +77,7 @@ func StartServer(ctx context.Context, serverName string) error {
 	}
 	tracerProvider = sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exporter, sdktrace.WithExportTimeout(DefaultConnectTimeout)),
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.OTel.SampleRatio))),
+		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.OTel().SampleRatio))),
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", serverName))),
 	)
 	return nil
@@ -103,7 +104,7 @@ func TraceRequests(engine *gin.Engine) {
 		return
 	}
 	tracer := tracerProvider.Tracer("multirag/http")
-	stdout := GetConfig().OTel.Stdout
+	stdout := GetConfig().OTel().Stdout
 	engine.Use(func(c *gin.Context) {
 		route := c.FullPath()
 		if route == "" {
@@ -135,11 +136,11 @@ func TraceRequests(engine *gin.Engine) {
 
 // TracingAlive asks the real OTLP endpoint to accept an empty protobuf batch.
 // A web UI, a redirect or a listening TCP socket alone cannot confirm readiness.
-func TracingAlive(ctx context.Context, cfg OTelConfig) bool {
+func TracingAlive(ctx context.Context, cfg serverconfig.OTelConfig) bool {
 	if !cfg.Enabled {
 		return false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.tracesURL(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tracesURL(cfg), nil)
 	if err != nil {
 		return false
 	}

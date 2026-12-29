@@ -30,13 +30,13 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 const documentStatusRecoveryError = "Document status recovery could not be confirmed; retry to reconcile."
 
 // NewDocumentStatusService supplies explicit storage dependencies for isolated hosts.
-func NewDocumentStatusService(db *gorm.DB, store engine.DocEngine, engineType server.EngineType) *DocumentService {
+func NewDocumentStatusService(db *gorm.DB, store engine.DocEngine, engineType serverconfig.EngineType) *DocumentService {
 	svc := NewDocumentService(store)
 	svc.db, svc.engineType = db, engineType
 	return svc
@@ -126,7 +126,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 	var update func(context.Context, map[string]interface{}, map[string]interface{}, string, string) error
 	if s.docEngine == nil {
 		err = errors.New("document store unavailable")
-	} else if s.engineType == server.EngineInfinity {
+	} else if s.engineType == serverconfig.EngineInfinity {
 		factory, ok := s.docEngine.(interface {
 			OpenDocumentStatusStore() (types.DocumentStatusStore, error)
 		})
@@ -148,7 +148,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 	} else if counter, ok := s.docEngine.(interface {
 		DocumentChunkCount(context.Context, string, string, string) (int64, error)
 	}); ok {
-		if s.engineType == server.EngineElasticsearch {
+		if s.engineType == serverconfig.EngineElasticsearch {
 			prefix = "multirag_" + kb.TenantID
 		}
 		count, err = counter.DocumentChunkCount(ctx, prefix, datasetID, id)

@@ -77,7 +77,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	if err != nil || !agentSessionsLocalPostgres(u.Host) || cfg.PGEndpoint != u.Host || !strings.HasPrefix(cfg.Listen, "127.0.0.1:") || strings.HasSuffix(cfg.Listen, ":0") {
 		t.Fatal("explicit local endpoints required")
 	}
-	if err = server.FromConfigFile(path); err != nil {
+	if err = server.Init(path); err != nil {
 		t.Fatal("private server config unavailable")
 	}
 	if err = server.InitVariables(nil); err != nil {

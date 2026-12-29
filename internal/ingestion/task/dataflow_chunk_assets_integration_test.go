@@ -92,7 +92,7 @@ func TestDataflowDistinctRowsScratch(t *testing.T) {
 		t.Fatal("requires disposable loopback Elasticsearch")
 	}
 	ctx := t.Context()
-	idx, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	idx, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}

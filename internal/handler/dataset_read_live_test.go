@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 
 	"context"
@@ -48,10 +49,10 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("load owned config failed")
 	}
-	if server.GetConfig().Database.Database != "multirag_after9b_c" {
+	if server.GetConfig().Database().Database != "multirag_after9b_c" {
 		t.Fatal("unowned database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -59,7 +60,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	}
 	pool, _ := dao.DB.DB()
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +139,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	if uri == "" {
 		t.Fatal("owned Infinity URI required")
 	}
-	if err := engine.Init(&server.DocEngineConfig{Type: server.EngineInfinity, Infinity: &server.InfinityConfig{URI: uri, DBName: "multirag_after9b_c"}}); err != nil {
+	if err := engine.InitWithConfig(serverconfig.DocEngineConfig{Type: serverconfig.EngineInfinity, Infinity: &serverconfig.InfinityConfig{URI: uri, DBName: "multirag_after9b_c"}}); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()

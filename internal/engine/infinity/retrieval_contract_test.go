@@ -11,7 +11,7 @@ import (
 )
 
 func TestInfinityRetrievalRejectsInvalidScopeBeforeSDKAccess(t *testing.T) {
-	store := &infinityEngine{}
+	store := &Engine{}
 	for _, request := range []*types.SearchRequest{
 		{IndexNames: []string{"multirag_owned"}, KbIDs: []string{"owned"}, Filter: map[string]interface{}{"doc_id": []string{}}},
 		{IndexNames: []string{"multirag_owned"}, KbIDs: []string{"owned"}, Filter: map[string]interface{}{"available_int": math.NaN()}},

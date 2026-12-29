@@ -10,7 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"multirag/internal/common"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/testsupport"
 )
 
@@ -23,7 +24,7 @@ func TestRenameTagInfinity(t *testing.T) {
 		t.Skip("requires isolated Infinity Thrift service")
 	}
 	raw, err := os.ReadFile(path)
-	var cfg server.InfinityConfig
+	var cfg serverconfig.InfinityConfig
 	if err != nil || json.Unmarshal(raw, &cfg) != nil {
 		t.Fatal("invalid Infinity config")
 	}
@@ -37,12 +38,12 @@ func TestRenameTagInfinity(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	store, err := NewEngine(&cfg)
+	store, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	reader, err := NewEngine(&cfg)
+	reader, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

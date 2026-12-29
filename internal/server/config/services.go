@@ -15,7 +15,7 @@ import (
 // Use a field allowlist so credentials, arbitrary YAML and probe internals
 // cannot escape through the admin API or its logs.
 func (s *Snapshot) Services() ([]map[string]any, error) {
-	if s == nil || s.values == nil {
+	if !s.Loaded() {
 		return nil, fmt.Errorf("server configuration not initialized")
 	}
 	v := s.values

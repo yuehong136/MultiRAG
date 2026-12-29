@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestGetIndexStats(t *testing.T) {
@@ -31,7 +31,7 @@ func TestGetIndexStats(t *testing.T) {
 			w.WriteHeader(test.status)
 			fmt.Fprint(w, test.body)
 		}))
-		engine, err := NewEngine(&server.ElasticsearchConfig{Hosts: api.URL})
+		engine, err := NewEngine(serverconfig.ElasticsearchConfig{Hosts: api.URL})
 		if err != nil {
 			t.Fatal(err)
 		}

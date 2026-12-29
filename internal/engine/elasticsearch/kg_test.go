@@ -23,7 +23,7 @@ import (
 	"multirag/internal/testsupport"
 )
 
-func registeredKGEngine(t *testing.T, handler http.HandlerFunc) (*elasticsearchEngine, *testsupport.CaseJournal) {
+func registeredKGEngine(t *testing.T, handler http.HandlerFunc) (*Engine, *testsupport.CaseJournal) {
 	t.Helper()
 	journal := testsupport.NewCase(t)
 	var listener net.Listener
@@ -63,7 +63,7 @@ func registeredKGEngine(t *testing.T, handler http.HandlerFunc) (*elasticsearchE
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &elasticsearchEngine{client: client}, journal
+	return &Engine{client: client}, journal
 }
 
 func recordKGSearchInput(t *testing.T, journal *testsupport.CaseJournal, request *types.SearchRequest) {

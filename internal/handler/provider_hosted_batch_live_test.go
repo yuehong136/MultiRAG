@@ -41,10 +41,10 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 	if e := common.Init("error", common.FileOutput{}, ""); e != nil {
 		t.Fatal(e)
 	}
-	if e := server.FromConfigFile(config); e != nil {
+	if e := server.Init(config); e != nil {
 		t.Fatal("private config invalid")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_go_models_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_go_models_") {
 		t.Fatal("unowned DB")
 	}
 	if e := dao.InitDB(t.Context(), true); e != nil {
@@ -55,7 +55,7 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer pool.Close()
-	dsn, e := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, e := dao.PostgresDSN(server.GetConfig().Database())
 	if e != nil {
 		t.Fatal("readback DSN")
 	}

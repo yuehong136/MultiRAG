@@ -21,7 +21,7 @@ import (
 	"multirag/internal/testsupport"
 )
 
-func testEngine(t *testing.T, handler http.HandlerFunc) *elasticsearchEngine {
+func testEngine(t *testing.T, handler http.HandlerFunc) *Engine {
 	t.Helper()
 	journal := testsupport.NewCase(t)
 	var listener net.Listener
@@ -62,7 +62,7 @@ func testEngine(t *testing.T, handler http.HandlerFunc) *elasticsearchEngine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &elasticsearchEngine{client: client}
+	return &Engine{client: client}
 }
 func TestChunkWritesKeepTypedIDAndDatasetScope(t *testing.T) {
 	var bodies []map[string]interface{}

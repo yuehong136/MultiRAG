@@ -58,12 +58,12 @@ type searchHits struct {
 }
 
 // Search executes search with unified types.SearchRequest
-func (e *elasticsearchEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	return e.searchUnified(ctx, req)
 }
 
 // searchUnified handles the unified types.SearchRequest
-func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *Engine) searchUnified(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -591,7 +591,7 @@ func AddMust(query map[string]interface{}, clauses ...map[string]interface{}) {
 
 // GetFields selects stored ES fields without mutating the result or erasing
 // indexed keyword arrays when no Infinity-style source alias is present.
-func (e *elasticsearchEngine) GetFields(chunks []map[string]interface{}, fields []string) map[string]map[string]interface{} {
+func (e *Engine) GetFields(chunks []map[string]interface{}, fields []string) map[string]map[string]interface{} {
 	selected := map[string]bool{}
 	for _, field := range fields {
 		selected[field] = true

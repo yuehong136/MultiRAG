@@ -29,7 +29,8 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 )
 
@@ -230,7 +231,7 @@ func (s *DocumentService) datasetDocumentMetadata(ctx context.Context, kb *entit
 		return metadata, nil
 	}
 	if s.docEngine == nil {
-		if s.engineType != server.EngineType("") {
+		if s.engineType != serverconfig.EngineType("") {
 			return nil, fmt.Errorf("configured document metadata engine is unavailable")
 		}
 		for _, doc := range documents {

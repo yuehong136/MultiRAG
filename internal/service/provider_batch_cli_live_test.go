@@ -69,10 +69,10 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private configuration load failed")
 	}
-	cfg := server.GetConfig().Database
+	cfg := server.GetConfig().Database()
 	if !strings.HasPrefix(cfg.Database, "multirag_afteraab_b_") || cfg.Host != "127.0.0.1" || cfg.Port <= 0 || cfg.Schema != "usr_ai" || cfg.Driver != "postgres" && cfg.Driver != "postgresql" {
 		t.Fatal("configuration must identify the exclusive B TCP PostgreSQL database")
 	}

@@ -3,10 +3,12 @@ package infinity
 import (
 	"context"
 	"errors"
-	"multirag/internal/server"
+
 	"net"
 	"testing"
 	"time"
+
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestInfinityPoolConfiguration(t *testing.T) {
@@ -15,7 +17,7 @@ func TestInfinityPoolConfiguration(t *testing.T) {
 		want int
 	}{{"", 4}, {"1", 1}, {"32", 32}, {"-1", 4}, {"0", 4}, {"1.5", 4}, {"9999999999999999999999999999", 4}} {
 		t.Setenv("INFINITY_POOL_MAX_SIZE", tc.raw)
-		client, err := NewInfinityClient(&server.InfinityConfig{URI: "[::1]:23817"})
+		client, err := NewInfinityClient(&serverconfig.InfinityConfig{URI: "[::1]:23817"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -33,7 +35,7 @@ func TestInfinityPoolConfiguration(t *testing.T) {
 		}
 	}
 	for _, uri := range []string{":23817", "127.0.0.1", "localhost:0", "localhost:65536", "localhost:http"} {
-		if _, err := NewInfinityClient(&server.InfinityConfig{URI: uri}); err == nil {
+		if _, err := NewInfinityClient(&serverconfig.InfinityConfig{URI: uri}); err == nil {
 			t.Errorf("accepted invalid address %q", uri)
 		}
 	}
@@ -62,7 +64,7 @@ func TestInfinityPoolCancellationAndDeadlines(t *testing.T) {
 		}
 		stop()
 	}
-	client, err := NewInfinityClient(&server.InfinityConfig{})
+	client, err := NewInfinityClient(&serverconfig.InfinityConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

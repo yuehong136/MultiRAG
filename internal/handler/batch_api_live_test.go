@@ -1,7 +1,9 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
+	"multirag/internal/testsupport/configtest"
 
 	"bytes"
 	"context"
@@ -76,20 +78,20 @@ func TestBatchGoAPI(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private config unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") {
+	if cfg.Database().Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database().Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}
-	recordOwnedOptInResource(t, "before-create", "sql-schema", cfg.Database.Database+":public")
+	recordOwnedOptInResource(t, "before-create", "sql-schema", cfg.Database().Database+":public")
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	pool, _ := dao.DB.DB()
 	t.Cleanup(func() { pool.Close() })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +668,7 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("fake health/worker state", data)
 		}
 		_, _, raw := request("GET", "/api/v1/system/configs", "g-owner", "")
-		for _, secret := range []string{cfg.Database.Password, cfg.Server.SecretKey, "APIKey", "Password", "SecretKey"} {
+		for _, secret := range []string{cfg.Database().Password, cfg.Server().SecretKey, "APIKey", "Password", "SecretKey"} {
 			if secret != "" && strings.Contains(raw, secret) {
 				t.Fatal("config exposes secret")
 			}
@@ -692,7 +694,7 @@ func TestBatchGoAPI(t *testing.T) {
 			}
 			cmd := exec.CommandContext(t.Context(), binary, "-f", filepath.Join(filepath.Dir(config), "cli.json"), "-h", parsed.Host, "-t", tokens[actor], "-o", "json", syntax)
 			output, err := cmd.CombinedOutput()
-			if err != nil || (cfg.Database.Password != "" && bytes.Contains(output, []byte(cfg.Database.Password))) {
+			if err != nil || (cfg.Database().Password != "" && bytes.Contains(output, []byte(cfg.Database().Password))) {
 				t.Fatalf("CLI %s failed: %v %s", syntax, err, output)
 			}
 			t.Log("fresh CLI exit", cmd.ProcessState.ExitCode(), syntax)
@@ -779,7 +781,7 @@ func TestBatchGoAPI(t *testing.T) {
 		for _, table := range tables {
 			before[table] = count(table)
 		}
-		cfg.RegisterEnabled = 1
+		configtest.Override(t, func(v *serverconfig.Settings) { v.Authentication.EnableRegister = true })
 		modelHTTP := newOwnedOptInHTTPServer(t, "registration-model", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer owned-default-secret" {
 				t.Error("wrong default model credentials")
@@ -796,7 +798,9 @@ func TestBatchGoAPI(t *testing.T) {
 				w.WriteHeader(404)
 			}
 		}))
-		cfg.UserDefaultLLM.DefaultModels.ChatModel = server.ModelConfig{Name: "gpt-4o", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: modelHTTP.URL + "/v1"}
+		configtest.Override(t, func(v *serverconfig.Settings) {
+			v.UserDefaultLLM.DefaultModels.ChatModel = serverconfig.ModelConfig{Name: "gpt-4o", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: modelHTTP.URL + "/v1"}
+		})
 		embeddingHTTP := newOwnedOptInHTTPServer(t, "registration-embedding", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer owned-default-secret" || r.URL.Path != "/v1/embeddings" {
 				t.Error("default embedding selected wrong endpoint/credential")
@@ -806,7 +810,9 @@ func TestBatchGoAPI(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0,1,2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}`)
 		}))
-		cfg.UserDefaultLLM.DefaultModels.EmbeddingModel = server.ModelConfig{Name: "text-embedding-3-small", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: embeddingHTTP.URL + "/v1"}
+		configtest.Override(t, func(v *serverconfig.Settings) {
+			v.UserDefaultLLM.DefaultModels.EmbeddingModel = serverconfig.ModelConfig{Name: "text-embedding-3-small", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: embeddingHTTP.URL + "/v1"}
+		})
 		execSQL("ALTER TABLE t_ai_files ADD CONSTRAINT g_reject_root CHECK (name != '/')")
 		_, code, err := us.Register(t.Context(), &service.RegisterRequest{Email: "rollback@owned.invalid", Nickname: "rollback", Password: base64.StdEncoding.EncodeToString(encrypted)})
 		if err == nil || code != common.CodeServerError {

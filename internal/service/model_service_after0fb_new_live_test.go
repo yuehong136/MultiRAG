@@ -57,10 +57,10 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private configuration load failed")
 	}
-	if cfg := server.GetConfig().Database; cfg.Database != "multirag_after0fb_b_providers_20261025" || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
+	if cfg := server.GetConfig().Database(); cfg.Database != "multirag_after0fb_b_providers_20261025" || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
 		t.Fatal("unowned database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -71,7 +71,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pool.Close() })
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

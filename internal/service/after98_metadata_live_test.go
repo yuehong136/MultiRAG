@@ -26,7 +26,8 @@ import (
 	"multirag/internal/engine/elasticsearch"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	datasetsvc "multirag/internal/service/dataset"
 	"multirag/internal/testsupport"
@@ -63,7 +64,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 	var cfg struct {
 		Host, User, Password, Database string
 		Port                           int
-		Elasticsearch                  server.ElasticsearchConfig
+		Elasticsearch                  serverconfig.ElasticsearchConfig
 	}
 	if json.Unmarshal(raw, &cfg) != nil || cfg.Host != "127.0.0.1" || cfg.Port != 5432 || cfg.Database != "multirag_batch_g_after98_20261029" || cfg.Elasticsearch.Hosts != "http://localhost:1200" {
 		t.Fatal("exact owned TCP database and borrowed ES endpoint required")
@@ -167,7 +168,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		}
 		return response
 	}
-	store, err := elasticsearch.NewEngine(&cfg.Elasticsearch)
+	store, err := elasticsearch.NewEngine(cfg.Elasticsearch)
 	if err != nil {
 		t.Fatal("borrowed ES unavailable")
 	}

@@ -36,10 +36,10 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal("read owned config failed")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_chat_session_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_chat_session_") {
 		t.Fatal("requires owned chat-session DB")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -53,7 +53,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

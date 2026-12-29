@@ -13,7 +13,8 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	"multirag/internal/testsupport/docindex"
 	"multirag/internal/testsupport/scratch"
@@ -62,7 +63,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	index := &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{}}
-	s := &File2DocumentService{db: f.DB, objects: f.Store, deletion: NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch)}
+	s := &File2DocumentService{db: f.DB, objects: f.Store, deletion: NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, serverconfig.EngineElasticsearch)}
 	link := func(files, kbs []string, mode string) error {
 		return s.LinkToDatasets(t.Context(), owner, coresvc.LinkToDatasetsRequest{FileIDs: files, KBIDs: kbs}, mode)
 	}
@@ -367,7 +368,7 @@ func TestFileLinkReplaceSerializesRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	index := &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{}}
-	deleter := NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch)
+	deleter := NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, serverconfig.EngineElasticsearch)
 	s := &File2DocumentService{db: f.DB, objects: f.Store, deletion: deleter}
 	request := func(kb string) coresvc.LinkToDatasetsRequest {
 		return coresvc.LinkToDatasetsRequest{FileIDs: []string{file}, KBIDs: []string{kb}}

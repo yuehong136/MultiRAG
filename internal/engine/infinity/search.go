@@ -41,7 +41,7 @@ import (
 // Search searches the Infinity engine for matching chunks.
 // It supports three matching types: MatchTextExpr (full-text), MatchDenseExpr (vector), and FusionExpr (combined).
 // If no match expressions are provided, Search relies solely on filter (e.g., doc_id, available_int) to find results.
-func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -966,7 +966,7 @@ func getChunkScore(chunk map[string]interface{}) float64 {
 //
 // For tag_kwd field, splits values by "###" separator.
 // For other fields, uses comma separation.
-func (e *infinityEngine) GetAggregation(chunks []map[string]interface{}, fieldName string) []map[string]interface{} {
+func (e *Engine) GetAggregation(chunks []map[string]interface{}, fieldName string) []map[string]interface{} {
 	if len(chunks) == 0 {
 		return []map[string]interface{}{}
 	}
@@ -1063,7 +1063,7 @@ func (e *infinityEngine) GetAggregation(chunks []map[string]interface{}, fieldNa
 
 // GetDocIDs extracts document IDs from search results.
 // Extracts "id" field from each chunk and returns as a list.
-func (e *infinityEngine) GetDocIDs(chunks []map[string]interface{}) []string {
+func (e *Engine) GetDocIDs(chunks []map[string]interface{}) []string {
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -1078,7 +1078,7 @@ func (e *infinityEngine) GetDocIDs(chunks []map[string]interface{}) []string {
 
 // GetHighlight generates highlighted text snippets for search results.
 // Matches keywords in text and wraps them with <em> tags.
-func (e *infinityEngine) GetHighlight(chunks []map[string]interface{}, keywords []string, fieldName string) map[string]string {
+func (e *Engine) GetHighlight(chunks []map[string]interface{}, keywords []string, fieldName string) map[string]string {
 	result := make(map[string]string)
 	if len(chunks) == 0 || len(keywords) == 0 {
 		return result

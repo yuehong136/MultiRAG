@@ -39,7 +39,7 @@ import (
 // CreateChunkStore creates a dataset table in Infinity
 // indexName is the table name prefix (e.g., "multirag_<tenant_id>")
 // The full table name is built as "{indexName}_{datasetID}"
-func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datasetID string, vectorSize int, parserID string) error {
+func (e *Engine) CreateChunkStore(ctx context.Context, indexName, datasetID string, vectorSize int, parserID string) error {
 	if vectorSize <= 0 {
 		return fmt.Errorf("positive vector dimension is required")
 	}
@@ -57,7 +57,7 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 }
 
 // The insert path already owns a lease, including first-write provisioning.
-func (e *infinityEngine) createChunkStore(ctx context.Context, db *infinity.Database, tableName string, vecSize int, parserID string) error {
+func (e *Engine) createChunkStore(ctx context.Context, db *infinity.Database, tableName string, vecSize int, parserID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -217,7 +217,7 @@ func (e *infinityEngine) createChunkStore(ctx context.Context, db *infinity.Data
 // Auto-create the table if it doesn't exist
 // Transform chunks before insert (see transformChunkFields)
 // Delete existing rows with matching IDs before insert
-func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, tableNamePrefix string, knowledgebaseID string) ([]string, error) {
+func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, tableNamePrefix string, knowledgebaseID string) ([]string, error) {
 	if err := validateChunkScope(tableNamePrefix, knowledgebaseID); err != nil {
 		return nil, err
 	}
@@ -371,13 +371,13 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 
 // UpdateChunks updates chunks in a dataset table
 // Table name format: {tableNamePrefix}_{knowledgebaseID}
-func (e *infinityEngine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string) error {
+func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string) error {
 	if strings.HasPrefix(tableNamePrefix, "memory_") {
 		return e.updateSingleMemoryMessage(ctx, tableNamePrefix, knowledgebaseID, condition, newValue)
 	}
 	return e.updateChunks(ctx, condition, newValue, tableNamePrefix, knowledgebaseID, true)
 }
-func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string, bindDataset bool) error {
+func (e *Engine) updateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string, bindDataset bool) error {
 	if err := validateChunkScope(tableNamePrefix, knowledgebaseID); err != nil {
 		return err
 	}
@@ -606,6 +606,6 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 
 // UpdateDataset is the independent DocumentStatusStore contract. Its private
 // connection and the service's SQL lock/recovery continue to own status changes.
-func (e *infinityEngine) UpdateDataset(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
+func (e *Engine) UpdateDataset(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
 	return e.updateChunks(ctx, condition, newValue, base, dataset, false)
 }

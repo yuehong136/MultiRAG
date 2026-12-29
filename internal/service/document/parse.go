@@ -46,7 +46,8 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/pipeline"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	"multirag/internal/utility"
 )
@@ -482,7 +483,7 @@ func (s *DocumentService) parseChunkHistory(ctx context.Context, base, kb string
 			// ES decorates search hits with transport metadata.
 			clean := make(map[string]any, len(row))
 			for k, v := range row {
-				if !strings.HasPrefix(k, "_") || k == "_id" && s.engineType == server.EngineElasticsearch {
+				if !strings.HasPrefix(k, "_") || k == "_id" && s.engineType == serverconfig.EngineElasticsearch {
 					clean[k] = v
 				}
 			}
@@ -785,7 +786,7 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 	var receipts []documentCancelReceipt
 	publication := parsePublication{actor: userID}
 	if engine.GetMessageQueueEngine() != nil {
-		if op.run == "1" && s.engineType == server.EngineMilvus {
+		if op.run == "1" && s.engineType == serverconfig.EngineMilvus {
 			return common.CodeServerError, fmt.Errorf("Go ingestion requires a writable document engine")
 		}
 		publication.queue = engine.GetMessageQueueEngine()
@@ -973,7 +974,7 @@ func (s *DocumentService) prepareHistory(ctx context.Context, tx *gorm.DB, b *do
 		return errors.New("document engine unavailable")
 	}
 	b.base = "multirag_" + b.kb.TenantID
-	if s.engineType == server.EngineInfinity {
+	if s.engineType == serverconfig.EngineInfinity {
 		b.base += "_" + b.kb.Name
 	}
 	exists, err := s.docEngine.ChunkStoreExists(ctx, b.base, b.kb.ID)
@@ -1134,7 +1135,7 @@ func (s *DocumentService) PersistIngestion(ctx context.Context, kb *entity.Knowl
 		return write(int(doc.ChunkNum), func() {})
 	}
 	base := "multirag_" + kb.TenantID
-	if s.engineType == server.EngineInfinity {
+	if s.engineType == serverconfig.EngineInfinity {
 		base += "_" + kb.Name
 	}
 	exists, err := s.docEngine.ChunkStoreExists(ctx, base, kb.ID)

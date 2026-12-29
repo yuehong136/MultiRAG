@@ -5,7 +5,8 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	docsvc "multirag/internal/service/document"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/docindex"
@@ -44,7 +45,7 @@ func TestFileDeleteRetiresLinkedDocuments(t *testing.T) {
 	}
 	index := &docindex.Index{Datasets: map[string]bool{kb: true}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{kb: "multirag_" + owner}, FailDelete: true}
 	svc := NewFileService()
-	svc.documentService = docsvc.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch)
+	svc.documentService = docsvc.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, serverconfig.EngineElasticsearch)
 	check := func(want int) {
 		t.Helper()
 		var files, links, docs, tasks, count, tokens, chunks int

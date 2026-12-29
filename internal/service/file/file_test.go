@@ -10,7 +10,8 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	docsvc "multirag/internal/service/document"
 	"multirag/internal/storage"
@@ -203,7 +204,7 @@ type renameIndex struct {
 	writes int
 }
 
-func (*renameIndex) Type() string { return string(server.EngineElasticsearch) }
+func (*renameIndex) Type() string { return string(serverconfig.EngineElasticsearch) }
 
 func (index *renameIndex) UpdateChunks(ctx context.Context, condition, values map[string]any, base, kb string) error {
 	if err := index.Index.UpdateChunks(ctx, condition, values, base, kb); err != nil {

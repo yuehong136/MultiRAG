@@ -55,10 +55,10 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private configuration load failed")
 	}
-	if cfg := server.GetConfig().Database; !strings.HasPrefix(cfg.Database, "multirag_after0fb_d_") || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
+	if cfg := server.GetConfig().Database(); !strings.HasPrefix(cfg.Database, "multirag_after0fb_d_") || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
 		t.Fatal("unowned database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -69,7 +69,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pool.Close() })
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 		if value["case"] == nil {
 			value["case"] = t.Name()
 		}
-		value["database"] = server.GetConfig().Database.Database
+		value["database"] = server.GetConfig().Database().Database
 		if value["run_id"] == nil {
 			value["run_id"] = os.Getenv("MULTIRAG_AFTER0FB_D_RUN") + "/" + t.Name()
 		}

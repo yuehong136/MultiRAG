@@ -39,7 +39,7 @@ func (t sdkMemoryTable) update(filter string, values map[string]interface{}) err
 
 // ForgetMemoryMessage writes the Python memory table, which has memory_id and
 // no kb_id. Each concurrent operation has exclusive use of its checked-out client.
-func (e *infinityEngine) ForgetMemoryMessage(ctx context.Context, tenantID, memoryID string, messageID int64, at time.Time) (bool, error) {
+func (e *Engine) ForgetMemoryMessage(ctx context.Context, tenantID, memoryID string, messageID int64, at time.Time) (bool, error) {
 	index, id, err := types.MemoryMessageAddress(tenantID, memoryID, messageID)
 	if err != nil {
 		return false, err
@@ -197,4 +197,4 @@ func forgetMemoryMessage(ctx context.Context, table memoryMessageTable, id, memo
 	return false, fmt.Errorf("memory message changed during forgetting; retry")
 }
 
-var _ types.MemoryMessageStore = (*infinityEngine)(nil)
+var _ types.MemoryMessageStore = (*Engine)(nil)

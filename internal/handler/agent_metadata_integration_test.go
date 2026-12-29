@@ -109,7 +109,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldKey := server.GetSecretKey()
-	if err = server.FromConfigFile(path); err != nil {
+	if err = server.Init(path); err != nil {
 		t.Fatal("private signing config")
 	}
 	if err = server.InitVariables(nil); err != nil {

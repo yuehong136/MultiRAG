@@ -25,7 +25,7 @@ type memoryMessage struct {
 	} `json:"_source"`
 }
 
-func (e *elasticsearchEngine) readMemoryMessage(ctx context.Context, index, id, memoryID string, messageID int64) (*memoryMessage, error) {
+func (e *Engine) readMemoryMessage(ctx context.Context, index, id, memoryID string, messageID int64) (*memoryMessage, error) {
 	res, err := (esapi.GetRequest{Index: index, DocumentID: id}).Do(ctx, e.client)
 	if err != nil {
 		return nil, err
@@ -55,7 +55,7 @@ func memoryMessageForgotten(row *memoryMessage) bool {
 // ForgetMemoryMessage targets the Python physical _id and verifies its memory
 // identity. It preserves the first timestamp, checks write acknowledgement and
 // independently reads the record back; no kb_id filter is involved.
-func (e *elasticsearchEngine) ForgetMemoryMessage(ctx context.Context, tenantID, memoryID string, messageID int64, at time.Time) (bool, error) {
+func (e *Engine) ForgetMemoryMessage(ctx context.Context, tenantID, memoryID string, messageID int64, at time.Time) (bool, error) {
 	index, id, err := types.MemoryMessageAddress(tenantID, memoryID, messageID)
 	if err != nil {
 		return false, err

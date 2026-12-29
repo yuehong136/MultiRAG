@@ -8,21 +8,22 @@ import (
 	mc "github.com/milvus-io/milvus/client/v2/milvusclient"
 	"multirag/internal/dao"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // Attach adds native Skills routes without changing or migrating legacy services.
-func Attach(engine *gin.Engine, cfg *server.Config) func() {
+func Attach(engine *gin.Engine, cfg *serverconfig.Snapshot) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	var blobs BlobStore
-	if cfg.StorageEngine.Type == server.StorageMinio {
-		if store, e := NewObjectStore(cfg.StorageEngine.Minio); e == nil {
+	if cfg.StorageEngine().Type == serverconfig.StorageMinio {
+		if store, e := NewObjectStore(cfg.StorageEngine().Minio); e == nil {
 			blobs = store
 		}
 	}
 	var index IndexStore
 	var milvus *MilvusStore
-	if cfg.DocEngine.Type == server.EngineMilvus && cfg.DocEngine.Milvus != nil {
-		m := cfg.DocEngine.Milvus
+	if cfg.DocEngine().Type == serverconfig.EngineMilvus && cfg.DocEngine().Milvus != nil {
+		m := cfg.DocEngine().Milvus
 		connect, done := context.WithTimeout(ctx, 10*time.Second)
 		store, e := NewMilvus(connect, &mc.ClientConfig{Address: m.Hosts, Username: m.Username, Password: m.Password, APIKey: m.Token, DBName: m.DBName})
 		done()

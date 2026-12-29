@@ -150,7 +150,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if server.FromConfigFile(config) != nil || !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_chat_audio_") || server.GetConfig().Database.Host != "127.0.0.1" {
+	if server.Init(config) != nil || !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_chat_audio_") || server.GetConfig().Database().Host != "127.0.0.1" {
 		t.Fatal("invalid private chat audio config")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -161,7 +161,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

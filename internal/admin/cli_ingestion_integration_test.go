@@ -92,10 +92,10 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.Ingestor.MQType != "nats" {
+	if cfg.NATS().Host != "127.0.0.1" || cfg.Ingestor().MQType != "nats" {
 		t.Fatal("owned loopback NATS required")
 	}
-	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()
@@ -103,7 +103,7 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 	if err := queue.InitConsumer(common.IngestionTaskSubject); err != nil {
 		t.Fatal(err)
 	}
-	nc, err := nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", cfg.Nats.Port))
+	nc, err := nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", cfg.NATS().Port))
 	if err != nil {
 		t.Fatal(err)
 	}

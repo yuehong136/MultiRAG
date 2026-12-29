@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func (e *elasticsearchEngine) CreateChunkStore(ctx context.Context, base, dataset string, vectorSize int, parserID string) error {
+func (e *Engine) CreateChunkStore(ctx context.Context, base, dataset string, vectorSize int, parserID string) error {
 	if strings.TrimSpace(dataset) == "" || vectorSize <= 0 {
 		return fmt.Errorf("dataset scope and positive vector dimension are required")
 	}
@@ -71,7 +71,7 @@ func (e *elasticsearchEngine) CreateChunkStore(ctx context.Context, base, datase
 	}
 	return e.createIndex(ctx, base, "es_mapping.json", vectorSize)
 }
-func (e *elasticsearchEngine) ChunkStoreExists(ctx context.Context, base, dataset string) (bool, error) {
+func (e *Engine) ChunkStoreExists(ctx context.Context, base, dataset string) (bool, error) {
 	if strings.TrimSpace(dataset) == "" {
 		return false, fmt.Errorf("dataset scope is required")
 	}
@@ -79,11 +79,11 @@ func (e *elasticsearchEngine) ChunkStoreExists(ctx context.Context, base, datase
 }
 
 // DropChunkStore removes only this dataset from the shared tenant index.
-func (e *elasticsearchEngine) DropChunkStore(ctx context.Context, base, dataset string) error {
+func (e *Engine) DropChunkStore(ctx context.Context, base, dataset string) error {
 	_, err := e.DeleteChunks(ctx, map[string]interface{}{}, base, dataset)
 	return err
 }
-func (e *elasticsearchEngine) InsertChunks(ctx context.Context, documents []map[string]interface{}, base, dataset string) ([]string, error) {
+func (e *Engine) InsertChunks(ctx context.Context, documents []map[string]interface{}, base, dataset string) ([]string, error) {
 	if strings.TrimSpace(dataset) == "" {
 		return nil, fmt.Errorf("dataset scope is required")
 	}
@@ -98,7 +98,7 @@ func (e *elasticsearchEngine) InsertChunks(ctx context.Context, documents []map[
 
 // RestoreChunkHistory puts a deleted hit back under its original physical ID.
 // Older writers used a different physical ID for the same public chunk ID.
-func (e *elasticsearchEngine) RestoreChunkHistory(ctx context.Context, rows []map[string]any, base, dataset string) error {
+func (e *Engine) RestoreChunkHistory(ctx context.Context, rows []map[string]any, base, dataset string) error {
 	docs := make([]map[string]any, 0, len(rows))
 	identities := make(map[string]string, len(rows))
 	for _, row := range rows {
@@ -120,7 +120,7 @@ func (e *elasticsearchEngine) RestoreChunkHistory(ctx context.Context, rows []ma
 	return err
 }
 
-func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
+func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
 	if strings.HasPrefix(base, "memory_") {
 		return e.updateSingleMemoryMessage(ctx, base, dataset, condition, newValue)
 	}
@@ -201,7 +201,7 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 	}
 	return err
 }
-func (e *elasticsearchEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, base, dataset string) (int64, error) {
+func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interface{}, base, dataset string) (int64, error) {
 	query, err := scopeQuery(condition, dataset)
 	if err != nil {
 		return 0, err
@@ -214,7 +214,7 @@ func (e *elasticsearchEngine) DeleteChunks(ctx context.Context, condition map[st
 }
 
 // DocumentChunkCount includes disabled rows so same-state retries repair drift.
-func (e *elasticsearchEngine) DocumentChunkCount(ctx context.Context, base, dataset, id string) (int64, error) {
+func (e *Engine) DocumentChunkCount(ctx context.Context, base, dataset, id string) (int64, error) {
 	exists, err := e.ChunkStoreExists(ctx, base, dataset)
 	if err != nil || !exists {
 		return 0, err
@@ -232,7 +232,7 @@ func (e *elasticsearchEngine) DocumentChunkCount(ctx context.Context, base, data
 
 // A legacy parent may have no mom_id itself. Read every scoped relationship
 // before enabling any rows, keeping referenced parents hidden.
-func (e *elasticsearchEngine) updateDocumentAvailability(ctx context.Context, base string, query map[string]any, status int) error {
+func (e *Engine) updateDocumentAvailability(ctx context.Context, base string, query map[string]any, status int) error {
 	if status != 0 && status != 1 {
 		return fmt.Errorf("invalid availability")
 	}

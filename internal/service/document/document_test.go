@@ -24,7 +24,7 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
@@ -104,7 +104,7 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	store, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	store, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("unexpected existing Redis client")
 	}
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -330,7 +330,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if err != nil || endpoint.Hostname() != "127.0.0.1" || endpoint.Scheme != "http" {
 		t.Fatal("scratch elasticsearch required")
 	}
-	es, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	es, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,9 +378,9 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	insert(pipeline, "sibling")
 	store := &deleteHistoryFailure{DocEngine: es}
 	svc := NewDocumentService(store)
-	svc.engineType = server.EngineElasticsearch
+	svc.engineType = serverconfig.EngineElasticsearch
 	chunks := NewDocumentService(store)
-	chunks.engineType = server.EngineElasticsearch
+	chunks.engineType = serverconfig.EngineElasticsearch
 	read := func(doc, status string, numTasks, numHistory, kbTokens int) {
 		t.Helper()
 		var run string

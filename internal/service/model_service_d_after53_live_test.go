@@ -103,10 +103,10 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private config load failed")
 	}
-	cfg := server.GetConfig().Database
+	cfg := server.GetConfig().Database()
 	if !strings.HasPrefix(cfg.Database, "multirag_after53_d_") || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
 		t.Fatal("unowned database")
 	}

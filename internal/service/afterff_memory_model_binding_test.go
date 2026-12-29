@@ -39,18 +39,18 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("owned SQL configuration unavailable")
 	}
 	cfg := server.GetConfig()
 	runID := os.Getenv("MULTIRAG_RUN_ID")
-	ciTarget := cfg.Database.Port == 5432 && cfg.Database.Database == "multirag_batch_g_afterff_20261028"
+	ciTarget := cfg.Database().Port == 5432 && cfg.Database().Database == "multirag_batch_g_afterff_20261028"
 	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
-		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Database == "multirag_batch_g_afterff_"+runID
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" || !(ciTarget || runTarget) {
+		cfg.Database().Port > 0 && cfg.Database().Port <= 65535 && cfg.Database().Database == "multirag_batch_g_afterff_"+runID
+	if cfg.Database().Host != "127.0.0.1" || cfg.Database().Schema != "usr_ai" || !(ciTarget || runTarget) {
 		t.Fatal("exact owned PostgreSQL target required")
 	}
-	journal.Event("reserve-schema-before-SQL", map[string]any{"host": cfg.Database.Host, "port": cfg.Database.Port, "database": cfg.Database.Database, "schema": cfg.Database.Schema})
+	journal.Event("reserve-schema-before-SQL", map[string]any{"host": cfg.Database().Host, "port": cfg.Database().Port, "database": cfg.Database().Database, "schema": cfg.Database().Schema})
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
@@ -59,7 +59,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}

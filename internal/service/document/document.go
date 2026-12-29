@@ -24,7 +24,8 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/engine"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 )
 
@@ -37,7 +38,7 @@ type DocumentService struct {
 	documentDAO      *dao.DocumentDAO
 	kbDAO            *dao.KnowledgebaseDAO
 	docEngine        engine.DocEngine
-	engineType       server.EngineType
+	engineType       serverconfig.EngineType
 	metadataSvc      *coresvc.MetadataService
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 	docsvc "multirag/internal/service/document"
 	filesvc "multirag/internal/service/file"
@@ -179,39 +180,39 @@ func run(args serverArgs) (err error) {
 		return err
 	}
 	defer common.SyncLog()
-	server.SetLogger(common.Logger)
-	if err := server.Init(args.configPath); err != nil {
+	if err := server.Init(args.configPath, func(options *serverconfig.Settings) {
+		if args.adminHost != "" {
+			options.Admin.Host = args.adminHost
+		}
+		if args.adminPort > 0 {
+			options.Admin.Port = args.adminPort
+		}
+		if args.port > 0 {
+			if args.mode == "admin" {
+				options.Admin.Port = args.port
+			} else {
+				options.Server.Port = args.port
+			}
+		}
+		if args.debug {
+			options.Log.Level = "debug"
+		}
+		if options.Log.Level == "" {
+			options.Log.Level = "info"
+		}
+	}); err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 	cfg := server.GetConfig()
-	if args.adminHost != "" {
-		cfg.Admin.Host = args.adminHost
-	}
-	if args.adminPort > 0 {
-		cfg.Admin.Port = args.adminPort
-	}
-	if args.port > 0 {
-		if args.mode == "admin" {
-			cfg.Admin.Port = args.port
-		} else {
-			cfg.Server.Port = args.port
-		}
-	}
-	if args.debug {
-		cfg.Log.Level = "debug"
-	}
-	if cfg.Log.Level == "" {
-		cfg.Log.Level = "info"
-	}
-	logPath := cfg.Log.Path
+	logCfg := cfg.Log()
+	logPath := logCfg.Path
 	if logPath == "" {
 		logPath = args.mode + "_server.log"
 	}
 	common.SyncLog()
-	if err := common.Init(cfg.Log.Level, common.FileOutput{Path: logPath, MaxSize: cfg.Log.MaxSize, MaxBackups: cfg.Log.MaxBackups, MaxAge: cfg.Log.MaxAge, Compress: common.ResolveCompress(cfg.Log.Compress)}, serviceName); err != nil {
+	if err := common.Init(logCfg.Level, common.FileOutput{Path: logPath, MaxSize: logCfg.MaxSize, MaxBackups: logCfg.MaxBackups, MaxAge: logCfg.MaxAge, Compress: common.ResolveCompress(logCfg.Compress)}, serviceName); err != nil {
 		return fmt.Errorf("configure logging: %w", err)
 	}
-	server.SetLogger(common.Logger)
 	if args.mode == "api" || args.mode == "admin" {
 		ctx, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
 		err = server.StartServer(ctx, serviceName)
@@ -227,12 +228,12 @@ func run(args serverArgs) (err error) {
 	}
 	switch args.mode {
 	case "api":
-		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
+		if cfg.Server().Port < 1 || cfg.Server().Port > 65535 {
 			return errors.New("invalid configured API port")
 		}
 		return runAPI(ctx, cfg, args.name, args.migrateDB)
 	case "admin":
-		if cfg.Admin.Port < 1 || cfg.Admin.Port > 65535 {
+		if cfg.Admin().Port < 1 || cfg.Admin().Port > 65535 {
 			return errors.New("invalid configured admin port")
 		}
 		return runAdmin(ctx, cfg, args.initSuperuser, args.migrateDB)
@@ -245,7 +246,7 @@ func run(args serverArgs) (err error) {
 	}
 }
 
-func runSyncer(ctx context.Context, cfg *server.Config, name string) error {
+func runSyncer(ctx context.Context, cfg *serverconfig.Snapshot, name string) error {
 	if err := dao.ConnectDB(ctx); err != nil {
 		return err
 	}
@@ -254,15 +255,15 @@ func runSyncer(ctx context.Context, cfg *server.Config, name string) error {
 		return err
 	}
 	defer db.Close()
-	worker := syncer.NewSyncer(cfg.FileSyncer.MaxConcurrentSyncs, time.Duration(cfg.FileSyncer.SyncInterval)*time.Second)
+	worker := syncer.NewSyncer(cfg.FileSyncer().MaxConcurrentSyncs, time.Duration(cfg.FileSyncer().SyncInterval)*time.Second)
 	stopHeartbeat := startHeartbeat(ctx, cfg, common.ServerTypeFileSyncer, name, -1)
 	defer stopHeartbeat()
 	common.Info("Syncer observes pending work. Python handles connector execution.")
 	return worker.Run(ctx, dao.DB)
 }
 
-func runAPI(ctx context.Context, config *server.Config, name string, migrateDB bool) error {
-	common.Info("Server mode", zap.String("mode", config.Server.Mode))
+func runAPI(ctx context.Context, config *serverconfig.Snapshot, name string, migrateDB bool) error {
+	common.Info("Server mode", zap.String("mode", config.Server().Mode))
 
 	server.PrintAll()
 
@@ -276,18 +277,18 @@ func runAPI(ctx context.Context, config *server.Config, name string, migrateDB b
 	}
 
 	// Initialize doc engine
-	if err := engine.Init(&config.DocEngine); err != nil {
+	if err := engine.Init(); err != nil {
 		return fmt.Errorf("initialize doc engine: %w", err)
 	}
 	defer engine.Close()
 
 	// Initialize Redis cache
-	if err := redisengine.Init(&config.Redis); err != nil {
+	if err := redisengine.Init(); err != nil {
 		return fmt.Errorf("initialize Redis: %w", err)
 	}
 	defer redisengine.Close()
 
-	if err := storage.InitStorageFactory(); err != nil {
+	if err := storage.Init(ctx, config.StorageEngine()); err != nil {
 		return fmt.Errorf("initialize storage factory: %w", err)
 	}
 	defer storage.CloseStorage()
@@ -314,8 +315,8 @@ func runAPI(ctx context.Context, config *server.Config, name string, migrateDB b
 		return fmt.Errorf("initialize query builder: %w", err)
 	}
 
-	if config.Ingestor.MQType != "" {
-		if err := engine.InitMessageQueueEngine(config.Ingestor.MQType); err != nil {
+	if config.Ingestor().MQType != "" {
+		if err := engine.InitMessageQueueEngine(); err != nil {
 			return fmt.Errorf("initialize document queue: %w", err)
 		}
 		defer engine.GetMessageQueueEngine().Close()
@@ -324,7 +325,7 @@ func runAPI(ctx context.Context, config *server.Config, name string, migrateDB b
 	return startServer(ctx, config, name)
 }
 
-func startServer(ctx context.Context, config *server.Config, name string) error {
+func startServer(ctx context.Context, config *serverconfig.Snapshot, name string) error {
 
 	// Gin debug redirects print raw URLs. The application level is controlled by zap.
 	gin.SetMode(gin.ReleaseMode)
@@ -422,7 +423,7 @@ func startServer(ctx context.Context, config *server.Config, name string) error 
 
 	// Setup routes
 	r.Setup(ginEngine)
-	coreBlobs, blobErr := skills.NewObjectStore(config.StorageEngine.Minio)
+	coreBlobs, blobErr := skills.NewObjectStore(config.StorageEngine().Minio)
 	if blobErr != nil {
 		coreBlobs = nil
 	}
@@ -433,7 +434,7 @@ func startServer(ctx context.Context, config *server.Config, name string) error 
 	return server.WithExtensions(
 		func() error { return serveAPI(ctx, config, name, ginEngine) },
 		func() (func(), error) {
-			return handler.AttachSkillCore(ginEngine, config, skills.New(dao.DB, nil, nil, nil).Authenticate, func(ctx context.Context, tenant string) (any, error) {
+			return handler.AttachSkillCore(ginEngine, config.DocEngine(), skills.New(dao.DB, nil, nil, nil).Authenticate, func(ctx context.Context, tenant string) (any, error) {
 				return (&skills.LegacyModels{DB: dao.DB, Providers: dao.GetModelProviderManager()}).List(ctx, tenant)
 			}, coreStore)
 		},
@@ -441,10 +442,10 @@ func startServer(ctx context.Context, config *server.Config, name string) error 
 	)
 }
 
-func serveAPI(ctx context.Context, config *server.Config, name string, ginEngine *gin.Engine) error {
+func serveAPI(ctx context.Context, config *serverconfig.Snapshot, name string, ginEngine *gin.Engine) error {
 
 	// Create HTTP server
-	addr := net.JoinHostPort(config.Server.Host, strconv.Itoa(config.Server.Port))
+	addr := net.JoinHostPort(config.Server().Host, strconv.Itoa(config.Server().Port))
 	srv := &http.Server{
 		Addr:    addr,
 		Handler: restHandler(ginEngine),
@@ -461,14 +462,14 @@ func serveAPI(ctx context.Context, config *server.Config, name string, ginEngine
 				" /_/  /_/\\__,_/_/\\__/_/_/ |_/_/  |_\\____/   \n",
 		)
 		common.Info(fmt.Sprintf("MultiRAG Go Version: %s", common.GetMultiRAGVersion()))
-		common.Info(fmt.Sprintf("Server starting on port: %d", config.Server.Port))
+		common.Info(fmt.Sprintf("Server starting on port: %d", config.Server().Port))
 		listenErr <- srv.ListenAndServe()
 	}()
 
 	if name == "" {
-		name = fmt.Sprintf("multirag-server-%d", config.Server.Port)
+		name = fmt.Sprintf("multirag-server-%d", config.Server().Port)
 	}
-	stopHeartbeat := startHeartbeat(ctx, config, common.ServerTypeAPI, name, config.Server.Port)
+	stopHeartbeat := startHeartbeat(ctx, config, common.ServerTypeAPI, name, config.Server().Port)
 	defer stopHeartbeat()
 
 	select {
@@ -543,8 +544,8 @@ func setAdminGinMode(mode string) {
 	gin.SetMode(gin.DebugMode)
 }
 
-func runAdmin(ctx context.Context, cfg *server.Config, initSuperuser, migrateDB bool) (err error) {
-	setAdminGinMode(cfg.Server.Mode)
+func runAdmin(ctx context.Context, cfg *serverconfig.Snapshot, initSuperuser, migrateDB bool) (err error) {
+	setAdminGinMode(cfg.Server().Mode)
 	common.Info("Server mode", zap.String("mode", gin.Mode()))
 
 	// Initialize database
@@ -557,24 +558,24 @@ func runAdmin(ctx context.Context, cfg *server.Config, initSuperuser, migrateDB 
 	}
 
 	// Initialize doc engine
-	if err := engine.Init(&cfg.DocEngine); err != nil {
+	if err := engine.Init(); err != nil {
 		return fmt.Errorf("initialize doc engine: %w", err)
 	}
 	defer engine.Close()
 
 	// Initialize Redis cache
-	if err := redisengine.Init(&cfg.Redis); err != nil {
+	if err := redisengine.Init(); err != nil {
 		return fmt.Errorf("initialize Redis: %w", err)
 	}
 	defer redisengine.Close()
 
-	if err := storage.InitStorageFactory(); err != nil {
+	if err := storage.Init(ctx, cfg.StorageEngine()); err != nil {
 		common.Warn("Admin storage unavailable", zap.Error(err))
 	} else {
 		defer storage.CloseStorage()
 	}
 	// The admin server can still serve reads when the ingestion queue is unavailable.
-	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		common.Warn("Ingestion message queue unavailable", zap.Error(err))
 	} else {
 		defer engine.GetMessageQueueEngine().Close()
@@ -597,8 +598,9 @@ func runAdmin(ctx context.Context, cfg *server.Config, initSuperuser, migrateDB 
 
 	// The admin inventory is the only consumer. A probe can retry a failed
 	// startup connection without making ClickHouse an API dependency.
-	if cfg.ClickHouse.Enabled {
-		if err := clickhouse.Init(&cfg.ClickHouse, ctx); err != nil {
+	if cfg.ClickHouse().Enabled {
+		analytics := cfg.ClickHouse()
+		if err := clickhouse.Init(&analytics, ctx); err != nil {
 			common.Warn("ClickHouse unavailable at startup")
 		}
 		defer func() { err = errors.Join(err, clickhouse.Close()) }()
@@ -617,7 +619,7 @@ func runAdmin(ctx context.Context, cfg *server.Config, initSuperuser, migrateDB 
 	r.Setup(ginEngine)
 
 	// Create HTTP server
-	addr := fmt.Sprintf(":%d", cfg.Admin.Port)
+	addr := fmt.Sprintf(":%d", cfg.Admin().Port)
 	srv := &http.Server{
 		Addr:    addr,
 		Handler: restHandler(ginEngine),
@@ -640,7 +642,7 @@ func runAdmin(ctx context.Context, cfg *server.Config, initSuperuser, migrateDB 
 	listenErr := make(chan error, 1)
 	go func() {
 		common.Info(fmt.Sprintf("Admin Go Version: %s", common.GetMultiRAGVersion()))
-		common.Info(fmt.Sprintf("Starting MultiRAG admin server on port: %d", cfg.Admin.Port))
+		common.Info(fmt.Sprintf("Starting MultiRAG admin server on port: %d", cfg.Admin().Port))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			listenErr <- fmt.Errorf("start admin server: %w", err)
 		}
@@ -675,8 +677,8 @@ func loadModelCatalog() error {
 	return dao.GetModelProviderManager().LoadAllModels(path)
 }
 
-func runIngestor(ctx context.Context, cfg *server.Config, name string, migrateDB bool) (err error) {
-	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+func runIngestor(ctx context.Context, cfg *serverconfig.Snapshot, name string, migrateDB bool) (err error) {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		return fmt.Errorf("initialize message queue: %w", err)
 	}
 	queue := engine.GetMessageQueueEngine()
@@ -695,24 +697,24 @@ func runIngestor(ctx context.Context, cfg *server.Config, name string, migrateDB
 		return err
 	}
 	defer tokenizer.Close()
-	if err := storage.InitStorageFactory(); err != nil {
+	if err := storage.Init(ctx, cfg.StorageEngine()); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, storage.CloseStorage()) }()
 	if err := loadModelCatalog(); err != nil {
 		return err
 	}
-	if cfg.DocEngine.Type == server.EngineMilvus {
+	if cfg.DocEngine().Type == serverconfig.EngineMilvus {
 		return errors.New("Go ingestion requires a writable document engine")
 	}
-	if err := engine.Init(&cfg.DocEngine); err != nil {
+	if err := engine.Init(); err != nil {
 		return err
 	}
 	defer engine.Close()
 	// Configured Redis enables per-attempt checkpoints for the NATS worker.
 	// Absent Redis configuration still permits a checkpoint-free deployment.
-	if cfg.Redis.Host != "" {
-		if err := redisengine.Init(&cfg.Redis); err != nil {
+	if cfg.Redis().Host != "" {
+		if err := redisengine.Init(); err != nil {
 			return fmt.Errorf("initialize ingestion checkpoints: %w", err)
 		}
 		defer func() { err = errors.Join(err, redisengine.Close()) }()
@@ -737,7 +739,7 @@ func runIngestor(ctx context.Context, cfg *server.Config, name string, migrateDB
 	return err
 }
 
-func startHeartbeat(ctx context.Context, cfg *server.Config, kind common.ServerType, name string, port int) func() {
+func startHeartbeat(ctx context.Context, cfg *serverconfig.Snapshot, kind common.ServerType, name string, port int) func() {
 	localIP, err := utility.GetLocalIP()
 	if err != nil {
 		common.Warn("Unable to resolve heartbeat IPv4 address; using loopback", zap.Error(err))
@@ -749,7 +751,7 @@ func startHeartbeat(ctx context.Context, cfg *server.Config, kind common.ServerT
 		local.SetAdminStatus(1, err.Error())
 		return func() {}
 	}
-	return scheduleHeartbeat(ctx, cfg.General.HeartbeatInterval, sender.SendHeartbeat)
+	return scheduleHeartbeat(ctx, cfg.General().HeartbeatInterval, sender.SendHeartbeat)
 }
 
 // scheduleHeartbeat runs one request at a time. Both the service context and

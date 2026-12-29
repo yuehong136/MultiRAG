@@ -14,11 +14,11 @@ import (
 
 // A status operation owns its RPCs, not the engine's shared pool. Every
 // update or readback releases its exclusive connection before returning.
-type documentStatusStore struct{ *infinityEngine }
+type documentStatusStore struct{ *Engine }
 
 func (*documentStatusStore) Close() error { return nil }
 
-func (e *infinityEngine) OpenDocumentStatusStore() (types.DocumentStatusStore, error) {
+func (e *Engine) OpenDocumentStatusStore() (types.DocumentStatusStore, error) {
 	if e == nil || e.client == nil || e.client.pool == nil {
 		return nil, errors.New("Infinity client not initialized")
 	}
@@ -101,7 +101,7 @@ func documentParentFilter(data map[string][]interface{}, count int64) (string, e
 }
 
 // DocumentChunkCount distinguishes an absent table/empty document from indexed rows.
-func (e *infinityEngine) DocumentChunkCount(ctx context.Context, prefix, datasetID, docID string) (int64, error) {
+func (e *Engine) DocumentChunkCount(ctx context.Context, prefix, datasetID, docID string) (int64, error) {
 	db, release, err := e.client.checkoutDatabase(ctx, "DocumentChunkCount")
 	if err != nil {
 		return 0, err

@@ -90,7 +90,7 @@ func testSingleSlotProvisioning(t *testing.T) {
 	t.Setenv("INFINITY_POOL_MAX_SIZE", "1")
 	cfg, path := infinityScratchConfig(t)
 	cfg.DocMetaMappingFileName = "doc_meta_infinity_mapping.json"
-	e, err := NewEngine(&cfg)
+	e, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

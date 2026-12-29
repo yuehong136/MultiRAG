@@ -37,6 +37,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/router"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/service/nlp"
@@ -206,7 +207,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	})
 	oldKey := server.GetSecretKey()
 	t.Cleanup(func() { server.SetSecretKey(oldKey) })
-	if err := server.FromConfigFile(signing); err != nil {
+	if err := server.Init(signing); err != nil {
 		t.Fatal("load signing config")
 	}
 	server.SetSecretKey("")
@@ -474,7 +475,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"hits":{"total":{"value":1},"hits":[{"_id":"source-physical","_source":{"id":"s-chunk","kb_id":"s-kb","doc_id":"s-doc","docnm_kwd":"Report, Q1.pdf","content_with_weight":"Grounded manual passage.","content_ltks":"grounded manual passage","q_2_vec":[1,0],"available_int":1,"position_int":[[1,2,3,4,5]]},"highlight":{"content_with_weight":["<em>Grounded</em> manual passage."]}}]}}`)
 	}))
-	store, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: engineBase})
+	store, err := elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: engineBase})
 	if err != nil {
 		t.Fatal("construct real ES adapter", err)
 	}
