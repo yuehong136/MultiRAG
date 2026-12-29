@@ -342,7 +342,7 @@ func TestProviderToolDefaultsAndErrors(t *testing.T) {
 		}
 	}
 	invalid := `{"base_resp":{"status_code":1001},"choices":[{"message":{"content":"rejected"}}]}`
-	if _, err := decodeBoundToolResponse(strings.NewReader(invalid), &APIConfig{}); err == nil {
+	if _, err := HandleNonStreamingResponse(strings.NewReader(invalid), true, OpenAIParserConfig); err == nil {
 		t.Fatal("provider error accepted")
 	}
 	if err := readLegacyChatWithTools(strings.NewReader("data: "+invalid+"\n\ndata: [DONE]\n\n"), &APIConfig{}, true, func(*string, *string) error { return nil }, cfg, nil); err == nil {

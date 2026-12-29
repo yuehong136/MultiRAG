@@ -5,7 +5,6 @@
 package models
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,7 +41,6 @@ type openAIChatDriver struct {
 	allowReasoningOnlyReply bool
 	inlineThink             bool
 	rejectNonzeroCode       bool
-	authHeader              string
 	accept                  string
 	strictDiscovery         bool
 	strictStream            bool
@@ -94,7 +92,7 @@ func openAIChatBody(name string, messages []Message, config *ChatConfig, stream 
 	return body, nil
 }
 
-func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, body interface{}) (*http.Response, error) {
+func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, body map[string]any) (*http.Response, error) {
 	if config == nil {
 		config = &APIConfig{}
 	}
@@ -124,24 +122,33 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 			}
 		}
 	}
-	if d.provider == "jina" {
-		if payload, ok := body.(map[string]any); ok {
-			if history, ok := payload["messages"].([]Message); ok {
-				payload["messages"] = prepareJinaMessages(baseURL, history)
-			}
-		}
-	}
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
+	if d.provider == "volcengine" {
+		var deployment string
+		key, deployment, err = volcEngineCredentials(*config.APIKey)
 		if err != nil {
 			return nil, err
 		}
-		reader = bytes.NewReader(data)
+		if deployment != "" && body["messages"] != nil {
+			body["model"] = deployment
+		}
 	}
-	req, err := http.NewRequestWithContext(requestContext(config), method, joinModelURL(baseURL, suffix), reader)
+	if d.provider == "jina" {
+		if history, ok := body["messages"].([]Message); ok {
+			body["messages"] = prepareJinaMessages(baseURL, history)
+		}
+	}
+	target := joinModelURL(baseURL, suffix)
+	var req *http.Request
+	if method == http.MethodGet && d.provider != "minimax" && d.accept == "" {
+		return d.doGetRequest(requestContext(config), target, &APIConfig{APIKey: &key})
+	}
+	if method == http.MethodGet {
+		req, err = http.NewRequestWithContext(requestContext(config), method, target, nil)
+	} else {
+		req, err = d.newJSONPostRequest(requestContext(config), target, nil, body)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("invalid model endpoint")
+		return nil, fmt.Errorf("invalid model request")
 	}
 	if d.provider == "minimax" {
 		key, err = minimaxAuth(req, key)
@@ -149,31 +156,11 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 			return nil, err
 		}
 	}
-	if key != "" {
-		if d.authHeader != "" {
-			req.Header.Set(d.authHeader, key)
-		} else {
-			req.Header.Set("Authorization", "Bearer "+key)
-		}
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if d.accept != "" {
+	d.applyAuth(req.Header, &APIConfig{APIKey: &key})
+	if d.accept != "" && body["stream"] != true {
 		req.Header.Set("Accept", d.accept)
 	}
-	if fields, ok := body.(map[string]interface{}); ok && fields["stream"] == true {
-		req.Header.Set("Accept", "text/event-stream")
-	}
 	return d.send(req)
-}
-
-// A missing usage object means the provider did not report counts.
-// Preserve an explicit zero instead of substituting a local estimate.
-type chatReplyWithUsage struct {
-	aliyunChatResponse
-	Usage     *replyUsage `json:"usage"`
-	RequestID string      `json:"request_id"`
 }
 
 // Streaming counts are cumulative. Publish only the final snapshot after a
@@ -203,12 +190,6 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	defer resp.Body.Close()
 	toolMode := body["tools"] != nil
-	if toolMode {
-		switch d.provider {
-		case "RAGcon", "xiaomi":
-			return decodeBoundToolResponse(resp.Body, local)
-		}
-	}
 	var result struct {
 		wireUsage
 		minimaxStatus
@@ -295,8 +276,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		reasoning = &thinking
 	}
 	if (reasoning == nil || *reasoning == "") && d.splitReasoning {
-		class := chatModelClass(name, config)
-		reasoning, answer = GetThinkingAndAnswer(&class, answer)
+		reasoning, answer = splitInlineReasoning(chatModelClass(name, config), answer)
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
@@ -315,9 +295,6 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
-	}
-	if d.provider == "stepfun" && usage != nil && usage.TotalTokens == 0 {
-		usage = nil
 	}
 	return &ChatResponse{requestID: result.id(), Answer: answer, ReasoningContent: reasoning, ToolCalls: message.ToolCalls, Usage: usage}, nil
 }
@@ -378,10 +355,6 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		resp.Body = &activeModelStream{ReadCloser: resp.Body, active: active}
 	}
 	if body["tools"] != nil {
-		switch d.provider {
-		case "RAGcon", "xiaomi":
-			return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
-		}
 		decoder := d.parser.streamDecoder(config)
 		decoder.compatible = d
 		decoder.fragmentedIDs = d.fragmentedToolIDs
@@ -724,9 +697,6 @@ func (d *openAIChatDriver) decodeContent(raw json.RawMessage) (string, string, e
 func (d *openAIChatDriver) reasoning(content, reasoning *string) *string {
 	if extract := d.parser.ExtractStreamReasoning; extract != nil {
 		return extract(content, reasoning)
-	}
-	if d.provider == "stepfun" && reasoning != nil && *reasoning != "" {
-		return reasoning
 	}
 	return content
 }

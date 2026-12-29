@@ -211,12 +211,7 @@ func (m *AliyunModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(requestContext(apiConfig), http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("aliyun: invalid models endpoint")
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := m.send(req)
+	resp, err := m.doGetRequest(requestContext(apiConfig), endpoint, &APIConfig{APIKey: &key})
 	if err != nil {
 		return nil, fmt.Errorf("aliyun: %w", err)
 	}
@@ -225,7 +220,10 @@ func (m *AliyunModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	return ParseListModel(apiConfig, m.Name(), names, err)
+	if err != nil {
+		return nil, errors.New("aliyun: model list error")
+	}
+	return ParseListModel(apiConfig, m.Name(), names, nil)
 }
 
 func (m *AliyunModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {

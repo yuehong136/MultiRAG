@@ -120,7 +120,7 @@ func (m *SiliconFlowModel) ChatWithMessages(ctx context.Context, modelName strin
 		}
 		return response, nil
 	}
-	thinking, answer := GetThinkingAndAnswer(&modelClass, response.Answer)
+	thinking, answer := splitInlineReasoning(modelClass, response.Answer)
 	if response.ReasoningContent != nil && *response.ReasoningContent != "" {
 		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
 		thinking, answer = &reason, response.Answer

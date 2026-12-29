@@ -13,6 +13,9 @@ type TogetherAIModel struct{ *openAIChatDriver }
 
 func NewTogetherAIModel(urls map[string]string, suffix URLSuffix) *TogetherAIModel {
 	d := newOpenAIChatDriver(urls, suffix, "togetherai", togetherAIChatBody)
+	d.parser = OpenAIParserConfig
+	// Together can send two distinct reasoning fragments in the same delta.
+	d.parser.ExtractStreamReasoning = nil
 	d.reasoningAlias, d.rootFinishReason = true, true
 	return &TogetherAIModel{d}
 }

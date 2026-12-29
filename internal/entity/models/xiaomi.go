@@ -13,6 +13,7 @@ type XiaomiModel struct{ *openAIChatDriver }
 
 func NewXiaomiModel(urls map[string]string, suffix URLSuffix) *XiaomiModel {
 	base := maps.Clone(urls)
+	suffix.Models = strings.Trim(strings.TrimSpace(suffix.Models), "/")
 	suffix.Chat = strings.Trim(strings.TrimSpace(suffix.Chat), "/")
 	if suffix.Chat == "" {
 		suffix.Chat = "v1/chat/completions"
@@ -28,7 +29,9 @@ func NewXiaomiModel(urls map[string]string, suffix URLSuffix) *XiaomiModel {
 		base["default"] = base[""]
 	}
 	driver := newOpenAIChatDriver(base, suffix, "xiaomi", xiaomiChatBody)
-	driver.authHeader, driver.accept = "api-key", "application/json"
+	driver.parser = OpenAIParserConfig
+	driver.strictDiscovery = true
+	driver.authHeader, driver.accept = apiKeyHeader, "application/json"
 	driver.strictStream, driver.terminalWithoutDelta, driver.sseEvents = true, true, true
 	driver.streamIdleTimeout = 60 * time.Second
 	driver.httpClient.CheckRedirect = rejectModelRedirect
@@ -59,14 +62,20 @@ func xiaomiChatBody(name string, messages []Message, config *ChatConfig, stream 
 	return body, nil
 }
 
-// This catalog has no model discovery endpoint. A successful chat does not
-// establish support for discovery or other model capabilities.
+// Discovery is available only when the connection supplies a models route.
 func (m *XiaomiModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
-	return nil, fmt.Errorf("%w: xiaomi model discovery", ErrUnsupportedCapability)
+	if m.URLSuffix.Models == "" {
+		return nil, fmt.Errorf("%w: xiaomi model discovery", ErrUnsupportedCapability)
+	}
+	return m.openAIChatDriver.ListModels(ctx, api)
 }
 
 func (m *XiaomiModel) CheckConnection(ctx context.Context, api *APIConfig) error {
-	return fmt.Errorf("%w: xiaomi connection check", ErrUnsupportedCapability)
+	if m.URLSuffix.Models == "" {
+		return fmt.Errorf("%w: xiaomi connection check", ErrUnsupportedCapability)
+	}
+	_, err := m.ListModels(ctx, api)
+	return err
 }
 
 var _ ModelDriver = (*XiaomiModel)(nil)

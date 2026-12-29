@@ -20,21 +20,12 @@ func listProviderModels(client *http.Client, urls map[string]string, suffix stri
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(requestContext(local), http.MethodGet, joinModelURL(base, suffix), nil)
+	driver := BaseModel{httpClient: client}
+	resp, err := driver.doGetRequest(requestContext(local), joinModelURL(base, suffix), local)
 	if err != nil {
 		return nil, err
 	}
-	if local.APIKey != nil && strings.TrimSpace(*local.APIKey) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*local.APIKey))
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("model discovery: %w", err)
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("model discovery failed (HTTP %d)", resp.StatusCode)
-	}
 	names, err := strictProviderModelNames(resp.Body)
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err

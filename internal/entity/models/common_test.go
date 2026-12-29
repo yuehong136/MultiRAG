@@ -2,7 +2,7 @@ package models
 
 import "testing"
 
-func TestGetThinkingAndAnswer(t *testing.T) {
+func TestSplitInlineReasoning(t *testing.T) {
 	tests := []struct {
 		name          string
 		content       *string
@@ -16,7 +16,7 @@ func TestGetThinkingAndAnswer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reasoning, answer := GetThinkingAndAnswer(tt.modelClass, tt.content)
+			reasoning, answer := splitInlineReasoning(chatModelClass("", &ChatConfig{ModelClass: tt.modelClass}), tt.content)
 			assertStringPointer(t, reasoning, tt.wantReasoning)
 			assertStringPointer(t, answer, tt.wantAnswer)
 		})
@@ -38,7 +38,7 @@ func assertStringPointer(t *testing.T, got, want *string) {
 
 func stringPtr(value string) *string { return &value }
 
-func TestNormalizeModelFamily(t *testing.T) {
+func TestExplicitChatFamily(t *testing.T) {
 	for _, tt := range []struct {
 		input *string
 		want  string
@@ -63,8 +63,8 @@ func TestNormalizeModelFamily(t *testing.T) {
 			name = *tt.input
 		}
 		t.Run(name, func(t *testing.T) {
-			if got := NormalizeModelFamily(tt.input); got != tt.want {
-				t.Fatalf("NormalizeModelFamily=%q, want %q", got, tt.want)
+			if got := chatModelClass("", &ChatConfig{ModelClass: tt.input}); got != tt.want {
+				t.Fatalf("chatModelClass=%q, want %q", got, tt.want)
 			}
 			if tt.input != nil && ModelClassFromName(*tt.input) != tt.want {
 				t.Fatal("model-name and explicit-class normalization diverged")
@@ -77,13 +77,13 @@ func TestThinkingFamilyExtractionBoundaries(t *testing.T) {
 	content := "<think>\nplan</think>\nanswer"
 	for _, family := range []string{"qwen3", "qwen3-8b", "qwen/qwen3-8b", " Qwen/Qwen3.5-4B "} {
 		t.Run(family, func(t *testing.T) {
-			reasoning, answer := GetThinkingAndAnswer(&family, &content)
+			reasoning, answer := splitInlineReasoning(ModelClassFromName(family), &content)
 			assertStringPointer(t, reasoning, stringPtr("plan"))
 			assertStringPointer(t, answer, stringPtr("answer"))
 		})
 	}
 	for _, family := range []*string{nil, stringPtr("deepseek/deepseek-r1"), stringPtr("qwen-plus"), stringPtr("qwen/qwen2.5-32b"), stringPtr("qwen30"), stringPtr("qwen3foo"), stringPtr("qwen3_8b")} {
-		reasoning, answer := GetThinkingAndAnswer(family, &content)
+		reasoning, answer := splitInlineReasoning(chatModelClass("", &ChatConfig{ModelClass: family}), &content)
 		if reasoning != nil || answer != &content {
 			t.Fatalf("unknown family %v changed original content pointer", family)
 		}

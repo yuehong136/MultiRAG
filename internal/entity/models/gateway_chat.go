@@ -3,11 +3,10 @@ package models
 // These gateways share transport and validation, while retaining their own catalogs.
 func newGatewayChatDriver(urls map[string]string, suffix URLSuffix, provider string) *openAIChatDriver {
 	d := newOpenAIChatDriver(urls, suffix, provider, gatewayChatBody)
+	d.parser = OpenAIParserConfig
 	d.strictDiscovery, d.strictStream, d.terminalWithoutDelta = true, true, true
 	d.rejectNonzeroCode = true
-	if provider != "tokenpony" {
-		d.reasoningAlias, d.reasoningFallback, d.rootFinishReason = true, true, true
-	}
+	d.rootFinishReason = true
 	return d
 }
 

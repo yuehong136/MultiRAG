@@ -23,6 +23,7 @@ func NewPerplexityModel(urls map[string]string, suffix URLSuffix) *PerplexityMod
 		base[region] = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(endpoint), "/"), "/v1")
 	}
 	d := newOpenAIChatDriver(base, suffix, "perplexity", perplexityChatBody)
+	d.parser = OpenAIParserConfig
 	d.reasoningAlias, d.strictDiscovery, d.strictStream = true, true, true
 	d.streamIdleTimeout = 60 * time.Second
 	d.rootFinishReason = true

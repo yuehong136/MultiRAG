@@ -60,8 +60,6 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 					case "Replicate":
 						payload = map[string]any{"results": native}
 					}
-				case "XunFei Spark":
-					want = []string{sparkModel}
 				}
 				var calls atomic.Int32
 				server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +94,7 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 				if names, err := discoveredModelNames(driver.ListModels(ctx, &APIConfig{APIKey: api.APIKey, Context: ctx})); !errors.Is(err, context.Canceled) || names != nil || calls.Load() != beforeCancel {
 					t.Fatal("cancelled discovery published inventory or reached HTTP", names, err)
 				}
-				if provider == "XunFei Spark" && beforeCancel != 0 || provider != "XunFei Spark" && beforeCancel != 1 {
+				if beforeCancel != 1 {
 					t.Fatal("discovery made unexpected provider calls", beforeCancel)
 				}
 				providerResourceRecord(t, map[string]any{"action": "catalog-provider-identity", "provider": provider, "empty": empty, "names": got, "cancelBeforeHTTP": true, "providerCalls": beforeCancel})
