@@ -438,26 +438,6 @@ func (e *Engine) updateChunks(ctx context.Context, condition map[string]interfac
 	if err != nil {
 		return err
 	}
-	if target, ok := newValue["available_int"].(int); ok && len(newValue) == 1 && condition["doc_id"] != nil {
-		if _, hasParent := clmns["mom_id"]; hasParent {
-			parent, readErr := documentAvailabilityParents(table, filter)
-			if readErr != nil {
-				return readErr
-			}
-			if parent == "" {
-				_, err = table.Update(filter, map[string]interface{}{"available_int": target})
-				return err
-			}
-			if _, err := table.Update("("+filter+") AND ("+parent+")", map[string]interface{}{"available_int": 0}); err != nil {
-				return err
-			}
-			_, err = table.Update("("+filter+") AND NOT ("+parent+")", map[string]interface{}{"available_int": target})
-		} else {
-			_, err = table.Update(filter, map[string]interface{}{"available_int": target})
-		}
-		return err
-	}
-
 	// Process remove operation first
 	removeValue := make(map[string]interface{})
 	if removeData, ok := newValue["remove"].(map[string]interface{}); ok {
@@ -588,6 +568,32 @@ func (e *Engine) updateChunks(ctx context.Context, condition map[string]interfac
 				}
 			}
 		}
+	}
+
+	if target, ok := newValue["available_int"].(int); ok && condition["doc_id"] != nil && condition["id"] == nil {
+		filter = documentSourceFilter(filter, clmns)
+		if target != 0 && target != 1 {
+			return fmt.Errorf("invalid availability")
+		}
+		if _, hasParent := clmns["mom_id"]; hasParent {
+			parent, readErr := documentAvailabilityParents(table, filter)
+			if readErr != nil {
+				return readErr
+			}
+			if parent == "" {
+				_, err = table.Update(filter, newValue)
+				return err
+			}
+			newValue["available_int"] = 0
+			if _, err := table.Update("("+filter+") AND ("+parent+")", newValue); err != nil {
+				return err
+			}
+			newValue["available_int"] = target
+			_, err = table.Update("("+filter+") AND NOT ("+parent+")", newValue)
+		} else {
+			_, err = table.Update(filter, newValue)
+		}
+		return err
 	}
 
 	// Execute the main update

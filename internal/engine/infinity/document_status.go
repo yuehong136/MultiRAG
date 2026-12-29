@@ -115,7 +115,11 @@ func (e *Engine) DocumentChunkCount(ctx context.Context, prefix, datasetID, docI
 		}
 		return 0, err
 	}
-	filter := equivalentConditionToStr(map[string]interface{}{"doc_id": docID})
+	columns, err := tableColumns(table)
+	if err != nil {
+		return 0, err
+	}
+	filter := documentSourceFilter(equivalentConditionToStr(map[string]interface{}{"doc_id": docID}), columns)
 	result, err := table.Output([]string{"count(*)"}).Filter(filter).ToResult()
 	if err != nil {
 		return 0, err
@@ -130,4 +134,12 @@ func (e *Engine) DocumentChunkCount(ctx context.Context, prefix, datasetID, docI
 		}
 	}
 	return 0, fmt.Errorf("index count unavailable")
+}
+
+// Keep the status snapshot and the corresponding write on the same rows.
+func documentSourceFilter(filter string, columns map[string]columnInfo) string {
+	if _, found := columns["compile_kwd"]; found {
+		return "(" + filter + ") AND compile_kwd=''"
+	}
+	return filter
 }

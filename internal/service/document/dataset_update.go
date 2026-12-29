@@ -37,6 +37,7 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/ingestion/knowledge_compile"
 	"multirag/internal/ingestion/pipeline"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
@@ -315,6 +316,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 	selection := *req
 	req = &selection
 	var response *UpdateDatasetDocumentResponse
+	var event *knowledgecompile.Event
 	code := common.CodeServerError
 	if err := ctx.Err(); err != nil {
 		return nil, code, err
@@ -417,7 +419,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 				updates["parser_config"] = common.DeepMergeMaps(doc.ParserConfig, config)
 			}
 		}
-		statusChanged := present["enabled"] && req.Enabled != nil && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
+		syncStatus := present["enabled"] && req.Enabled != nil
+		statusChanged := syncStatus && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
 		if statusChanged {
 			updates["status"] = strconv.Itoa(*req.Enabled)
 		}
@@ -444,14 +447,22 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if reset {
+			event, err = knowledgecompile.Withdraw(tx, kb.TenantID, kb.ID, []string{doc.ID})
+		} else if statusChanged {
+			event, err = knowledgecompile.RefreshDocument(tx, kb.TenantID, kb.ID, doc.ID)
+		}
+		if err != nil {
+			return err
+		}
 		meta := oldMeta
 		if present["meta_fields"] {
 			if err = s.replaceDocumentMetadata(owned, &kb, doc.ID, common.SplitCombinedMetadataValues(req.MetaFields)); err == nil {
 				meta, err = s.readPatchMetadata(owned, &kb, doc.ID)
 			}
 		}
-		if err == nil && (reset || renamed || statusChanged) {
-			err = s.updateDatasetDocumentChunks(owned, tx, &kb, doc, req, reset, renamed, statusChanged)
+		if err == nil && (reset || renamed || syncStatus) {
+			err = s.updateDatasetDocumentChunks(owned, tx, &kb, doc, req, reset, renamed, syncStatus)
 		}
 		if err != nil {
 			if present["meta_fields"] {
@@ -470,6 +481,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		}
 		return nil, code, err
 	}
+	knowledgecompile.Notify(owned, event)
 	return response, common.CodeSuccess, nil
 }
 

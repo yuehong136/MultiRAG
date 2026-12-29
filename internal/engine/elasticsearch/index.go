@@ -131,9 +131,16 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[strin
 	if len(newValue) == 0 {
 		return fmt.Errorf("empty chunk update")
 	}
-	if doc, ok := condition["doc_id"].(string); ok && doc != "" && len(condition) == 1 && len(newValue) == 1 {
+	if doc, ok := condition["doc_id"].(string); ok && doc != "" && len(condition) == 1 {
 		if status, ok := newValue["available_int"].(int); ok {
-			return e.updateDocumentAvailability(ctx, base, query, status)
+			for field := range newValue {
+				switch field {
+				case "available_int", "docnm_kwd", "title_tks", "title_sm_tks":
+				default:
+					return fmt.Errorf("invalid availability update field %q", field)
+				}
+			}
+			return e.updateDocumentAvailability(ctx, base, sourceChunks(query), status, newValue)
 		}
 	}
 	// Rename a tag in one scoped update. Treating "add" as a normal field
@@ -213,6 +220,19 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 	return e.byQuery(ctx, base, query, nil, false)
 }
 
+// A document-level enable or repair must not turn derived rows into
+// retrievable source chunks. Plain chunks may store an explicit empty kind.
+func sourceChunks(query map[string]any) map[string]any {
+	return map[string]any{"bool": map[string]any{
+		"filter": []any{query},
+		"should": []any{
+			map[string]any{"term": map[string]any{"compile_kwd": ""}},
+			map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "compile_kwd"}}}}},
+		},
+		"minimum_should_match": 1,
+	}}
+}
+
 // DocumentChunkCount includes disabled rows so same-state retries repair drift.
 func (e *Engine) DocumentChunkCount(ctx context.Context, base, dataset, id string) (int64, error) {
 	exists, err := e.ChunkStoreExists(ctx, base, dataset)
@@ -223,7 +243,7 @@ func (e *Engine) DocumentChunkCount(ctx context.Context, base, dataset, id strin
 	if err != nil {
 		return 0, err
 	}
-	page, err := e.searchPage(ctx, []string{base}, map[string]any{"query": query, "track_total_hits": true, "size": 0}, false)
+	page, err := e.searchPage(ctx, []string{base}, map[string]any{"query": sourceChunks(query), "track_total_hits": true, "size": 0}, false)
 	if err != nil {
 		return 0, err
 	}
@@ -232,7 +252,7 @@ func (e *Engine) DocumentChunkCount(ctx context.Context, base, dataset, id strin
 
 // A legacy parent may have no mom_id itself. Read every scoped relationship
 // before enabling any rows, keeping referenced parents hidden.
-func (e *Engine) updateDocumentAvailability(ctx context.Context, base string, query map[string]any, status int) error {
+func (e *Engine) updateDocumentAvailability(ctx context.Context, base string, query map[string]any, status int, fields map[string]any) error {
 	if status != 0 && status != 1 {
 		return fmt.Errorf("invalid availability")
 	}
@@ -263,7 +283,7 @@ func (e *Engine) updateDocumentAvailability(ctx context.Context, base string, qu
 	if count == 0 || count != total {
 		return fmt.Errorf("incomplete document availability snapshot")
 	}
-	script := map[string]any{"lang": "painless", "source": "ctx._source.available_int = params.parents.containsKey(ctx._source.id) ? 0 : params.status", "params": map[string]any{"parents": parents, "status": status}}
+	script := map[string]any{"lang": "painless", "source": "ctx._source.putAll(params.fields); ctx._source.available_int = params.parents.containsKey(ctx._source.id) ? 0 : params.status", "params": map[string]any{"parents": parents, "status": status, "fields": fields}}
 	updated, err := e.byQuery(ctx, base, query, script, true)
 	if err == nil && updated != count {
 		return fmt.Errorf("incomplete document availability update")

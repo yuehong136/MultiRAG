@@ -30,6 +30,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/knowledge_compile"
 	serverconfig "multirag/internal/server/config"
 )
 
@@ -162,6 +163,10 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 	write := func(target string) error {
 		return update(ctx, map[string]interface{}{"doc_id": id}, map[string]interface{}{"available_int": statusInt(target)}, prefix, datasetID)
 	}
+	var event *knowledgecompile.Event
+	if err == nil && (doc.Status == nil || *doc.Status != status) {
+		event, err = knowledgecompile.RefreshDocument(tx, kb.TenantID, kb.ID, id)
+	}
 	attempted := err == nil && count > 0
 	if attempted {
 		err = write(status)
@@ -173,6 +178,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 		err = tx.Commit().Error
 	}
 	if err == nil {
+		knowledgecompile.Notify(ctx, event)
 		return ""
 	}
 	if rollback := tx.Rollback().Error; rollback != nil && !errors.Is(rollback, gorm.ErrInvalidTransaction) && !errors.Is(rollback, sql.ErrTxDone) {
