@@ -15,7 +15,7 @@
 | `variant` | `compile_kwd` | 结果 |
 |---|---|---|
 | `structure` | `structure` | 实体、关系与图。列表和时间线额外检查链结构 |
-| `wiki` | `artifact_page` | 主题页面、来源和页间链接 |
+| `wiki` | `wiki_page` | 主题页面、来源和页间链接 |
 | `raptor` | `raptor` | 聚类摘要树。不同来源的相同摘要保留各自的标识 |
 | `mindmap` | `mindmap` | 从模型返回的 Markdown 构造父子节点 |
 | `datasetnav` | `dataset_nav` | 本次输入生成的导航簇、文档叶和概览。跨任务更新由发布方管理 |
