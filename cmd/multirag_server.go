@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -446,7 +447,7 @@ func serveAPI(ctx context.Context, config *server.Config, name string, ginEngine
 	addr := net.JoinHostPort(config.Server.Host, strconv.Itoa(config.Server.Port))
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: ginEngine,
+		Handler: restHandler(ginEngine),
 	}
 
 	// Notify the caller of bind failures so that extension defers still run.
@@ -619,7 +620,7 @@ func runAdmin(ctx context.Context, cfg *server.Config, initSuperuser, migrateDB 
 	addr := fmt.Sprintf(":%d", cfg.Admin.Port)
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: ginEngine,
+		Handler: restHandler(ginEngine),
 	}
 
 	// Print version
@@ -785,4 +786,62 @@ func scheduleHeartbeat(parent context.Context, interval time.Duration, report fu
 		cancel()
 		<-done
 	}
+}
+
+// restHandler accepts repeated separators without allowing path.Clean to
+// change the selected resource via dot segments or an empty path parameter.
+func restHandler(engine *gin.Engine) http.Handler {
+	// Check ambiguous parameter slots only on requests with repeated slashes.
+	patterns := make(map[string][]*regexp.Regexp)
+	for _, route := range engine.Routes() {
+		if !strings.Contains(route.Path, "/:") {
+			continue
+		}
+		parts := strings.Split(strings.Trim(route.Path, "/"), "/")
+		for i, part := range parts {
+			if strings.HasPrefix(part, ":") {
+				parts[i] = "([^/]*)"
+			} else if strings.HasPrefix(part, "*") {
+				parts[i] = ".*"
+			} else {
+				parts[i] = regexp.QuoteMeta(part)
+			}
+		}
+		patterns[route.Method] = append(patterns[route.Method], regexp.MustCompile("^/+"+strings.Join(parts, "/+")+"/*$"))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if strings.Contains(path, "//") {
+			if strings.Contains(strings.ToLower(r.URL.RawPath), "%2f") {
+				http.NotFound(w, r)
+				return
+			}
+			parts := strings.Split(path, "/")
+			for _, part := range parts {
+				if part == "." || part == ".." {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			// In particular, DELETE /chats//sessions must not become a request
+			// to delete a chat named "sessions".
+			for _, pattern := range patterns[r.Method] {
+				if match := pattern.FindStringSubmatch(path); match != nil {
+					for _, value := range match[1:] {
+						if value == "" {
+							http.NotFound(w, r)
+							return
+						}
+					}
+				}
+			}
+			r = r.Clone(r.Context())
+			for strings.Contains(path, "//") {
+				path = strings.ReplaceAll(path, "//", "/")
+			}
+			r.URL.Path = path
+			r.URL.RawPath = ""
+		}
+		engine.ServeHTTP(w, r)
+	})
 }

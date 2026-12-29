@@ -17,6 +17,9 @@
 package handler
 
 import (
+	"errors"
+	"io"
+
 	"github.com/gin-gonic/gin"
 
 	"multirag/internal/common"
@@ -70,7 +73,7 @@ func (h *SystemHandler) CreateKey(c *gin.Context) {
 	// Parse request (name is optional, kept for API compatibility)
 	var req service.CreateAPIKeyRequest
 	if c.Request.ContentLength != 0 {
-		if err := c.ShouldBind(&req); err != nil {
+		if err := c.ShouldBind(&req); err != nil && !errors.Is(err, io.EOF) {
 			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid key request")
 			return
 		}

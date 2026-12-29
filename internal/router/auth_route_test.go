@@ -174,7 +174,7 @@ func TestRouterSetupRegistersChatbotInfoOnce(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatalf("failed to decode response body: %v", err)
 	}
-	if body.Code != common.CodeUnauthorized {
+	if resp.Code != http.StatusOK || body.Code != common.CodeDataError || resp.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("status=%d body=%s; want beta auth middleware to handle registered ChatbotInfo route", resp.Code, resp.Body.String())
 	}
 }
@@ -216,7 +216,7 @@ func TestRequiredRouteBindings(t *testing.T) {
 		engine.ServeHTTP(rec, req)
 		var body struct{ Code common.ErrorCode }
 		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
-			json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Code != common.CodeUnauthorized {
+			json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Code != common.CodeDataError {
 			t.Errorf("%s must reject anonymous bot access with the uncached beta response, got HTTP %d", endpoint, rec.Code)
 		}
 	}

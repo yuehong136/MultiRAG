@@ -486,9 +486,12 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID 
 	if err := ValidateAskRequest(&plan.Request); err != nil {
 		return nil, err
 	}
-	if err := (&dao.KnowledgebaseDAO{}).CheckReadableIDs(ctx, dao.DB, plan.Request.KBIDs, userID); err != nil {
+	if id, err := (&dao.KnowledgebaseDAO{}).FirstUnreadableID(ctx, dao.DB, plan.Request.KBIDs, userID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrSearchbotAccessDenied
+			if id == "" {
+				return nil, ErrRetrievalArgument
+			}
+			return nil, &SearchDatasetError{ID: id}
 		}
 		return nil, err
 	}
@@ -512,3 +515,9 @@ func (s *SearchService) MindMapConfig(ctx context.Context, actor, id string) (st
 	}
 	return row.TenantID, cfg, nil
 }
+
+// SearchDatasetError is returned only after the caller owns the search.
+type SearchDatasetError struct{ ID string }
+
+func (e *SearchDatasetError) Error() string { return "You don't own the dataset " + e.ID }
+func (e *SearchDatasetError) Unwrap() error { return ErrSearchbotAccessDenied }

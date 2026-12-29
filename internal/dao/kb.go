@@ -545,18 +545,24 @@ func (dao *KnowledgebaseDAO) ReadableIDByName(ctx context.Context, db *gorm.DB, 
 	return ids[0], nil
 }
 
-// CheckReadableIDs checks the entire saved or supplied selection before a stream starts.
-func (dao *KnowledgebaseDAO) CheckReadableIDs(ctx context.Context, db *gorm.DB, ids []string, actor string) error {
-	unique := make(map[string]struct{}, len(ids))
+// FirstUnreadableID checks the entire selection once, in the caller's order.
+// Missing and inaccessible IDs intentionally have the same result.
+func (dao *KnowledgebaseDAO) FirstUnreadableID(ctx context.Context, db *gorm.DB, ids []string, actor string) (string, error) {
+	var allowed []string
+	if err := readableKnowledgebases(ctx, db, actor).Where("id IN ?", ids).Pluck("id", &allowed).Error; err != nil {
+		return "", err
+	}
+	readable := make(map[string]bool, len(allowed))
+	for _, id := range allowed {
+		readable[id] = true
+	}
 	for _, id := range ids {
-		unique[id] = struct{}{}
+		if !readable[id] {
+			return id, gorm.ErrRecordNotFound
+		}
 	}
-	var count int64
-	if err := readableKnowledgebases(ctx, db, actor).Where("id IN ?", ids).Count(&count).Error; err != nil {
-		return err
+	if len(ids) == 0 {
+		return "", gorm.ErrRecordNotFound
 	}
-	if count == 0 || count != int64(len(unique)) {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return "", nil
 }

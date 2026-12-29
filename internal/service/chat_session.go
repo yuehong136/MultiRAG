@@ -76,7 +76,7 @@ type ListChatSessionsResponse struct {
 }
 
 // ListChatSessions lists chat sessions for a dialog
-func (s *ChatSessionService) ListChatSessions(ctx context.Context, userID string, dialogID string) (*ListChatSessionsResponse, error) {
+func (s *ChatSessionService) ListChatSessions(ctx context.Context, userID string, dialogID string, filter dao.ChatSessionFilter) (*ListChatSessionsResponse, error) {
 	// Match Python REST's tenant-owned chat contract. Membership does not
 	// grant access to another tenant's private conversations.
 	exists, err := s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, userID, dialogID)
@@ -84,11 +84,13 @@ func (s *ChatSessionService) ListChatSessions(ctx context.Context, userID string
 		return nil, err
 	}
 	if !exists {
-		return nil, errors.New("Only owner of dialog authorized for this operation")
+		return nil, ErrChatSessionAccessDenied
 	}
 
-	// List chat sessions
-	sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, dialogID)
+	if filter.PageSize == 0 {
+		return &ListChatSessionsResponse{Sessions: []*entity.ChatSession{}}, nil
+	}
+	sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, dialogID, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -96,9 +98,13 @@ func (s *ChatSessionService) ListChatSessions(ctx context.Context, userID string
 	return &ListChatSessionsResponse{Sessions: sessions}, nil
 }
 
+var (
+	ErrCompletionChatRequired   = errors.New("`chat_id` is required when `session_id` is provided.")
+	ErrCompletionSessionMissing = errors.New("Session not found!")
+)
+
 // ChatCompletions runs direct, first-turn and continuation requests through
-// one pipeline. A nil sender selects JSON. A stream is successful only after
-// persistence and the final data:true frame.
+// one pipeline. A stream succeeds only after persistence and the final true frame.
 func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID, sessionID string, messages []map[string]any, question string, files []any, llmID string, config map[string]any, passAllHistory, storeHistory, legacy bool, sender func(string) error) (map[string]any, error) {
 	if ctx == nil || !exactVectorID(userID) {
 		return nil, ErrChatSessionAccessDenied
@@ -110,7 +116,10 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	if err != nil {
 		return nil, err
 	}
-	if (sessionID != "" && chatID == "") || (!storeHistory && (!passAllHistory || sessionID != "")) {
+	if sessionID != "" && chatID == "" {
+		return nil, ErrCompletionChatRequired
+	}
+	if !storeHistory && (!passAllHistory || sessionID != "") {
 		return nil, ErrRetrievalArgument
 	}
 	var session *entity.ChatSession
@@ -137,6 +146,9 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 		} else {
 			session = &entity.ChatSession{}
 			if err := authorizedChatSessionQuery(ctx, userID).Where("id = ? AND dialog_id = ?", sessionID, chatID).First(session).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, ErrCompletionSessionMissing
+				}
 				return nil, chatSessionReadError(err)
 			}
 		}
@@ -558,9 +570,6 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, 
 }
 
 func sessionUpdateFields(req map[string]any) (map[string]any, common.ErrorCode, error) {
-	if len(req) == 0 {
-		return nil, common.CodeArgumentError, errors.New("request body cannot be empty")
-	}
 	for _, field := range []string{"message", "messages", "reference"} {
 		if _, ok := req[field]; ok {
 			if field == "reference" {
@@ -604,7 +613,7 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 		chat, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("no authorization")
+			return errors.New("No authorization.")
 		}
 		if err != nil {
 			return err
@@ -784,7 +793,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 		dialog, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("no authorization")
+			return errors.New("No authorization.")
 		}
 		if err != nil {
 			return err
@@ -835,7 +844,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 		return nil, "", common.CodeServerError, err
 	}
 	if err != nil {
-		return false, "no authorization", common.CodeAuthenticationError, errors.New("no authorization")
+		return false, "No authorization.", common.CodeAuthenticationError, errors.New("No authorization.")
 	}
 
 	if len(req) == 0 {
@@ -856,7 +865,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 	if !hasIDs || len(sessionIDs) == 0 {
 
 		if deleteAll {
-			sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, chatID)
+			sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, chatID, dao.ChatSessionFilter{OrderBy: "create_time", Desc: true, PageSize: -1})
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
@@ -1095,7 +1104,7 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 		_, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("no authorization")
+			return errors.New("No authorization.")
 		}
 		if err != nil {
 			return err
