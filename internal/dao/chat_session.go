@@ -178,10 +178,6 @@ type ListAgentSessionsParams struct {
 	FromDate, ToDate                       *time.Time
 }
 
-func ValidateAgentSessionPagination(page, size int) error {
-	return common.ValidatePagination(&page, &size, nil)
-}
-
 func ValidAgentSessionOrderBy(value string) bool {
 	switch value {
 	case "id", "name", "create_time", "create_date", "update_time", "update_date", "tokens", "duration", "round", "thumb_up":

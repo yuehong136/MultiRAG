@@ -23,7 +23,7 @@ from api.db.db_models import get_async_db
 from api.db.model_contract import ModelID
 from api.identity.principal import AuthenticationSource
 from api.utils.api_utils import Principal, async_current_user, get_error_argument_result, get_json_result
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, PageQuery, PageSizeQuery, parse_pagination, validate_rest_api_page_size
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination, validate_rest_api_page_size
 from common import settings
 from common.constants import RetCode
 from common.exceptions import ArgumentException, NotFoundException
@@ -337,8 +337,6 @@ async def search_message(
 ) -> JSONResponse:
     try:
         top_n = validate_rest_api_page_size(top_n)
-        if top_n < 1:
-            raise ValueError(f"top_n must be between 1 and {REST_API_MAX_PAGE_SIZE}")
     except ValueError as exc:
         return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:
@@ -388,8 +386,6 @@ async def get_messages(
 ) -> JSONResponse:
     try:
         limit = validate_rest_api_page_size(limit)
-        if limit < 1:
-            raise ValueError(f"limit must be between 1 and {REST_API_MAX_PAGE_SIZE}")
     except ValueError as exc:
         return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:

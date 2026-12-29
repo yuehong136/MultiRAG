@@ -17,6 +17,7 @@ from tests.support.resource_journal import ResourceJournal
 ROUTES = [
     "/datasets",
     "/files",
+    "/compilation_template_groups",
     "/datasets/kb/ingestions",
     "/datasets/kb/documents",
     "/datasets/kb/documents/doc/chunks",
@@ -44,7 +45,7 @@ def case_journal(request: pytest.FixtureRequest) -> Iterator[ResourceJournal]:
     journal.event("case-complete", external_resources_created=False)
 
 
-@pytest.mark.parametrize("value", [101, 1000, -1, True, False, None, 1.0, 1.2, float("nan"), float("inf"), "1.0", "", "true", [], {}])
+@pytest.mark.parametrize("value", [0, "0", 101, 1000, -1, True, False, None, 1.0, 1.2, float("nan"), float("inf"), "1.0", "", "true", [], {}])
 def test_page_size_does_not_coerce_or_truncate(value: Any) -> None:
     with pytest.raises(ValueError):
         validate_rest_api_page_size(value)
@@ -52,7 +53,7 @@ def test_page_size_does_not_coerce_or_truncate(value: Any) -> None:
         ListDatasetReq(page_size=value)
 
 
-@pytest.mark.parametrize("value", [0, 1, 100, "0", "1", "100"])
+@pytest.mark.parametrize("value", [1, 100, "1", "100"])
 def test_page_size_preserves_legal_boundaries(value: Any) -> None:
     assert validate_rest_api_page_size(value) == int(value)
 
@@ -87,8 +88,7 @@ def test_invalid_query_stops_before_handler(client: TestClient, monkeypatch: pyt
 
     agent_api = sys.modules["api.apps.restful_apis.agent"]
     client.app.dependency_overrides[agent_api._require_canvas_access] = lambda: SimpleNamespace(id="agent")
-    invalid = ["-1", "101", "1000", "", "1.0", "1.5", "nan", "inf", "true", "false", "null"]
-    invalid.append("0")
+    invalid = ["0", "-1", "101", "1000", "", "1.0", "1.5", "nan", "inf", "true", "false", "null"]
     bad_pages = ["-1", "0", "1.0", "1.5", "nan", "inf", "true", "false", "null", "", "1_0", str(sys.maxsize)]
     for value in invalid:
         response = client.get("/api/v1" + path, params={"page_size": value})
