@@ -319,11 +319,11 @@ func datasetToMap(kb *entity.Knowledgebase) map[string]interface{} {
 	if kb.MindmapTaskFinishAt != nil {
 		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
 	}
-	if kb.ArtifactTaskID != nil {
-		item["artifact_task_id"] = *kb.ArtifactTaskID
+	if kb.WikiTaskID != nil {
+		item["wiki_task_id"] = *kb.WikiTaskID
 	}
-	if kb.ArtifactTaskFinishAt != nil {
-		item["artifact_task_finish_at"] = kb.ArtifactTaskFinishAt.Format("2006-01-02 15:04:05")
+	if kb.WikiTaskFinishAt != nil {
+		item["wiki_task_finish_at"] = kb.WikiTaskFinishAt.Format("2006-01-02 15:04:05")
 	}
 	if kb.SkillTaskID != nil {
 		item["skill_task_id"] = *kb.SkillTaskID
