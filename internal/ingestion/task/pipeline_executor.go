@@ -106,8 +106,11 @@ func validatePipelineTaskContext(taskCtx *TaskContext) error {
 	if taskCtx == nil {
 		return fmt.Errorf("pipeline executor: nil task context")
 	}
-	if taskCtx.Doc.ID == "" {
-		return fmt.Errorf("pipeline executor: empty document id")
+	if id := strings.TrimSpace(taskCtx.Doc.ID); id == "" || id == CanvasDebugDocID {
+		return fmt.Errorf("pipeline executor: a persisted document is required")
+	}
+	if job := taskCtx.IngestionTask; job != nil && job.DocumentID != "" && job.DocumentID != taskCtx.Doc.ID {
+		return fmt.Errorf("pipeline executor: document does not match the ingestion task")
 	}
 	if taskCtx.Doc.KbID == "" {
 		return fmt.Errorf("pipeline executor: empty document knowledgebase id")
@@ -225,6 +228,10 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return err
 	}
 
+	// The caller owns the context and can update it after construction.
+	if err := validatePipelineTaskContext(s.taskCtx); err != nil {
+		return err
+	}
 	start := time.Now()
 	dsl, correctedID, err := s.loadDSLFunc(ctx, s.dataflowID)
 	if err != nil {
@@ -241,9 +248,6 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return err
 	}
 
-	if s.taskCtx.Doc.ID == CanvasDebugDocID {
-		return nil
-	}
 	s.pipelineDSL = pipelineDSL
 	return s.processOutput(ctx, start, pipelineOutput)
 }
@@ -805,7 +809,7 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 			}
 		}
 	}
-	if s.taskCtx.TaskType == "replay" || s.taskCtx.TaskType == "dataflow_rerun" || s.Doc().ID == CanvasDebugDocID {
+	if s.taskCtx.TaskType == "replay" || s.taskCtx.TaskType == "dataflow_rerun" {
 		config, modelID = nil, ""
 	}
 	parameters, err := pipelinepkg.ResolveDocumentParameters(dsl, config, modelID)
