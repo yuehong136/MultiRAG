@@ -40,7 +40,9 @@ class CompilerFromUpstream(BaseModel):
     def selected_input(cls, values: dict[str, Any]) -> CompilerFromUpstream:
         # A flow carries outputs from earlier stages. Only the declared payload
         # belongs to this stage, even when other list-valued outputs exist.
-        kind = values.get("output_format") or "chunks"
+        kind = values.get("output_format")
+        if kind is None or kind == "":
+            kind = "chunks"
         if not isinstance(kind, str):
             raise ValueError("Invalid compiler output format")
         return cls.model_validate({"output_format": kind, kind: values.get(kind)})

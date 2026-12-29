@@ -46,7 +46,16 @@ def test_normalize_declared_output_only_with_unicode_paragraphs_and_lossless_tok
 
 @pytest.mark.parametrize(
     "data",
-    [{"chunks": [None]}, {"chunks": "bad"}, {"chunks": [{"text": 5}]}, {"output_format": "markdown", "markdown": {}}, {"output_format": "other", "other": []}, {"output_format": "json", "json": {}}],
+    [
+        {"chunks": [None]},
+        {"chunks": "bad"},
+        {"chunks": [{"text": 5}]},
+        {"output_format": "markdown", "markdown": {}},
+        {"output_format": "other", "other": []},
+        {"output_format": "json", "json": {}},
+        {"output_format": False, "chunks": [{"text": "wrong"}]},
+        {"output_format": []},
+    ],
 )
 def test_bad_output_never_uses_an_unrelated_list(data: Row) -> None:
     with pytest.raises(ValueError):
