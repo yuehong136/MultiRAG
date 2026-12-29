@@ -46,14 +46,14 @@ def compiled_skills(search_api: dict[str, Any]) -> Iterator[dict[str, Any]]:
             (kb, other, "skill", "skill"),
             (env["second"], tenant, "skill", "skill"),
             (kb, tenant, "skill_method", "method"),
-            (kb, tenant, "artifact_page", "artifact"),
+            (kb, tenant, "wiki_page", "wiki"),
         ]
     ]
     wiki = sentinels[-1]
     wiki.payload = {
         "id": wiki.id,
         "kb_id": kb,
-        "compile_kwd": "artifact_page",
+        "compile_kwd": "wiki_page",
         "slug_kwd": "topic/overview",
         "page_type_kwd": "topic",
         "title_kwd": "Overview",

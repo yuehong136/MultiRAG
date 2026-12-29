@@ -72,7 +72,7 @@ def graph_sources(search_api: Data) -> Iterator[Data]:
             for row in published:
                 db.add(
                     CompilationRow(
-                        id=row["id"], kb_id=kb, tenant_id=tenant, doc_id=row["doc_id"], domain="structure" if row["compile_kwd"] == "hypergraph" else "artifact", kind=row["compile_kwd"], payload=row
+                        id=row["id"], kb_id=kb, tenant_id=tenant, doc_id=row["doc_id"], domain="structure" if row["compile_kwd"] == "hypergraph" else "wiki", kind=row["compile_kwd"], payload=row
                     )
                 )
             for dataset, owner, source in ((kb, other, doc), (env["second"], tenant, doc), (kb, tenant, env["second_doc"])):
@@ -80,7 +80,7 @@ def graph_sources(search_api: Data) -> Iterator[Data]:
                 db.add(CompilationRow(id=invalid["id"], kb_id=dataset, tenant_id=owner, doc_id=source, domain="structure", kind="hypergraph", payload=invalid))
                 if source == doc:
                     invalid_page = {**published[-2], "id": uuid4().hex, "title_kwd": "Private", "slug_kwd": "concept/private"}
-                    db.add(CompilationRow(id=invalid_page["id"], kb_id=dataset, tenant_id=owner, doc_id=kb, domain="artifact", kind=WIKI_PAGE_COMPILE_KWD, payload=invalid_page))
+                    db.add(CompilationRow(id=invalid_page["id"], kb_id=dataset, tenant_id=owner, doc_id=kb, domain="wiki", kind=WIKI_PAGE_COMPILE_KWD, payload=invalid_page))
             db.commit()
         yield {**env, "published": published, "index": index, "template": template}
     finally:

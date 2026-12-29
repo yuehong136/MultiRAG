@@ -25,7 +25,7 @@
     a byte position. The LLM is prompted to tag each extracted item with the
     ``[CHUNK_ID …]`` of the chunk it came from.
   - Resume: per-chunk extracts are persisted to ES under
-    ``compile_kwd="artifact_map_extract"`` with ``available_int=0`` and no vector
+    ``compile_kwd="wiki_map_extract"`` with ``available_int=0`` and no vector
     / token-list fields, so retrievers ignore them but downstream phases can
     fetch them by ``doc_id`` + ``source_chunk_ids``. Re-running MAP for the same
     ``doc_id`` skips chunks that already have an extract row.
@@ -65,8 +65,8 @@ from ._common import (
 )
 
 # Global pipeline-rev — bumping this constant invalidates every cached
-# artifact_map_extract / artifact_reduce_result / artifact_compilation_plan
-# / artifact_page_draft / artifact_page row on the next re-run. Use it
+# wiki_map_extract / wiki_reduce_result / wiki_compilation_plan
+# / wiki_page_draft / wiki_page row on the next re-run. Use it
 # when a prompt or extraction schema changes in a way that should
 # invalidate prior caches.
 _WIKI_PIPELINE_REV = "v1"
@@ -93,7 +93,7 @@ from .structure import (
 # Constants
 # ---------------------------------------------------------------------------
 
-WIKI_MAP_COMPILE_KWD = "artifact_map_extract"
+WIKI_MAP_COMPILE_KWD = "wiki_map_extract"
 DEFAULT_WIKI_MAP_WORKERS = 6
 DEFAULT_WIKI_MAP_TIMEOUT = 600
 
@@ -231,7 +231,7 @@ def _wiki_empty_extract() -> dict:
 
 # ---- parser_config-driven schema rendering --------------------------------
 #
-# artifact MAP's prompt previously hardcoded the entity & relation field set
+# Wiki MAP's prompt previously hardcoded the entity & relation field set
 # (name/type/aliases for entities; from/to/type for relations). The shape
 # is now driven by ``parser_config.output.entities.fields`` and
 # ``parser_config.output.relations.fields`` — the same YAML-style config
@@ -683,7 +683,7 @@ async def _wiki_load_resume_map(
     tenant_id: str,
     kb_id: str,
 ) -> dict[str, str]:
-    """Query ES for chunks that already have a artifact_map_extract row for
+    """Query ES for chunks that already have a wiki_map_extract row for
     this doc. Returns ``{chunk_id → chunk_hash}``.
 
     ``chunk_hash`` may be empty for legacy rows that predate the field —
@@ -740,7 +740,7 @@ async def _wiki_delete_map_rows(
     tenant_id: str,
     kb_id: str,
 ) -> int:
-    """Delete ``artifact_map_extract`` rows for ``(doc_id, chunk_id)`` pairs.
+    """Delete ``wiki_map_extract`` rows for ``(doc_id, chunk_id)`` pairs.
 
     Used by the incremental MAP path:
       * stale rows whose chunk content has changed → re-extracted next.
@@ -944,12 +944,12 @@ async def wiki_map_from_chunks(
     batch_size_cap: int | None = None,
     window_fraction: float | None = None,
 ) -> dict:
-    """Phase 1 (MAP) of the artifact compilation pipeline.
+    """Phase 1 (MAP) of the Wiki compilation pipeline.
 
     Packs the provided RAGFlow chunks into batches via ``split_chunks``, runs
     one ``gen_json`` extraction call per batch in parallel (bounded by
     ``max_workers``), then splits each batch's output back to per-chunk
-    extracts and persists them to ES as non-searchable ``artifact_map_extract``
+    extracts and persists them to ES as non-searchable ``wiki_map_extract``
     rows so subsequent runs can skip chunks already processed.
 
     Args:
@@ -969,7 +969,7 @@ async def wiki_map_from_chunks(
             ``compile_structure_from_text`` accepts).
             ``source_chunk_id`` field is always appended so chunk
             attribution survives regardless of the user's schema. When
-            omitted, the built-in default artifact schema is used.
+            omitted, the built-in default Wiki schema is used.
 
     Returns:
         ``{"entities", "concepts", "claims", "relations", "topics"}`` where
@@ -1150,10 +1150,10 @@ async def wiki_map_from_chunks(
 #
 # Scope difference from arkon: arkon REDUCE runs per source document. Here it
 # runs per knowledge base — one set of canonical entities/concepts for the
-# entire KB. Inputs come from ES (every artifact_map_extract row in this KB across
-# all docs); the result lives in ES under artifact_reduce_result.
+# entire KB. Inputs come from ES (every wiki_map_extract row in this KB across
+# all docs); the result lives in ES under wiki_reduce_result.
 
-WIKI_REDUCE_COMPILE_KWD = "artifact_reduce_result"
+WIKI_REDUCE_COMPILE_KWD = "wiki_reduce_result"
 DEFAULT_WIKI_REDUCE_MERGE_THRESHOLD = 0.95
 DEFAULT_WIKI_REDUCE_AMBIGUOUS_LOW = 0.75
 DEFAULT_WIKI_REDUCE_AMBIGUOUS_BATCH = 50
@@ -1171,7 +1171,7 @@ WIKI_REDUCE_DISAMBIGUATE_SYSTEM = "You are a named-entity resolution assistant. 
 
 
 async def _wiki_load_all_map_extracts(tenant_id: str, kb_id: str) -> dict:
-    """Aggregate every artifact_map_extract row in this KB into one merged dict.
+    """Aggregate every wiki_map_extract row in this KB into one merged dict.
 
     Pages through ES if the KB has more than the per-call cap. Returns a dict
     in the same shape as wiki_map_from_chunks' return value.
@@ -1241,7 +1241,7 @@ async def _wiki_load_all_map_extracts(tenant_id: str, kb_id: str) -> dict:
 
 
 async def _wiki_compute_map_input_hash(tenant_id: str, kb_id: str) -> str:
-    """xxh64 fingerprint of the **current** ``artifact_map_extract`` rows for
+    """xxh64 fingerprint of the **current** ``wiki_map_extract`` rows for
     this KB — used by REDUCE / PLAN to cache-bust when MAP changed.
 
     Built from ``sorted((chunk_id, chunk_hash))`` so:
@@ -1369,7 +1369,7 @@ async def _wiki_persist_reduce(
     kb_id: str,
     input_hash: str = "",
 ) -> None:
-    """Upsert the single non-searchable artifact_reduce_result row for this KB.
+    """Upsert the single non-searchable wiki_reduce_result row for this KB.
 
     ``input_hash`` records the MAP-state fingerprint this reduction was
     computed from; the next call compares it before re-running.
@@ -1425,7 +1425,7 @@ async def wiki_reduce_from_extracts(
 ) -> dict:
     """Phase 2 (REDUCE/Dedup) — KB-scoped.
 
-    Loads every ``artifact_map_extract`` row in this KB (across all documents) and
+    Loads every ``wiki_map_extract`` row in this KB (across all documents) and
     produces a single canonical dict of entities/concepts via:
         1. Exact dedup by ``(normalize(name), type)`` for entities and by
            ``normalize(term)`` for concepts.
@@ -1439,9 +1439,9 @@ async def wiki_reduce_from_extracts(
            ``chunk_ids`` per canonical entity.
 
     The result is persisted to ES as a single non-searchable
-    ``artifact_reduce_result`` row per KB. Subsequent calls with
+    ``wiki_reduce_result`` row per KB. Subsequent calls with
     ``force_rerun=False`` (default) return the cached row immediately; pass
-    ``force_rerun=True`` after new ``artifact_map_extract`` rows have been added.
+    ``force_rerun=True`` after new ``wiki_map_extract`` rows have been added.
 
     Args:
         chat_mdl, embd_mdl: ragflow LLMBundle instances.
@@ -1450,7 +1450,7 @@ async def wiki_reduce_from_extracts(
         ambiguous_low: cosine in [ambiguous_low, merge_threshold) goes to LLM.
         ambiguous_batch_size: max pairs per LLM disambiguation call.
         llm_timeout: seconds per LLM disambiguation batch.
-        force_rerun: bypass the cached artifact_reduce_result.
+        force_rerun: bypass the cached wiki_reduce_result.
         callback: optional ``(progress: float, msg: str)`` callback.
 
     Returns the canonical extract dict::
@@ -1594,21 +1594,21 @@ async def wiki_reduce_from_extracts(
 # matching the REDUCE phase above.
 #
 # Flow:
-#   1. Resume — return cached artifact_compilation_plan ES row when present.
-#   2. Load REDUCE output from artifact_reduce_result.
+#   1. Resume — return cached wiki_compilation_plan ES row when present.
+#   2. Load REDUCE output from wiki_reduce_result.
 #   3. KB reconciliation — batch-embed entity/concept query texts and run a
-#      per-item KNN against existing artifact_page rows in this KB. Classify
+#      per-item KNN against existing wiki_page rows in this KB. Classify
 #      UPDATE / MAYBE / CREATE by similarity. Batched LLM resolves MAYBE.
 #   4. Planning call — one gen_json call producing the Compilation Plan JSON.
 #   5. Attach raw items as side context for REFINE (no extra ES round-trips).
-#   6. Persist as a single non-searchable artifact_compilation_plan row per KB.
+#   6. Persist as a single non-searchable wiki_compilation_plan row per KB.
 #
 # Differences vs arkon: KB-scoped instead of per-source; no `source` pages
 # emitted (chunk_ids attribution is enough); plan status defaults to
 # "approved" so REFINE can consume immediately (review workflow deferred).
 
-WIKI_PLAN_COMPILE_KWD = "artifact_compilation_plan"
-WIKI_PAGE_COMPILE_KWD = "artifact_page"
+WIKI_PLAN_COMPILE_KWD = "wiki_compilation_plan"
+WIKI_PAGE_COMPILE_KWD = "wiki_page"
 DEFAULT_WIKI_PLAN_UPDATE_THRESHOLD = 0.95
 DEFAULT_WIKI_PLAN_MAYBE_THRESHOLD = 0.60
 DEFAULT_WIKI_PLAN_TIMEOUT = 600
@@ -1762,10 +1762,10 @@ async def _wiki_reconcile_with_kb(
     update_threshold: float,
     maybe_threshold: float,
 ) -> dict[str, dict]:
-    """Per-entity / per-concept KNN against compile_kwd=artifact_page rows in this KB.
+    """Per-entity / per-concept KNN against compile_kwd=wiki_page rows in this KB.
 
     Returns ``{name_or_term: {"action", "page_slug", "page_title", "page_id",
-    "similarity"}}``. When no artifact pages exist (first run before REFINE), every
+    "similarity"}}``. When no Wiki pages exist (first run before REFINE), every
     item maps to ``action="CREATE"``.
     """
     from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
@@ -2126,7 +2126,7 @@ async def _wiki_persist_plan(
     kb_id: str,
     input_hash: str = "",
 ) -> None:
-    """Upsert the single non-searchable artifact_compilation_plan row for this KB.
+    """Upsert the single non-searchable wiki_compilation_plan row for this KB.
 
     ``input_hash`` records the REDUCE-state fingerprint this plan was
     derived from; the next call compares it before re-planning.
@@ -2182,11 +2182,11 @@ async def wiki_plan_from_reduction(
 ) -> dict:
     """Phase 3 (PLAN) — KB-scoped.
 
-    Loads the cached ``artifact_reduce_result`` for this KB, reconciles every
-    canonical entity/concept against existing ``artifact_page`` rows in the same
+    Loads the cached ``wiki_reduce_result`` for this KB, reconciles every
+    canonical entity/concept against existing ``wiki_page`` rows in the same
     KB (top-1 KNN, with MAYBE matches resolved by a batched LLM call), then
     asks the LLM for one Compilation Plan JSON. The plan is persisted under
-    ``compile_kwd="artifact_compilation_plan"`` with ``_status="approved"`` so
+    ``compile_kwd="wiki_compilation_plan"`` with ``_status="approved"`` so
     REFINE can consume it immediately.
 
     Args:
@@ -2198,7 +2198,7 @@ async def wiki_plan_from_reduction(
         maybe_threshold: cosine in [maybe_threshold, update_threshold) → ask LLM.
         reconcile_batch_size: max pairs per LLM MAYBE-resolution call.
         llm_timeout: seconds per LLM call (both MAYBE resolution and planning).
-        force_rerun: bypass the cached artifact_compilation_plan.
+        force_rerun: bypass the cached wiki_compilation_plan.
         callback: optional ``(progress: float, msg: str)`` callback.
 
     Returns the plan dict with this shape (plus underscore-prefixed side
@@ -2377,21 +2377,21 @@ async def wiki_plan_from_reduction(
 # Migrated from D:/git/arkon/app/ai/mrp/writer.py (simple writer path) and
 # merger.py (merge_page_content).
 #
-# Scope: per KB. Consumes the artifact_compilation_plan row written by PLAN,
-# writes one artifact_page per planned page in parallel under a semaphore.
+# Scope: per KB. Consumes the wiki_compilation_plan row written by PLAN,
+# writes one wiki_page per planned page in parallel under a semaphore.
 # UPDATE actions LLM-merge new vs existing content with a 70 % shrink-check
 # fallback to the new content. Each written page is persisted to ES as a
-# searchable artifact_page row (with embedding) so PLAN reconciliation finds it
+# searchable wiki_page row (with embedding) so PLAN reconciliation finds it
 # on the next REDUCE→PLAN cycle.
 #
-# Resume: per-slug artifact_page_draft rows act as a cache; a re-entry skips
+# Resume: per-slug wiki_page_draft rows act as a cache; a re-entry skips
 # slugs already cached unless force_rerun=True.
 #
 # Differences vs arkon: no full_text — source context is the union of the
 # evidence chunks fetched from ES by id. Image-marker handling and the
 # complex tool-using writer are deliberately deferred.
 
-WIKI_DRAFT_COMPILE_KWD = "artifact_page_draft"
+WIKI_DRAFT_COMPILE_KWD = "wiki_page_draft"
 DEFAULT_WIKI_REFINE_WORKERS = 4
 DEFAULT_WIKI_REFINE_TIMEOUT = 300
 WIKI_REFINE_SOURCE_BUDGET_CHARS = 60_000
@@ -2410,7 +2410,7 @@ WIKI_TEMPLATE_EXAMPLE = (
 )
 
 # Writer system prompt as a template: the ``{template_example}``
-# placeholder is filled in at request time so each artifact compilation
+# placeholder is filled in at request time so each Wiki compilation
 # template can override the page-structure section without touching the
 # rest of the writer's guidance. Use ``_build_refine_writer_system`` to
 # materialize a concrete prompt; ``WIKI_REFINE_WRITER_SYSTEM`` is
@@ -3182,7 +3182,7 @@ async def _wiki_persist_draft(
         "id": _wiki_draft_row_id(kb_id, slug),
         "doc_id": str(kb_id),
         "compile_kwd": WIKI_DRAFT_COMPILE_KWD,
-        "artifact_slug_kwd": slug,
+        "wiki_slug_kwd": slug,
         "source_doc_ids": page.get("source_doc_ids", []),
         "source_chunk_ids": page.get("source_chunk_ids", []),
         "source_id": [str(kb_id)],
@@ -3194,7 +3194,7 @@ async def _wiki_persist_draft(
         try:
             await thread_pool_exec(
                 store.delete,
-                {"compile_kwd": WIKI_DRAFT_COMPILE_KWD, "artifact_slug_kwd": slug},
+                {"compile_kwd": WIKI_DRAFT_COMPILE_KWD, "wiki_slug_kwd": slug},
                 index,
                 kb_id,
             )
@@ -3223,7 +3223,7 @@ async def _wiki_load_refine_resume(
     store = current_store()
     index = kb_id
     condition = {"compile_kwd": [WIKI_DRAFT_COMPILE_KWD]}
-    select_fields = ["id", "artifact_slug_kwd", "content_with_weight", "input_hash_kwd"]
+    select_fields = ["id", "wiki_slug_kwd", "content_with_weight", "input_hash_kwd"]
 
     PAGE_SIZE = 500
     offset = 0
@@ -3249,7 +3249,7 @@ async def _wiki_load_refine_resume(
         if not field_map:
             break
         for row in field_map.values():
-            slug = row.get("artifact_slug_kwd")
+            slug = row.get("wiki_slug_kwd")
             content = row.get("content_with_weight")
             if not isinstance(slug, str) or not isinstance(content, str):
                 continue

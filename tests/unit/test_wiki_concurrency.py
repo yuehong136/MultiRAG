@@ -112,7 +112,7 @@ def document(index: int) -> Row:
     return {
         "id": str(index),
         "chunks": [{"id": f"chunk-{index}", "doc_id": str(index), "content_with_weight": f"Document number {index}"}],
-        "templates": [{"id": str(index % 2), "kind": "artifacts", "config": {"example": f"Style {index % 2}"}}],
+        "templates": [{"id": str(index % 2), "kind": "wiki", "config": {"example": f"Style {index % 2}"}}],
     }
 
 
@@ -162,7 +162,7 @@ async def test_slow_first_document_selects_shared_reduction_and_refinement(monke
     monkeypatch.setattr(wiki, "wiki_refine_from_plan", write)
     with store.activate():
         async with asyncio.timeout(10):
-            await worker.compile_artifacts(store, docs, task, models, Embedding(), "Planets", "")
+            await worker.compile_wiki(store, docs, task, models, Embedding(), "Planets", "")
     assert sorted(map(int, order)) == list(range(len(docs)))
     assert peak == 20 and len(pools) == 1
     assert stage == [{}, {"kb_name": "Planets", "kb_description": ""}, {"max_workers": 20, "example": "Style 0"}]
@@ -203,7 +203,7 @@ async def test_map_failure_never_enters_reduce(failure: str, monkeypatch: pytest
         monkeypatch.setattr(store, "search" if failure == "read" else "insert", Mock(side_effect=ValueError("controlled")))
     models = {str(i): SimpleNamespace(max_length=8192) for i in range(2)}
     with store.activate(), pytest.raises(ValueError, match="controlled"):
-        await worker.compile_artifacts(store, docs, {"id": "task", "language": "en"}, models, Embedding(), "Book", "")
+        await worker.compile_wiki(store, docs, {"id": "task", "language": "en"}, models, Embedding(), "Book", "")
     reduce.assert_not_awaited()
     assert not store.rows
 
@@ -255,10 +255,10 @@ async def test_incomplete_plan_is_never_published(slugs: list[str], monkeypatch:
     monkeypatch.setattr(wiki, "wiki_reduce_from_extracts", AsyncMock())
     monkeypatch.setattr(wiki, "wiki_plan_from_reduction", AsyncMock(return_value={"pages": [{"slug": "expected"}]}))
     monkeypatch.setattr(wiki, "wiki_refine_from_plan", AsyncMock(return_value=[{"slug": s} for s in slugs]))
-    previous = {"id": "prior", "compile_kwd": "artifact_page", "doc_id": "kb", "content_with_weight": "unchanged"}
+    previous = {"id": "prior", "compile_kwd": "wiki_page", "doc_id": "kb", "content_with_weight": "unchanged"}
     store = CompilationStore("t", "kb", [], [previous])
     with store.activate(), pytest.raises(ValueError, match="Incomplete"):
-        await worker.compile_artifacts(store, [document(0)], {"id": "task", "language": "en"}, {"0": object()}, Embedding(), "book", "")
+        await worker.compile_wiki(store, [document(0)], {"id": "task", "language": "en"}, {"0": object()}, Embedding(), "book", "")
     assert list(store.rows) == ["prior"] and store.rows["prior"]["content_with_weight"] == "unchanged"
 
 

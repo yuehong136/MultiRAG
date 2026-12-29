@@ -169,7 +169,7 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
         select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload, CompilationRow.id)
         .where(
             tuple_(CompilationRow.kb_id, CompilationRow.tenant_id).in_([(key, value[0]) for key, value in bindings.items()]),
-            ((CompilationRow.domain == "artifact") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD))
+            ((CompilationRow.domain == "wiki") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD))
             | ((CompilationRow.domain == "structure") & (CompilationRow.kind == "dataset_nav") & (CompilationRow.doc_id == CompilationRow.kb_id))
             | (((CompilationRow.domain == "structure") | ((CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph"))) & CompilationRow.doc_id.in_(live)),
         )

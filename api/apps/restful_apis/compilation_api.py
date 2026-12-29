@@ -209,7 +209,7 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
 async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000)) -> Data:
     # Only published article manifests contribute. A landing page can name a
     # folder, but it does not prove the folder contains any articles.
-    scope = (*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD)
+    scope = (*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD)
     topic = Row.payload["topic_kwd"].astext
     page_type = Row.payload["page_type_kwd"].astext
     counts = (
@@ -257,7 +257,7 @@ async def wiki_alteration(db: DB, kb: Read, user: User, response: Response) -> D
     response.headers["Cache-Control"] = "private, no-store"
     docs = await db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value))
     selected = await db.run_sync(wiki_sources.bindings, kb, list(docs), user=user)
-    query = select(Row.payload).where(*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.id)
+    query = select(Row.payload).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.id)
     manifests = list(await db.scalars(query))
     pages = [item for item in manifests if "source_doc_ids" in item]
     historical = [item for item in manifests if "source_doc_ids" not in item and "parts" in item]
@@ -308,7 +308,7 @@ async def dataset_structure(db: DB, kb: Read, user: User, response: Response, ki
 @router.get("/artifacts/graph")
 async def artifact_graph(db: DB, kb: Read, user: User, response: Response, node: str = "", keywords: str = "", top_n: str | None = None, topN: str | None = None) -> Data:
     response.headers["Cache-Control"] = "private, no-store"
-    query = select(Row.payload).where(*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.payload["outlinks_int"].as_integer().desc().nulls_last(), Row.id)
+    query = select(Row.payload).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.payload["outlinks_int"].as_integer().desc().nulls_last(), Row.id)
     manifests = list(await db.scalars(query))
     try:
         graph = await thread_pool_exec(graphs_service.wiki_graph, _index(kb), manifests, node, keywords, top_n or topN)
@@ -322,8 +322,8 @@ async def artifact_graph(db: DB, kb: Read, user: User, response: Response, node:
 
 
 async def _idle(db: DB, kb: Knowledgebase) -> None:
-    if kb.artifact_task_id and await db.scalar(select(Task.id).where(Task.id == kb.artifact_task_id, Task.progress >= 0, Task.progress < 1)):
-        raise CommitError(409, "Artifact compilation in progress")
+    if kb.wiki_task_id and await db.scalar(select(Task.id).where(Task.id == kb.wiki_task_id, Task.progress >= 0, Task.progress < 1)):
+        raise CommitError(409, "Wiki compilation in progress")
 
 
 async def _drain_wiki(db: DB, index: CompilationIndex) -> None:
@@ -341,7 +341,7 @@ async def _drain_wiki(db: DB, index: CompilationIndex) -> None:
 async def clear_artifacts(db: DB, kb: Write) -> Data:
     await _idle(db, kb)
     index = _index(kb)
-    deleted = list(await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "artifact").returning(Row.payload)))
+    deleted = list(await db.scalars(delete(Row).where(*_scope(kb), Row.domain == "wiki").returning(Row.payload)))
     counts: dict[str, int] = {}
     for entry in deleted:
         kind = entry["compile_kwd"]
@@ -356,7 +356,7 @@ async def _page(db: DB, kb: Knowledgebase, page_type: str, slug: str) -> Row:
     full = slug if slug.startswith(page_type + "/") else f"{page_type}/{slug}"
     row = await db.scalar(select(Row).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD, Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug])))
     if not row:
-        raise CommitError(404, "Artifact not found")
+        raise CommitError(404, "Wiki page not found")
     return row
 
 
@@ -411,7 +411,7 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
                 manifests[0]["input_document_ids"] = prior["input_document_ids"]
             await db.run_sync(wiki_sources.stage, kb.tenant_id, kb.id, [prior])
             row.payload = manifests[0]
-            db.add(page_version(kb.tenant_id, kb.id, old, page, user, body.title or "Edit artifact", body.comments or ""))
+            db.add(page_version(kb.tenant_id, kb.id, old, page, user, body.title or "Edit Wiki page", body.comments or ""))
             await db.commit()
         except BaseException:
             await db.rollback()

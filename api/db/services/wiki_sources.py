@@ -89,7 +89,7 @@ def bindings(db: Session, kb: Knowledgebase, documents: Iterable[Document], *, u
     query = select(CompilationTemplateGroup).where(CompilationTemplateGroup.tenant_id == kb.tenant_id, CompilationTemplateGroup.id.in_(groups)).order_by(CompilationTemplateGroup.id)
     if lock:
         query = query.with_for_update(read=True).execution_options(populate_existing=True)
-    templates = {g.id: t for g in db.scalars(query) for t in g.templates if t.get("kind") == "artifacts" and t.get("id")}
+    templates = {g.id: t for g in db.scalars(query) for t in g.templates if t.get("kind") == "wiki" and t.get("id")}
     resolved = {}
     for doc in docs:
         for group, flow, visibility, model in options[doc.id]:
@@ -133,9 +133,9 @@ def stamp(rows: list[Data], documents: set[str]) -> None:
         kind = row["compile_kwd"]
         row["source_chunk_ids"] = identifiers(row.get("source_chunk_ids"))
         sources = identifiers(row.get("source_doc_ids"))
-        if kind == "artifact_map_extract":
+        if kind == "wiki_map_extract":
             sources = identifiers(row.get("doc_id"))
-        if kind == "artifact_page":
+        if kind == "wiki_page":
             topic = row.get("topic_kwd", "")
             pages[row["slug_kwd"]] = row
             topics.setdefault(topic, set()).update(sources)
@@ -143,12 +143,12 @@ def stamp(rows: list[Data], documents: set[str]) -> None:
         row["source_doc_ids"] = sources
     for row in rows:
         kind = row["compile_kwd"]
-        if kind in {"artifact_compilation_plan", "artifact_reduce_result"}:
+        if kind in {"wiki_compilation_plan", "wiki_reduce_result"}:
             row["source_doc_ids"] = sorted(documents)
-        elif kind == "artifact_page_topic" and (topic := row.get("topic_kwd")) in topics:
+        elif kind == "wiki_page_topic" and (topic := row.get("topic_kwd")) in topics:
             row["source_doc_ids"] = sorted(topics[topic])
             row["source_chunk_ids"] = sorted(chunks[topic])
-        elif kind == "artifact_page_draft" and (page := pages.get(row.get("artifact_slug_kwd", ""))):
+        elif kind == "wiki_page_draft" and (page := pages.get(row.get("wiki_slug_kwd", ""))):
             row["source_doc_ids"] = page["source_doc_ids"]
             row["source_chunk_ids"] = page["source_chunk_ids"]
 
@@ -159,7 +159,7 @@ def _digest(rows: dict[str, Data]) -> str:
 
 def _scope(tenant: str, kb_id: str) -> tuple[Any, ...]:
     table = cast(Table, CompilationRow.__table__)
-    return (table.c.tenant_id == tenant, table.c.kb_id == kb_id, table.c.domain == "artifact")
+    return (table.c.tenant_id == tenant, table.c.kb_id == kb_id, table.c.domain == "wiki")
 
 
 def _replace(db: Session, tenant: str, kb_id: str, changes: dict[str, Data]) -> None:
@@ -189,7 +189,7 @@ def _legacy_sources(db: Session, tenant: str, kb_id: str, rows: dict[str, Data])
         restored = {item["id"]: item for item in old}
         sources = [restored.get(key, item) for key, item in rows.items()]
     inputs = {doc for row in rows.values() for doc in identifiers(row.get("input_document_ids"))}
-    inputs.update(doc for row in sources if row.get("compile_kwd") == "artifact_map_extract" for doc in identifiers(row.get("doc_id")))
+    inputs.update(doc for row in sources if row.get("compile_kwd") == "wiki_map_extract" for doc in identifiers(row.get("doc_id")))
     stamp(sources, inputs)
     for item in sources:
         rows[item["id"]].update(source_doc_ids=item["source_doc_ids"], source_chunk_ids=item["source_chunk_ids"])
@@ -202,7 +202,7 @@ def detach(db: Session, tenant: str, kb_id: str, document: str) -> list[Data]:
     sources = {key: dict(value) for key, value in current.items()}
     _legacy_sources(db, tenant, kb_id, sources)
     keep_chunks = {
-        chunk for row in sources.values() if row["compile_kwd"] == "artifact_map_extract" and document not in identifiers(row["source_doc_ids"]) for chunk in identifiers(row.get("source_chunk_ids"))
+        chunk for row in sources.values() if row["compile_kwd"] == "wiki_map_extract" and document not in identifiers(row["source_doc_ids"]) for chunk in identifiers(row.get("source_chunk_ids"))
     }
     missing = set()
     for row in sources.values():

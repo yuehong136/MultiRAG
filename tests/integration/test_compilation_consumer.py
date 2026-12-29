@@ -30,7 +30,7 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
     kb, owner = env["dataset"], env["owners"][0]
     added: list[str] = []
 
-    def add(topic: str | None, page_type: str, *, kind: str = "artifact_page", tenant: str = owner, domain: str = "artifact", title: str = "") -> None:
+    def add(topic: str | None, page_type: str, *, kind: str = "wiki_page", tenant: str = owner, domain: str = "wiki", title: str = "") -> None:
         row_id = uuid4().hex
         added.append(row_id)
         db.add(
@@ -52,7 +52,7 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
 
     with Session(env["engine"]) as db:
         try:
-            add("empty", "topic", kind="artifact_page_topic", title="legacy")
+            add("empty", "topic", kind="wiki_page_topic", title="legacy")
             add("empty", "topic", title="Landing")
             add("empty", "entity", tenant=env["owners"][1])
             add("empty", "entity", domain="structure")
@@ -91,7 +91,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
     inputs = [
         {
             "id": page,
-            "compile_kwd": "artifact_page",
+            "compile_kwd": "wiki_page",
             "title_kwd": "Apple",
             "page_type_kwd": "topic",
             "slug_kwd": "topic/apple",
@@ -122,7 +122,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         },
         {"id": uuid4().hex, "compile_kwd": "skill", "skill_kwd": label, "md_with_weight": "## Apple", "children_kwd": [], "depth_int": 0, "source_doc_ids": [env["doc"]]},
         {"id": uuid4().hex, "compile_kwd": "skill_all", "skill_with_weight": json.dumps(tree)},
-        {"id": uuid4().hex, "compile_kwd": "artifact_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
+        {"id": uuid4().hex, "compile_kwd": "wiki_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
     ]
 
     for page_type in ("concept", "entity"):
@@ -130,7 +130,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         inputs.append(
             {
                 "id": uuid4().hex,
-                "compile_kwd": "artifact_page",
+                "compile_kwd": "wiki_page",
                 "title_kwd": page_type.title(),
                 "page_type_kwd": page_type,
                 "slug_kwd": page_type + "/earth",
@@ -168,11 +168,11 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
     try:
         with Session(env["engine"]) as db:
             for m in manifests:
-                domain = "structure" if m["compile_kwd"] in {"essence", "dataset_nav"} else "skill" if m["compile_kwd"].startswith("skill") else "artifact"
+                domain = "structure" if m["compile_kwd"] in {"essence", "dataset_nav"} else "skill" if m["compile_kwd"].startswith("skill") else "wiki"
                 db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=m["doc_id"], kind=m["compile_kwd"], domain=domain, payload=m))
             db.commit()
         with Session(env["engine"]) as reader:
-            pages = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb, CompilationRow.kind == "artifact_page")))
+            pages = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb, CompilationRow.kind == "wiki_page")))
         stored = {row["slug_kwd"]: row for row in index.read(pages)}
         assert set(stored) == {"topic/apple", "concept/earth", "entity/earth"}
         assert stored["concept/earth"]["content_with_weight"] == "Earth [[entity/earth]]"
@@ -210,7 +210,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         assert index.rank(manifests, [1.0] * 768, 1)[0]["id"] == inputs[-1]["id"]
         assert index.rank([updated], [-1.0] * 768, 1, 0.9)[0]["id"] == page
         physical = env["reader"].query(index.collection, filter=index_filter(updated["parts"]), output_fields=["compile_kwd", "q_768_vec"], consistency_level="Strong")
-        assert physical[0]["compile_kwd"] == "artifact_page" and list(physical[0]["q_768_vec"]) == [-1.0] * 768
+        assert physical[0]["compile_kwd"] == "wiki_page" and list(physical[0]["q_768_vec"]) == [-1.0] * 768
     finally:
         with Session(env["engine"]) as db:
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb))

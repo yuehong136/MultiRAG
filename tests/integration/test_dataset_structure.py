@@ -35,7 +35,7 @@ def test_migration(bootstrapped_engine: Engine) -> None:
     expected = {f"{name}_task_{suffix}" for name in STRUCTURE_TASKS for suffix in ("id", "finish_at")}
     with Session(bootstrapped_engine) as db:
         tenant, kb = uuid4().hex, uuid4().hex
-        db.add(Knowledgebase(id=kb, name=f"old_{kb}", tenant_id=tenant, created_by=tenant, embd_id="test", artifact_task_id=kb))
+        db.add(Knowledgebase(id=kb, name=f"old_{kb}", tenant_id=tenant, created_by=tenant, embd_id="test", wiki_task_id=kb))
         db.flush()
         conn = db.connection()
 
@@ -48,7 +48,7 @@ def test_migration(bootstrapped_engine: Engine) -> None:
                 assert not columns() & expected
                 migration["upgrade"]()
                 assert columns() >= expected
-                assert db.scalar(select(Knowledgebase.artifact_task_id).where(Knowledgebase.id == kb)) == kb
+                assert db.scalar(select(Knowledgebase.wiki_task_id).where(Knowledgebase.id == kb)) == kb
         db.rollback()
 
 

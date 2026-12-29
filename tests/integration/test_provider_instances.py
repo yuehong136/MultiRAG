@@ -2597,7 +2597,7 @@ def test_compilation_templates_follow_registered_defaults_without_overwriting_ex
     path = f"{groups}/{group['id']}"
     after = client.get(path).json()["data"]
     assert [template["config"]["llm_id"] for template in after["templates"]] == ["", ids["first"]]
-    invalid = {"templates": [{"name": "Invalid", "kind": "artifacts", "config": {"llm_id": uuid4().hex}}]}
+    invalid = {"templates": [{"name": "Invalid", "kind": "wiki", "config": {"llm_id": uuid4().hex}}]}
     assert client.put(path, json=invalid).json()["code"] != 0
     assert client.get(path).json()["data"] == after
 

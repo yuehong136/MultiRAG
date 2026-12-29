@@ -28,7 +28,7 @@ async def search_compilation(db: DB, kb: Read, q: str = Query(min_length=1, max_
             select(CompilationRow.payload).where(
                 CompilationRow.tenant_id == kb.tenant_id,
                 CompilationRow.kb_id == kb.id,
-                ((CompilationRow.domain == "artifact") & (CompilationRow.kind == "artifact_page")) | ((CompilationRow.domain == "structure") & CompilationRow.doc_id.in_(live_docs)),
+                ((CompilationRow.domain == "wiki") & (CompilationRow.kind == "wiki_page")) | ((CompilationRow.domain == "structure") & CompilationRow.doc_id.in_(live_docs)),
             )
         )
     )

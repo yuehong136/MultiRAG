@@ -287,7 +287,7 @@ async def test_deadline_preserves_seed_but_never_masks_provider_timeout(monkeypa
         ("page_index", "ontology_navigate", 3),
         ("hypergraph", "graph_explore", 3),
         ("mind_map", "mindmap_navigate", 4),
-        ("artifact_page", "wiki_query", 4),
+        ("wiki_page", "wiki_query", 4),
     ],
 )
 async def test_navigation_resolves_only_selected_original_sources(monkeypatch: pytest.MonkeyPatch, kind: str, name: str, level: int) -> None:

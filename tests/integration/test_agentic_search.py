@@ -119,8 +119,8 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
             writer.add(Knowledgebase(id=dataset, created_by=owner, name="Source library", tenant_id=owner, embd_id="", chunk_num=1, parser_config={}))
             writer.add(Document(id=doc, kb_id=dataset, created_by=owner, name="channel.md", parser_id="naive", type="doc", run="3"))
             writer.flush()
-            entry = {"id": page, "kb_id": dataset, "compile_kwd": "artifact_page", "source_doc_ids": [doc], "source_chunk_ids": ["retained"], "content_with_weight": "Compiled channel index"}
-            writer.add(CompilationRow(tenant_id=owner, kb_id=dataset, id=page, domain="artifact", doc_id=dataset, kind="artifact_page", payload=entry))
+            entry = {"id": page, "kb_id": dataset, "compile_kwd": "wiki_page", "source_doc_ids": [doc], "source_chunk_ids": ["retained"], "content_with_weight": "Compiled channel index"}
+            writer.add(CompilationRow(tenant_id=owner, kb_id=dataset, id=page, domain="wiki", doc_id=dataset, kind="wiki_page", payload=entry))
             config = {"system": "Configured voice {knowledge}", "parameters": [{"key": "knowledge"}], "quote": True, "reasoning": 3}
             writer.add(Dialog(id=chat, tenant_id=owner, name="Research", llm_id=model_id, tenant_llm_id=model_id, kb_ids=[dataset], prompt_config=config, top_k=123, similarity_threshold=0.4))
             writer.add_all(Conversation(id=key, dialog_id=chat, user_id=owner, name="Research scratch", message=[], reference=[]) for key in (first, second, third))

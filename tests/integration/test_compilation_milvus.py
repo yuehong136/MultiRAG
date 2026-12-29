@@ -32,7 +32,7 @@ async def test_native_compilation_recall_scope_and_page_reconciliation(compiled:
     kb = index.kb_id
     row = {
         "id": "page",
-        "compile_kwd": "artifact_page",
+        "compile_kwd": "wiki_page",
         "title_kwd": "Apple",
         "slug_kwd": "topic/apple",
         "page_type_kwd": "topic",
@@ -122,7 +122,7 @@ def test_partial_write_is_removed(compiled: tuple[CompilationIndex, dict[str, An
 
     monkeypatch.setattr(index.store, "insert", fail_after_insert)
     with pytest.raises(RuntimeError, match="compilation write failed"):
-        index.write([{"id": "draft", "compile_kwd": "artifact_page", "q_2_vec": [1.0, 0.0]}])
+        index.write([{"id": "draft", "compile_kwd": "wiki_page", "q_2_vec": [1.0, 0.0]}])
     rows = env["reader"].query(index.collection, filter=f'kb_id == "{index.kb_id}"', output_fields=["pk"], consistency_level="Strong")
     assert [r["pk"] for r in rows] == [env["source"]]
 
@@ -149,7 +149,7 @@ def test_current_mapping_mixed_vectors_and_bm25(compiled: tuple[CompilationIndex
         source = convert_data_types({**row, "pk": row["id"]}, reader.describe_collection(name))
         assert not store.insert([source], name, kb)
         assert store.document_chunk_count(env["doc"], name, kb) == 1
-        manifest = index.write([{**row, "id": "page", "compile_kwd": "artifact_page"}, {"id": "navigation", "compile_kwd": "skill"}])
+        manifest = index.write([{**row, "id": "page", "compile_kwd": "wiki_page"}, {"id": "navigation", "compile_kwd": "skill"}])
         assert index.rank(manifest, [1.0] * 8, 1)[0]["id"] == "page"
         nav = reader.query(name, filter='compile_kwd == "skill"', output_fields=["q_8_vec"], consistency_level="Strong")
         assert len(nav) == 1 and nav[0]["q_8_vec"] is None
@@ -226,7 +226,7 @@ def test_search_stages_vector_heads_and_reclaims_expired_snapshots(compiled: tup
     kb = index.kb_id
     row = {
         "id": "large",
-        "compile_kwd": "artifact_page",
+        "compile_kwd": "wiki_page",
         "doc_id": env["doc"],
         "content_with_weight": "page" * 44000,
         "q_2_vec": [1.0, 0.0],
@@ -284,3 +284,20 @@ def test_entity_and_relation_search_keys_survive_physical_roundtrip(compiled: tu
             assert source.items() <= actual.items()
     finally:
         index.remove_verified(manifests)
+
+
+def test_renamed_wiki_reads_previous_immutable_parts_without_reclassifying_session_graph(compiled: tuple[CompilationIndex, dict[str, Any]]) -> None:
+    index, env = compiled
+    body = {"id": "legacy", "compile_kwd": "artifact_page", "content_with_weight": "文" * 20000, "q_2_vec": [1.0, 0.0], "source_doc_ids": [env["doc"]]}
+    page, draft = index.write([body, {"id": "draft", "compile_kwd": "artifact_page_draft", "artifact_slug_kwd": "topic/test"}])
+    try:
+        assert len(page["parts"]) > 1
+        renamed = {**page, "compile_kwd": "wiki_page", "source_doc_ids": ["retained"]}
+        assert index.rank([renamed], [1.0, 0.0], 1)[0]["id"] == "legacy"
+        assert index.read([renamed]) == [{**body, "kb_id": index.kb_id, "compile_kwd": "wiki_page", "source_doc_ids": ["retained"]}]
+        assert index.read([page]) == [{**body, "kb_id": index.kb_id}]
+        assert index.read([{**draft, "compile_kwd": "wiki_page_draft"}])[0]["wiki_slug_kwd"] == "topic/test"
+        with pytest.raises(ValueError, match="Mismatched compilation kind"):
+            index.read([{**page, "compile_kwd": "wiki_page_draft"}])
+    finally:
+        index.remove([page, draft])

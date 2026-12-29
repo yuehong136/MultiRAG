@@ -10,14 +10,14 @@ def test_wiki_sources_are_arrays_across_legacy_and_sql_manifests() -> None:
     name = "a'文"
     keys = [f"chunk-{i}" for i in range(2001)]
     pages: list[dict[str, Any]] = [
-        {"id": "map", "compile_kwd": "artifact_map_extract", "doc_id": name, "source_chunk_ids": "legacy"},
-        {"id": "mapping", "compile_kwd": "artifact_map_extract", "doc_id": "other", "source_chunk_ids": keys},
-        {"id": "summary", "compile_kwd": "artifact_reduce_result"},
-        {"id": "plan", "compile_kwd": "artifact_compilation_plan"},
-        {"id": "topic", "compile_kwd": "artifact_page_topic", "topic_kwd": "同一话题"},
-        {"id": "draft", "compile_kwd": "artifact_page_draft", "artifact_slug_kwd": "entry"},
-        {"id": "article", "compile_kwd": "artifact_page", "slug_kwd": "entry", "topic_kwd": "同一话题", "source_doc_ids": [name, name, "", None, "other"], "source_chunk_ids": [*keys, keys[0]]},
-        {"id": "unknown", "compile_kwd": "artifact_page", "slug_kwd": "unknown", "topic_kwd": "unknown"},
+        {"id": "map", "compile_kwd": "wiki_map_extract", "doc_id": name, "source_chunk_ids": "legacy"},
+        {"id": "mapping", "compile_kwd": "wiki_map_extract", "doc_id": "other", "source_chunk_ids": keys},
+        {"id": "summary", "compile_kwd": "wiki_reduce_result"},
+        {"id": "plan", "compile_kwd": "wiki_compilation_plan"},
+        {"id": "topic", "compile_kwd": "wiki_page_topic", "topic_kwd": "同一话题"},
+        {"id": "draft", "compile_kwd": "wiki_page_draft", "wiki_slug_kwd": "entry"},
+        {"id": "article", "compile_kwd": "wiki_page", "slug_kwd": "entry", "topic_kwd": "同一话题", "source_doc_ids": [name, name, "", None, "other"], "source_chunk_ids": [*keys, keys[0]]},
+        {"id": "unknown", "compile_kwd": "wiki_page", "slug_kwd": "unknown", "topic_kwd": "unknown"},
     ]
     wiki_sources.stamp(pages, {name, "other"})
     index = CompilationIndex.__new__(CompilationIndex)

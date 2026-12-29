@@ -39,7 +39,7 @@ _DATASET_TASKS = {
     PipelineTaskType.GRAPH_RAG: "graphrag",
     PipelineTaskType.RAPTOR: "raptor",
     PipelineTaskType.MINDMAP: "mindmap",
-    PipelineTaskType.ARTIFACT: "artifact",
+    PipelineTaskType.ARTIFACT: "wiki",
     PipelineTaskType.SKILL: "skill",
     **{kind: name for name, kind in STRUCTURE_TASKS.items()},
 }
