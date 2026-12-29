@@ -11,7 +11,6 @@ import (
 	"fmt"
 
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
-	"multirag/internal/utility"
 )
 
 const structureBatchTokenBudget = 4096
@@ -61,16 +60,9 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	batches := common.PackBatches(inputs.Chunks, structureBudget(kind, deps.LLMMaxLength), deps.Tokenizer)
 	grouped := make([][]common.Chunk, len(batches))
 	perBatch := make([][]common.Product, len(batches))
-	n := param.MaxWorkers
-	if n <= 0 {
-		n = 1
-	}
-	wp := utility.NewWorkerPool[func() error, struct{}](n, n,
-		func(_ context.Context, fn func() error) (struct{}, error) { return struct{}{}, fn() })
-	var futs []utility.WorkerPoolFuture[func() error, struct{}]
+	jobs := make([]func() error, len(batches))
 	for i, batch := range batches {
-		i, batch := i, batch
-		f, err := wp.Submit(ctx, func() (err error) {
+		jobs[i] = func() (err error) {
 			defer func() {
 				if err != nil {
 					cancel(err)
@@ -94,26 +86,13 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 			}
 			perBatch[i] = rows
 			return nil
-		})
-		if err != nil {
-			cancel(err)
-			wp.StopWait()
-			return common.Outputs{}, context.Cause(ctx)
 		}
-		futs = append(futs, f)
 	}
-	wp.StopWait()
-	if err := context.Cause(ctx); err != nil {
+	if err := common.SubmitCompilerJobs(ctx, jobs); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return common.Outputs{}, cause
+		}
 		return common.Outputs{}, err
-	}
-	for _, f := range futs {
-		res, err := f.Wait(ctx)
-		if err != nil {
-			return common.Outputs{}, err
-		}
-		if res.Err != nil {
-			return common.Outputs{}, res.Err
-		}
 	}
 
 	var formal []common.Chunk
