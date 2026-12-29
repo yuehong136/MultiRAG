@@ -28,6 +28,32 @@ func init() {
 	kc.SetDepsResolver(compilerDependencies)
 }
 
+// Session templates are normalized to knowledge_graph for extraction. Check
+// their saved kind before handing a semantic rechunk request to the compiler.
+func validateSemanticRechunk(kind string, cfg map[string]any) error {
+	if raw, ok := cfg["rechunk_rules"]; ok {
+		if _, valid := raw.(string); !valid {
+			return errors.New("semantic rechunk rules must be text")
+		}
+	}
+	raw, exists := cfg["rechunk"]
+	if !exists {
+		return nil
+	}
+	enabled, ok := raw.(bool)
+	if !ok {
+		return errors.New("semantic rechunk must be a boolean")
+	}
+	if enabled {
+		switch kind {
+		case "knowledge_graph", "mind_map", "page_index", "timeline", "hypergraph", "list", "set":
+		default:
+			return errors.New("semantic rechunk requires a document structure template")
+		}
+	}
+	return nil
+}
+
 func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups []string) ([]kc.Template, error) {
 	rows, err := dao.CompilationTemplates(ctx, db, tenant, groups)
 	if err != nil {
@@ -36,7 +62,8 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 	templates := make([]kc.Template, 0, len(rows))
 	var wiki, rechunk bool
 	for _, row := range rows {
-		kind := row["kind"].(string)
+		savedKind := row["kind"].(string)
+		kind := savedKind
 		if kind == "session_graph" || kind == "session_essence" {
 			kind = "knowledge_graph"
 		}
@@ -52,8 +79,11 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 			}
 			cfg["kind"] = kind
 		}
+		if err := validateSemanticRechunk(savedKind, cfg); err != nil {
+			return nil, err
+		}
 		t := kc.Template{ID: row["id"].(string), ParserConfig: cfg}
-		switch row["kind"] {
+		switch savedKind {
 		case "tree", "raptor":
 			t.Variant = kc.VariantRaptor
 			if raw, exists := cfg["raptor"]; exists {

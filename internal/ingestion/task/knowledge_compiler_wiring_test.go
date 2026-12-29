@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -77,6 +78,41 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 		if len(rows) != 0 || err == nil {
 			t.Fatal("partial selection accepted", id)
 		}
+	}
+}
+
+func TestCompilerTemplateSemanticRechunkUsesSavedKind(t *testing.T) {
+	defer setupPipelineExecutorTestDB(t)()
+	db := dao.DB
+	if err := db.Exec("CREATE TABLE t_ai_compilation_template_groups (id TEXT PRIMARY KEY, tenant_id TEXT, templates BLOB)").Error; err != nil {
+		t.Fatal(err)
+	}
+	run := func(kind, config string, valid bool) {
+		t.Helper()
+		payload := fmt.Sprintf(`[{"id":"safe","kind":"knowledge_graph","config":{"rechunk":true}},{"id":"target","kind":"%s","config":%s}]`, kind, config)
+		if err := db.Exec("INSERT OR REPLACE INTO t_ai_compilation_template_groups VALUES (?,?,?)", "group", "tenant", []byte(payload)).Error; err != nil {
+			t.Fatal(err)
+		}
+		rows, err := kc.ResolveGroupTemplates(t.Context(), db, "tenant", []string{"group"})
+		if valid {
+			if err != nil || len(rows) != 2 || rows[1].ID != "target" {
+				t.Fatalf("valid template %s %s: %v, %+v", kind, config, err, rows)
+			}
+		} else if err == nil || len(rows) != 0 {
+			t.Fatalf("partial or invalid selection %s %s: %v, %+v", kind, config, err, rows)
+		}
+	}
+	for _, kind := range []string{"knowledge_graph", "mind_map", "page_index", "timeline", "hypergraph", "list", "set"} {
+		run(kind, `{"rechunk":true,"rechunk_rules":""}`, true)
+	}
+	for _, kind := range []string{"session_graph", "session_essence", "empty", "tree", "wiki", "dataset_nav"} {
+		run(kind, `{"rechunk":true}`, false)
+		run(kind, `{"rechunk":false}`, true)
+	}
+	run("session_graph", `{"kind":"knowledge_graph","rechunk":true}`, false)
+	run("tree", `{"raptor":{"rechunk":true}}`, true)
+	for _, bad := range []string{`{"rechunk":null}`, `{"rechunk":1}`, `{"rechunk":"false"}`, `{"rechunk_rules":null}`, `{"rechunk_rules":[]}`} {
+		run("list", bad, false)
 	}
 }
 
