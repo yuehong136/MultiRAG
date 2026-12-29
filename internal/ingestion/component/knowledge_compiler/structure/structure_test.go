@@ -367,12 +367,13 @@ func TestPayloadDescriptionSortedAndFlattened(t *testing.T) {
 	payload := map[string]any{
 		"name":             "Beta",
 		"type":             "letter",
+		"names":            []any{"one", "two"},
 		"source_chunk_ids": []any{"c1", "c2"},
 	}
 	got := payloadDescription(payload)
-	// Keys are sorted for determinism: name < source_chunk_ids < type.
-	if got != "Beta c1 c2 letter" {
-		t.Fatalf("payloadDescription = %q, want %q", got, "Beta c1 c2 letter")
+	// Flatten content deterministically without embedding source addresses.
+	if got != "Beta one two letter" {
+		t.Fatalf("payloadDescription = %q, want %q", got, "Beta one two letter")
 	}
 }
 

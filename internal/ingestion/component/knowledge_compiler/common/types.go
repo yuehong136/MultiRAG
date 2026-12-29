@@ -64,6 +64,9 @@ type Candidate struct {
 
 // Chunk is one upstream chunk fed to the component.
 type Chunk struct {
+	// Ordinal counts all incoming rows, including those excluded from extraction.
+	Ordinal int
+	Atomic  bool
 	Vector  []float32
 	ID      string
 	Text    string // "text" field from upstream
@@ -101,6 +104,7 @@ type Product struct {
 
 // Outputs is the result of a variant Run.
 type Outputs struct {
+	RechunkedChunks   []Chunk
 	Products          []Product
 	DuplicatesDropped int
 }
