@@ -434,6 +434,38 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 			})
 		}
 	})
+	t.Run("CLI paginates the authenticated SQL catalog", func(t *testing.T) {
+		const extra = 101
+		records := make([]entity.Knowledgebase, 0, extra)
+		pending := make(map[string]bool, extra)
+		createdIDs := make([]string, 0, extra)
+		for i := range extra {
+			id := strings.ReplaceAll(uuid.NewString(), "-", "")
+			records = append(records, entity.Knowledgebase{ID: id, TenantID: owner, CreatedBy: owner, Name: fmt.Sprintf("cli-window-%03d", i), Permission: "me", EmbdID: selector, Status: &active, ParserConfig: entity.JSONMap{}})
+			pending[id] = true
+			createdIDs = append(createdIDs, id)
+		}
+		before := countRows()
+		if err := db.Create(&records).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := db.Where("tenant_id = ? AND id IN ?", owner, createdIDs).Delete(&entity.Knowledgebase{}).Error; err != nil {
+				t.Error(err)
+			}
+		})
+		result, err := consumer.ExecuteUserCommand(cli.NewCommand("api_list_datasets"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := result.(*cli.CommonResponse).Data
+		for _, item := range rows {
+			delete(pending, item["id"].(string))
+		}
+		if len(pending) != 0 || len(rows) != before+extra || countRows() != len(rows) {
+			t.Fatal("incomplete paged CLI list", len(pending), len(rows))
+		}
+	})
 	beforeFailure := snapshot(kbID)
 	if err := db.Exec(`CREATE FUNCTION dataset_time_reject_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'controlled update failure'; END $$`).Error; err != nil {
 		t.Fatal(err)
