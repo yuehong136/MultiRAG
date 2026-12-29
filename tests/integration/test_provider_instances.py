@@ -3584,6 +3584,8 @@ def test_supported_nvidia_models_are_current_owned_and_read_only(http: tuple[Any
 
 
 def test_stepfun_region_selection_and_credential_scope(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
     from common.app_config import get_factory_llm_infos
 
     client, owner, engine, _module = http
@@ -3598,7 +3600,7 @@ def test_stepfun_region_selection_and_credential_scope(http: tuple[Any, ...], mo
 
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            expected = "fixture-cn" if len(calls) < 2 else "fixture-global"
+            expected = "fixture-plan" if self.path.startswith("/step_plan/") else ("fixture-cn" if len(calls) < 2 else "fixture-global")
             calls.append((self.path, self.headers.get("Authorization") == "Bearer " + expected and body["model"] == model))
             content = {
                 "id": "probe",
@@ -3619,7 +3621,12 @@ def test_stepfun_region_selection_and_credential_scope(http: tuple[Any, ...], mo
     with registered_provider(Provider, "stepfun-owned-probe") as base:
         url = base + "/edge/v1"
         payload = {"api_key": "fixture-cn", "base_url": url, "region": "china", "model_ids": [model]}
-        for region, target in (("unknown", url), ("china", "https://api.stepfun.ai/v1")):
+        for region, target in (
+            ("unknown", url),
+            ("china", "https://api.stepfun.ai/v1"),
+            ("china", "https://api.stepfun.com/step_plan/v1"),
+            ("plan", "https://api.stepfun.com/v1"),
+        ):
             denied = client.post(endpoint + "/connection", json={**payload, "region": region, "base_url": target})
             assert 400 <= denied.status_code < 500 and "fixture-cn" not in denied.text
         assert not calls
@@ -3650,6 +3657,45 @@ def test_stepfun_region_selection_and_credential_scope(http: tuple[Any, ...], mo
         saved = client.get(path + "/connection", params={"model_id": ref})
         assert saved.status_code == 200 and saved.json()["data"]["verified"] is True, saved.text
         assert calls == [("/edge/v1/chat/completions", True)] * 3
+        for patch in ({"region": "plan"}, {"region": "plan", "api_key": "fixture-plan", "base_url": "https://api.stepfun.com/v1"}):
+            denied = client.put(path, json=patch)
+            assert 400 <= denied.status_code < 500 and "fixture-" not in denied.text
+        with Session(engine) as db:
+            item = db.scalars(select(TenantModelInstance)).one()
+            assert item.api_key == "fixture-global" and item.base_url == url and item.region == "default"
+
+        plan = {"region": "plan", "api_key": "fixture-plan", "base_url": base + "/step_plan/v1"}
+        drafted = client.post(endpoint + "/connection", json={**plan, "model_ids": [model]})
+        assert drafted.status_code == 200 and drafted.json()["data"]["verified"] is True and "fixture-" not in drafted.text
+        updated = client.put(path, json=plan)
+        assert updated.status_code == 200 and "fixture-" not in updated.text
+        saved = client.get(path + "/connection", params={"model_id": ref})
+        assert saved.status_code == 200 and saved.json()["data"]["verified"] is True and "fixture-" not in saved.text
+        assert calls == [("/edge/v1/chat/completions", True)] * 3 + [("/step_plan/v1/chat/completions", True)] * 2
+
+        async def check_target(expected_base: str) -> None:
+            from api.model_gateway.catalog import resolve_upstream
+
+            async_engine = create_async_engine(engine.url)
+            try:
+                async with AsyncSession(async_engine) as db:
+                    target = await resolve_upstream(db, owner, ref, "chat")
+                    assert target.endpoint_url("chat") == expected_base + "/chat/completions"
+                    assert target.api_key == "fixture-plan"
+            finally:
+                await async_engine.dispose()
+
+        asyncio.run(check_target(plan["base_url"]))
+        # Exercise the actual catalog default without contacting a hosted provider.
+        updated = client.put(path, json={**plan, "base_url": ""})
+        assert updated.status_code == 200 and "fixture-" not in updated.text
+        with Session(engine) as db:
+            item = db.scalars(select(TenantModelInstance)).one()
+            assert item.region == "plan" and not item.base_url
+            config = get_model_config_by_id(db, ref, tenant_id=owner, model_type="chat")
+            assert config["api_base"] == "https://api.stepfun.com/step_plan/v1" and config["api_key"] == "fixture-plan"
+        asyncio.run(check_target("https://api.stepfun.com/step_plan/v1"))
+        assert len(calls) == 5
 
 
 def test_huggingface_inference_discovery_and_scoped_import(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:

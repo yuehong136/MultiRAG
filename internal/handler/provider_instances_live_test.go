@@ -794,11 +794,14 @@ func exerciseStepFunRegions(t *testing.T, svc *service.ModelProviderService, db 
 	var calls atomic.Int32
 	server := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
-		token := "local-cn"
-		if n > 2 {
+		token, path := "local-cn", "/custom/v1/chat/completions"
+		switch {
+		case n > 3:
+			token, path = "local-plan", "/step_plan/v1/chat/completions"
+		case n > 2:
 			token = "local-global"
 		}
-		if r.URL.Path != "/custom/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+token {
+		if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("StepFun endpoint or credential mismatch")
 		}
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
@@ -843,6 +846,32 @@ func exerciseStepFunRegions(t *testing.T, svc *service.ModelProviderService, db 
 	result, err := model.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "hi"}}, nil, nil)
 	if err != nil || result == nil || result.Answer == nil || *result.Answer != "ok" || calls.Load() != 3 {
 		t.Fatal("reloaded StepFun binding", err)
+	}
+
+	for _, change := range []map[string]any{
+		{"region": "plan"},
+		{"region": "plan", "api_key": "local-plan", "base_url": "https://api.stepfun.com/v1"},
+		{"region": "china", "api_key": "local-cn", "base_url": "https://api.stepfun.com/step_plan/v1"},
+	} {
+		check("PUT", "/instances/lab", "owner", change, false)
+		read("default")
+	}
+	if calls.Load() != 3 {
+		t.Fatal("invalid subscription edits contacted provider")
+	}
+	base = server.URL + "/step_plan/v1"
+	plan := map[string]any{"region": "plan", "api_key": "local-plan", "base_url": base, "model_ids": []string{"step-3.5-flash"}}
+	check("POST", "/connection", "owner", plan, true)
+	delete(plan, "model_ids")
+	check("PUT", "/instances/lab", "owner", plan, true)
+	read("plan")
+	model, err = svc.GetChatModel(t.Context(), "owner-tenant", "step-3.5-flash@lab@StepFun")
+	if err != nil {
+		t.Fatal("load Step Plan", err)
+	}
+	result, err = model.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "hello"}}, nil, nil)
+	if err != nil || result == nil || result.Answer == nil || *result.Answer != "ok" || calls.Load() != 5 {
+		t.Fatal("reloaded Step Plan binding", err)
 	}
 }
 

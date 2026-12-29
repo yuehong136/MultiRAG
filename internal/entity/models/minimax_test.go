@@ -53,6 +53,9 @@ func TestMinimaxChatRequestModesAndConfiguration(t *testing.T) {
 						}
 						want["thinking"] = map[string]interface{}{"type": mode}
 					}
+					if stream {
+						want["stream_options"] = map[string]any{"include_usage": true}
+					}
 					if !reflect.DeepEqual(body, want) {
 						t.Errorf("body = %#v; want %#v", body, want)
 					}

@@ -2,12 +2,12 @@ package models
 
 import "encoding/json"
 
-// ParserConfig selects usage extraction after the bounded decoder has
-// separated the usage object from the provider's chat envelope.
+// ParserConfig selects usage and reasoning extraction for one wire protocol.
 type ParserConfig struct {
-	RequestStreamUsage bool
-	ResponseParser     func(json.RawMessage) (*TokenUsage, error)
-	StreamParser       func(json.RawMessage) (*TokenUsage, error)
+	RequestStreamUsage     bool
+	ExtractStreamReasoning func(content, reasoning *string) *string
+	ResponseParser         func(json.RawMessage) (*TokenUsage, error)
+	StreamParser           func(json.RawMessage) (*TokenUsage, error)
 }
 
 // Some providers use the usage field for unrelated metadata. Only drivers
@@ -22,6 +22,27 @@ func parseChatUsage(raw json.RawMessage, parse func(json.RawMessage) (*TokenUsag
 // OpenAIParserConfig handles cumulative snapshots in both chat formats.
 var OpenAIParserConfig = ParserConfig{
 	RequestStreamUsage: true,
-	ResponseParser:     extractOpenAIUsage,
-	StreamParser:       extractOpenAIStreamUsage,
+	ExtractStreamReasoning: func(content, reasoning *string) *string {
+		if (content == nil || *content == "") && reasoning != nil {
+			return reasoning
+		}
+		return content
+	},
+	ResponseParser: extractOpenAIUsage,
+	StreamParser:   extractOpenAIStreamUsage,
+}
+
+// OpenRouter and Solar place the authoritative explanation in reasoning.
+func extractOpenRouterReasoning(content, reasoning *string) *string {
+	if reasoning != nil {
+		return reasoning
+	}
+	return content
+}
+
+var OpenRouterParserConfig = ParserConfig{
+	RequestStreamUsage:     true,
+	ExtractStreamReasoning: extractOpenRouterReasoning,
+	ResponseParser:         extractOpenAIUsage,
+	StreamParser:           extractOpenAIStreamUsage,
 }

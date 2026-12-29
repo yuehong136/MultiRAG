@@ -15,6 +15,7 @@ import (
 // context deadline until the entire response or stream has been consumed.
 type BaseModel struct {
 	httpClient *http.Client
+	httpError  func(*http.Response) error
 }
 
 func newJSONPostRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any) (*http.Request, error) {
@@ -68,7 +69,10 @@ func (b *BaseModel) send(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("model request failed")
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
+		defer resp.Body.Close()
+		if b.httpError != nil {
+			return nil, b.httpError(resp)
+		}
 		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 	return resp, nil

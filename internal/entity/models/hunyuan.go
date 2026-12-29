@@ -7,13 +7,8 @@ type HunyuanModel struct{ *openAIChatDriver }
 
 func NewHunyuanModel(urls map[string]string, suffix URLSuffix) *HunyuanModel {
 	d := newGatewayChatDriver(urls, suffix, "Tencent Hunyuan")
-	d.buildBody = func(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
-		body, err := validatedHostedChatBody(name, messages, config, stream)
-		if err == nil && stream {
-			body["stream_options"] = map[string]bool{"include_usage": true}
-		}
-		return body, err
-	}
+	d.parser = OpenAIParserConfig
+	d.buildBody = validatedHostedChatBody
 	d.streamIdleTimeout = 60 * time.Second
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &HunyuanModel{d}

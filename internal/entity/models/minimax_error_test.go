@@ -65,3 +65,57 @@ func TestMinimaxSanitizedProviderLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestMiniMaxGroupScopedRequests(t *testing.T) {
+	const credential = `{"api_key":"private-key","group_id":"my group & 7"}`
+	var calls int
+	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer private-key" || r.URL.Query().Get("GroupId") != "my group & 7" || len(r.URL.Query()) != 1 {
+			t.Error("credential or group crossed request fields")
+		}
+		if r.Method == http.MethodGet {
+			io.WriteString(w, `{"data":[{"id":"model"}]}`)
+			return
+		}
+		if r.Header.Get("Accept") == "text/event-stream" {
+			io.WriteString(w, "data: "+`{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":{"total_tokens":34}}`+"\n\ndata: "+`{"base_resp":{"status_code":1027,"status_msg":"private-key"}}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		io.WriteString(w, `{"choices":[{"message":{"content":"answer"}}],"base_resp":{"status_code":0},"usage":{"total_tokens":1}}`)
+	}))
+	driver := NewMinimaxModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat", Models: "models"})
+	api := &APIConfig{APIKey: stringPtr(credential)}
+	messages := []Message{{Role: "user", Content: "ask"}}
+	if _, err := driver.ListModels(t.Context(), api); err != nil {
+		t.Fatal(err)
+	}
+	var usage common.ModelUsage
+	if _, err := driver.ChatWithMessages(t.Context(), "model", messages, api, nil, &usage); err != nil || usage.TotalTokens != 1 {
+		t.Fatal(err, usage)
+	}
+	for _, tools := range []bool{false, true} {
+		cfg := &ChatConfig{collectUsage: true}
+		if tools {
+			cfg.Tools = []map[string]any{{"type": "function", "function": map[string]any{"name": "lookup"}}}
+		}
+		var answer strings.Builder
+		err := driver.ChatStreamlyWithSender(t.Context(), "model", messages, api, cfg, &usage, func(content, _ *string) error {
+			if content != nil {
+				answer.WriteString(*content)
+			}
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "1027") || strings.Contains(err.Error(), "private-key") || answer.String() != "answer" || usage.Reported || cfg.UsageResult != nil {
+			t.Fatal("late error leaked response state", err, answer.String(), usage)
+		}
+	}
+	for _, invalid := range []string{`{"group_id":"only"}`, `{"api_key":42}`, `{"api_key":"key","group_id":{}}`} {
+		if _, err := driver.ChatWithMessages(t.Context(), "model", messages, &APIConfig{APIKey: &invalid}, nil, &usage); err == nil {
+			t.Fatal("invalid credential accepted")
+		}
+	}
+	if calls != 4 {
+		t.Fatal("extra requests", calls)
+	}
+}

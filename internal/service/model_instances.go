@@ -75,9 +75,17 @@ func validRegionalEndpoint(provider *models.Provider, extra *providerInstanceExt
 	}
 	for _, endpoint := range provider.URL {
 		official, err := url.Parse(endpoint)
-		if err == nil && strings.EqualFold(target.Hostname(), official.Hostname()) && endpoint != expected {
-			return false
+		if err != nil || !strings.EqualFold(strings.TrimSuffix(target.Hostname(), "."), official.Hostname()) {
+			continue
 		}
+		if provider.Name != "StepFun" {
+			return endpoint == expected
+		}
+		// China and Step Plan share a host but accept different keys.
+		selected, err := url.Parse(expected)
+		return err == nil && target.Scheme == selected.Scheme && strings.EqualFold(target.Hostname(), selected.Hostname()) &&
+			(target.Port() == "" || target.Port() == "443") && strings.TrimRight(target.EscapedPath(), "/") == selected.EscapedPath() &&
+			target.User == nil && !target.ForceQuery && target.RawQuery == "" && target.Fragment == ""
 	}
 	return true
 }
@@ -108,6 +116,9 @@ func instanceModelDriver(provider *models.Provider, instance *entity.TenantModel
 	extra, err := decodeProviderInstanceExtra(instance.Extra)
 	if err != nil {
 		return nil, nil, err
+	}
+	if provider.Name == "StepFun" && !validRegionalEndpoint(provider, extra) {
+		return nil, nil, fmt.Errorf("StepFun endpoint conflicts with region")
 	}
 	if provider.Name == "Tencent Hunyuan" && !validRegionalEndpoint(provider, extra) {
 		return nil, nil, fmt.Errorf("Hunyuan endpoint conflicts with region")

@@ -21,7 +21,7 @@ func HandleStreamingResponse(body io.Reader, api *APIConfig, requireDone bool, s
 }
 
 func (cfg ParserConfig) streamDecoder(config *ChatConfig) legacyChatDecoder {
-	decoder := legacyChatDecoder{usageParser: cfg.StreamParser}
+	decoder := legacyChatDecoder{usageParser: cfg.StreamParser, reasoningParser: cfg.ExtractStreamReasoning}
 	if config != nil && config.Tools != nil {
 		decoder.boundTools = boundToolNames(config.Tools)
 	}

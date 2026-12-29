@@ -19,9 +19,6 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 		if err != nil {
 			return nil, err
 		}
-		if stream {
-			body["stream_options"] = map[string]any{"include_usage": true}
-		}
 		addBoundChatTools(body, cfg, stream)
 		if cfg != nil {
 			if cfg.FrequencyPenalty != nil {
@@ -36,6 +33,7 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 		}
 		return body, nil
 	})
+	d.parser = OpenAIParserConfig
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &OpenAIModel{d}
 }
