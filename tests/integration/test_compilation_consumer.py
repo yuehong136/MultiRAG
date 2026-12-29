@@ -46,7 +46,7 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
         )
 
     def topics(page: int) -> dict[str, Any]:
-        response = request(env, "GET", "/artifacts_topics", params={"page": page, "page_size": 1})
+        response = request(env, "GET", "/artifacts/topics", params={"page": page, "page_size": 1})
         assert response.status_code == 200, response.text
         return response.json()["data"]
 
@@ -72,7 +72,7 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
             assert topics(2) == {"total": 3, "items": [{"topic": "zebra", "title": "Apple", "slug": "topic/Apple", "page_count": 1}]}
             assert topics(3) == {"total": 3, "items": [{"topic": "boats", "title": "boats", "slug": "boats", "page_count": 1}]}
             assert topics(4) == {"total": 3, "items": []}
-            assert request({**env, "dataset": env["foreign"]}, "GET", "/artifacts_topics").status_code in (403, 404)
+            assert request({**env, "dataset": env["foreign"]}, "GET", "/artifacts/topics").status_code in (403, 404)
         finally:
             db.rollback()
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb, CompilationRow.id.in_(added)))
@@ -274,6 +274,10 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
     kb, tenant = env["dataset"], env["owners"][0]
     original = {part for page in env["published"] for part in page["parts"]}
     assert skill_parts(env) == original
+    assert request(env, "GET", "/any_skill").status_code == 404
+    assert request(env, "HEAD", "/skills", token="invalid").status_code in (401, 403)
+    denied = request({**env, "dataset": env["foreign"]}, "HEAD", "/skills")
+    assert denied.status_code == 404 and denied.content == b"" and denied.headers["Cache-Control"] == "private, no-store"
     assert request(env, "GET", "/skills").json()["data"]["can_delete"] is True
     assert request({**env, "dataset": env["foreign"]}, "DELETE", "/skills").status_code == 404
     assert request(env, "DELETE", env["branch"], token="invalid").status_code in (401, 403)
@@ -331,9 +335,11 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
         dataset = db.get(Knowledgebase, kb)
         assert dataset and dataset.skill_task_id == env["task"] and dataset.skill_task_finish_at
     assert request(env, "DELETE", "/skills/root").json()["data"] == {"deleted": 2}
-    assert request(env, "GET", "/any_skill").json()["data"] == {"has": True}
+    probe = request(env, "HEAD", "/skills")
+    assert probe.status_code == 200 and probe.content == b"" and probe.headers["Cache-Control"] == "private, no-store"
     assert request(env, "DELETE", "/skills/alternate").json()["data"] == {"deleted": 2}
-    assert request(env, "GET", "/any_skill").json()["data"] == {"has": False}
+    probe = request(env, "HEAD", "/skills")
+    assert probe.status_code == 404 and probe.content == b"" and probe.headers["Cache-Control"] == "private, no-store"
     assert request(env, "GET", "/skills").json()["data"] is None
     assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)
     with Session(env["engine"]) as db:

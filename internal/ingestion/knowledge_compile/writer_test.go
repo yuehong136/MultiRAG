@@ -294,6 +294,18 @@ func TestWikiHistoryAndParentLinks(t *testing.T) {
 	}
 }
 
+func TestCompilationProductPreservesTemplateKind(t *testing.T) {
+	key := scope{"t", "kb"}
+	for kind, want := range map[string]kc.Variant{"tree": kc.VariantTree, "knowledge_graph": kc.VariantStructure, "session_graph": kc.VariantStructure, "session_essence": kc.VariantStructure, "page_index": kc.VariantStructure, "timeline": kc.VariantStructure, "list": kc.VariantStructure, "set": kc.VariantStructure, "mind_map": kc.VariantMindmap, "dataset_nav": kc.VariantDatasetnav, "wiki": kc.VariantWiki} {
+		row := sample(key, "first", "content", "a")
+		row["kb_id"], row["compilation_template_kind_kwd"] = "kb", kind
+		got, err := product(key, "first", row)
+		if err != nil || got.Variant != want || got.TemplateKind != kind || !slices.Equal(list(got.Meta["compilation_template_ids"]), []string{"a"}) {
+			t.Fatal(kind, got, err)
+		}
+	}
+}
+
 func TestCompilationProductValidation(t *testing.T) {
 	key := scope{"t", "kb"}
 	clean := sample(key, "first", "content", "a")

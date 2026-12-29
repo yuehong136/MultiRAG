@@ -217,6 +217,19 @@ func TestSplitCombinedMetadataValues(t *testing.T) {
 	}
 }
 
+func TestSplitCombinedMetadataValuesMixed(t *testing.T) {
+	mixed := []any{" 张辽、赵云 ", 2026, true, "赵云;诸葛亮，2026", "周瑜；鲁肃|曹操,刘备", 2026, false, "|||", ""}
+	input := map[string]any{"people": mixed, "scalar": "Ada,Bob"}
+	want := []any{"张辽", "赵云", 2026, true, "诸葛亮", "2026", "周瑜", "鲁肃", "曹操", "刘备", false, "|||", ""}
+	got := SplitCombinedMetadataValues(input)
+	if !reflect.DeepEqual(got["people"], want) || got["scalar"] != "Ada,Bob" || mixed[0] != " 张辽、赵云 " {
+		t.Fatalf("combined metadata lost types, order or input: %#v", got)
+	}
+	if again := SplitCombinedMetadataValues(got); !reflect.DeepEqual(again, got) {
+		t.Fatalf("metadata normalization must be idempotent: %#v", again)
+	}
+}
+
 func TestSplitCombinedMetadataValues_Noop(t *testing.T) {
 	var nilMap map[string]any
 	if SplitCombinedMetadataValues(nilMap) != nil {

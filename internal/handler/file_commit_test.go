@@ -23,13 +23,20 @@ func TestFileCommitRoutesAndStrictPayload(t *testing.T) {
 		}
 	})
 	RegisterFileCommitRoutes(g, NewFileCommitHandler(filesvc.NewFileCommitService()))
+	for _, path := range []string{"/folders/f/commits", "/workspace/f/commits", "/folders/f/changes", "/workspace/f/commits/diff", "/files/f/versions"} {
+		retired := httptest.NewRecorder()
+		r.ServeHTTP(retired, httptest.NewRequest("GET", "/api/v1"+path, nil))
+		if retired.Code != 404 {
+			t.Fatalf("retired route %s returned %d", path, retired.Code)
+		}
+	}
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/folders/f/commits", nil))
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/workspaces/f/commits", nil))
 	if !strings.Contains(w.Body.String(), "User not found") {
 		t.Fatal(w.Body.String())
 	}
 	for _, query := range []string{"page=0", "page_size=101", "page_size=0", "page=1&page=2", "page=9223372036854775807", "page_size="} {
-		req := httptest.NewRequest("GET", "/api/v1/folders/f/commits?"+query, nil)
+		req := httptest.NewRequest("GET", "/api/v1/workspaces/f/commits?"+query, nil)
 		req.Header.Set("Authorization", "owner")
 		out := httptest.NewRecorder()
 		r.ServeHTTP(out, req)
@@ -38,7 +45,7 @@ func TestFileCommitRoutesAndStrictPayload(t *testing.T) {
 		}
 	}
 	for _, body := range []string{`{"message":"x","files":[],"tenant_id":"other"}`, `{"message":"x","files":[{"file_id":"f","operation":"delete","unknown":true}]}`, `{"message":null,"files":[]}`, `{"message":"x","files":null}`, `{"files":[]}`, `{} {}`} {
-		req := httptest.NewRequest("POST", "/api/v1/folders/f/commits", strings.NewReader(body))
+		req := httptest.NewRequest("POST", "/api/v1/workspaces/f/commits", strings.NewReader(body))
 		req.Header.Set("Authorization", "owner")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)

@@ -39,6 +39,20 @@ def test_navigation_leaf_branch_clear_and_ownership(compiled_navigation: Data) -
     root, branch, a, b, sibling, c = env["tree"]
     initial = _snapshot(env)
     assert initial["can_delete"] and initial["doc_count_int"] == 3
+    assert initial["total"] == 1 and initial["items"][0]["name"] == root["name"]
+    assert initial["items"][0]["doc_count"] == 3 and initial["items"][0]["has_children"]
+    route = f"/navigation/{branch['name']}/children"
+    kids = request(env, "GET", route, params={"keywords": "  pear "})
+    assert kids.status_code == 200 and kids.headers["Cache-Control"] == "private, no-store"
+    data = kids.json()["data"]
+    assert data["revision"] == initial["revision"] and data["total"] == 1
+    assert data["items"][0]["doc_id"] == b["doc_id"] and not data["items"][0]["has_children"]
+    search = request(env, "GET", "/navigation", params={"keywords": "PEAR"}).json()["data"]
+    assert search["total"] == 3 and [hit["doc_id"] for hit in search["items"] if hit.get("matched")] == [b["doc_id"]]
+    assert request(env, "GET", route, token="invalid").status_code in (401, 403)
+    assert request({**env, "dataset": env["foreign"]}, "GET", route).status_code == 404
+    for retired in ("/nav", "/nav/navc_one/children", "/navigation/unknown/children"):
+        assert request(env, "GET", retired).status_code == 404
     assert {doc["id"] for doc in initial["documents"] if doc["name"] == "doc.txt"} == {a["id"], b["id"]}
     tenant = env["owners"][0]
     route = "/navigation/" + a["id"]

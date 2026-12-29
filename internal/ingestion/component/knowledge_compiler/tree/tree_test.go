@@ -1,7 +1,8 @@
-package raptor
+package tree
 
 import (
 	"context"
+	compilationtemplates "multirag/api/db/init_data/compilation_templates"
 	"strings"
 	"testing"
 
@@ -87,8 +88,8 @@ func TestSummarizeTextsFailsAfterMaxRetries(t *testing.T) {
 	if _, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user", 512); err == nil {
 		t.Fatal("expected error after exhausting retries")
 	}
-	if f.calls != raptorMaxRetries {
-		t.Fatalf("expected %d attempts, got %d", raptorMaxRetries, f.calls)
+	if f.calls != treeMaxRetries {
+		t.Fatalf("expected %d attempts, got %d", treeMaxRetries, f.calls)
 	}
 }
 
@@ -163,7 +164,7 @@ func (m *observedEmbedding) Encode(_ context.Context, texts []string) ([][]float
 	}
 	return vectors, nil
 }
-func TestRaptorSourceVectorsAndRootCoverage(t *testing.T) {
+func TestTreeSourceVectorsAndRootCoverage(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		chat := &fakeChat{responses: []*common.ChatResponse{{Content: "<think>one</think:6124c78e>Same\nbody"}, {Content: "Same\nbody"}, {Content: "Overview\nDetails"}}}
 		emb := &observedEmbedding{}
@@ -188,7 +189,7 @@ func TestRaptorSourceVectorsAndRootCoverage(t *testing.T) {
 	}
 }
 
-func TestRaptorRejectsPartialOrCancelledResults(t *testing.T) {
+func TestTreeRejectsPartialOrCancelledResults(t *testing.T) {
 	chunks := []common.Chunk{{ID: "1", Text: "first", Vector: []float32{1, 0}}}
 	for _, test := range []string{"root-embedding", "cancel", "wrong-dimension"} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -205,5 +206,19 @@ func TestRaptorRejectsPartialOrCancelledResults(t *testing.T) {
 		if err == nil || len(out.Products) > 0 || (test != "root-embedding" && chat.calls != 0) {
 			t.Fatal(test, err, out)
 		}
+	}
+}
+
+func TestSummaryPromptMatchesCatalog(t *testing.T) {
+	tpl, err := compilationtemplates.Lookup("tree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := tpl["config"].(map[string]any)["raptor"].(map[string]any)["prompt"]
+	if got := resolveTreePrompt(common.Param{}); got != want {
+		t.Fatalf("catalog prompt mismatch %q vs %q", got, want)
+	}
+	if got := resolveTreePrompt(common.Param{Extra: map[string]any{"prompt": "custom"}}); got != "custom" {
+		t.Fatal(got)
 	}
 }

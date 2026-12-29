@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import column, func, select, true
+from sqlalchemy import column, func, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,10 +22,11 @@ from api.db.db_models import CompilationTemplateGroup as Group
 from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services.provider_model_resolution import model_records
+from api.utils.compiler_selector import BUILTIN_FIELD, TEMPLATE_FIELD, CompilerSelection, compiler_selection
+from api.utils.compiler_selector import GROUP_FIELD as GROUP_FIELD
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 TEMPLATES_DIR = Path(__file__).parents[1] / "init_data" / "compilation_templates"
-GROUP_FIELD = "compilation_template_group_id"
 
 
 class Template(BaseModel):
@@ -167,9 +168,54 @@ async def saved_template_names(db: AsyncSession, tenant_id: str, template_ids: s
     return {identity: label for identity, label in await db.execute(query) if isinstance(identity, str) and isinstance(label, str) and label.strip()}
 
 
-def resolve_pipeline_templates(db: Session, tenant_id: str, groups: str | list[str], *, lock: bool = False) -> list[dict[str, Any]]:
-    templates = resolve_templates(db, tenant_id, {GROUP_FIELD: groups}, lock=lock)
-    return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] != "wiki"]
+def selected_templates(db: Session, tenant_id: str, selections: set[CompilerSelection], *, lock: bool = False) -> dict[CompilerSelection, tuple[str, list[dict[str, Any]]]]:
+    """Resolve a batch in one tenant. Never choose between duplicate child IDs."""
+    if not tenant_id or not selections:
+        return {}
+    groups = {item.value for item in selections if item.field == GROUP_FIELD}
+    children = {item.value for item in selections if item.field == TEMPLATE_FIELD}
+    result: dict[CompilerSelection, tuple[str, list[dict[str, Any]]]] = {}
+    if any(item.field == BUILTIN_FIELD for item in selections):
+        for entry in builtin_templates():
+            key = CompilerSelection(BUILTIN_FIELD, entry["id"])
+            if key in selections:
+                result[key] = ("", [deepcopy(entry)])
+    if not groups and not children:
+        return result
+    filters = [Group.id.in_(groups)]
+    if children:
+        values = func.jsonb_array_elements(Group.templates).table_valued(column("value", JSONB))
+        filters.append(select(1).select_from(values).where(values.c.value["id"].astext.in_(children)).correlate(Group).exists())
+    query = select(Group).where(Group.tenant_id == tenant_id, or_(*filters)).order_by(Group.id)
+    if lock:
+        query = query.with_for_update(read=True).execution_options(populate_existing=True)
+    ambiguous: set[CompilerSelection] = set()
+    for group in db.scalars(query):
+        if group.id in groups:
+            result[CompilerSelection(GROUP_FIELD, group.id)] = (group.id, group.templates)
+        for template in group.templates:
+            if not isinstance(template, dict) or not isinstance(child := template.get("id"), str) or child not in children:
+                continue
+            selection = CompilerSelection(TEMPLATE_FIELD, child)
+            if selection in result:
+                ambiguous.add(selection)
+            result[selection] = (group.id, [template])
+    return {item: value for item, value in result.items() if item not in ambiguous}
+
+
+def resolve_pipeline_templates(db: Session, tenant_id: str, params: dict[str, Any], *, lock: bool = False) -> list[dict[str, Any]]:
+    selection = compiler_selection(params)
+    group, templates = selected_templates(db, tenant_id, {selection}, lock=lock).get(selection, ("", []))
+    if not templates:
+        raise ValueError("Compilation template unavailable")
+    seen: set[str] = set()
+    for item in templates:
+        if not isinstance(item, dict) or not isinstance(key := item.get("id"), str) or not key.strip() or key in seen:
+            raise ValueError("Invalid compilation template identity")
+        seen.add(key)
+        Template.model_validate({"id": key, "name": item.get("name", item.get("display_name", key)), "kind": item.get("kind"), "config": item.get("config")})
+    validate_combination(templates, single_group=True)
+    return [{**deepcopy(t), "pipeline_origin_group": group} for t in templates if t["kind"] != "wiki"]
 
 
 @lru_cache(maxsize=1)

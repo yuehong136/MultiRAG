@@ -26,6 +26,8 @@ class CommitRoute(APIRoute):
             try:
                 return await original(request)
             except CommitError as exc:
+                if request.method == "HEAD":
+                    return Response(status_code=exc.status, headers={"Cache-Control": "private, no-store"})
                 return JSONResponse({"code": exc.status, "message": str(exc), "data": None}, status_code=exc.status)
 
         return handle
@@ -110,13 +112,13 @@ async def content(request: Request, entity_id: str, commit_id: str, file_id: str
     return success({"content": data.decode("utf-8", errors="replace")})
 
 
-@router.get("/files/{file_id}/versions")
+@router.get("/workspace-files/{file_id}/versions")
 async def versions(file_id: str, user: User, svc: Service) -> dict[str, Any]:
     return success(await svc.versions(user.tenant_id, user.id, file_id))
 
 
 # Static /diff must precede /{commit_id}. No skill or memory resolver exists.
-for scope in ("folders", "workspaces", "workspace", "datasets"):
+for scope in ("workspaces", "datasets"):
     for suffix, method, endpoint in (
         ("/commits", "POST", create),
         ("/commits", "GET", history),

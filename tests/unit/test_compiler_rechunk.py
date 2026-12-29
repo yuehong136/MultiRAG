@@ -183,7 +183,7 @@ async def test_compiler_stages_a_single_first_enabled_extraction_and_never_mutat
     node = object.__new__(Compiler)
     node._canvas = canvas
     param = compiler.CompilerParam()
-    param.compilation_template_group_ids = ["all"]
+    param.compilation_template_group_id = "all"
     param.llm_id = "fallback"
     node._param = param
     node.callback = Mock()

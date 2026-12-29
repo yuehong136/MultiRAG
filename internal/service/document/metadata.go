@@ -27,6 +27,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"multirag/internal/common"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	coresvc "multirag/internal/service"
@@ -196,7 +197,7 @@ func (s *DocumentService) SetDocumentMetadata(ctx context.Context, docID, userID
 	if meta == nil {
 		return fmt.Errorf("metadata must be an object")
 	}
-	return s.replaceDocumentMetadata(ctx, kb, doc.ID, meta)
+	return s.replaceDocumentMetadata(ctx, kb, doc.ID, common.SplitCombinedMetadataValues(meta))
 }
 
 // DeleteDocumentMetadata uses nil only for an omitted keys selection. An explicit

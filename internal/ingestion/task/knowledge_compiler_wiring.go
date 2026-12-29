@@ -24,104 +24,16 @@ import (
 )
 
 func init() {
-	kc.SetGroupResolver(compilerTemplates)
+	kc.SetTemplateResolver(compilerTemplates)
 	kc.SetDepsResolver(compilerDependencies)
 }
 
-// Session templates are normalized to knowledge_graph for extraction. Check
-// their saved kind before handing a semantic rechunk request to the compiler.
-func validateSemanticRechunk(kind string, cfg map[string]any) error {
-	if raw, ok := cfg["rechunk_rules"]; ok {
-		if _, valid := raw.(string); !valid {
-			return errors.New("semantic rechunk rules must be text")
-		}
-	}
-	raw, exists := cfg["rechunk"]
-	if !exists {
-		return nil
-	}
-	enabled, ok := raw.(bool)
-	if !ok {
-		return errors.New("semantic rechunk must be a boolean")
-	}
-	if enabled {
-		switch kind {
-		case "knowledge_graph", "mind_map", "page_index", "timeline", "hypergraph", "list", "set":
-		default:
-			return errors.New("semantic rechunk requires a document structure template")
-		}
-	}
-	return nil
-}
-
-func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups []string) ([]kc.Template, error) {
-	rows, err := dao.CompilationTemplates(ctx, db, tenant, groups)
+func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, selector kc.Selector) ([]kc.Template, error) {
+	rows, err := dao.CompilationTemplates(ctx, db, tenant, selector.GroupID, selector.TemplateID)
 	if err != nil {
 		return nil, err
 	}
-	templates := make([]kc.Template, 0, len(rows))
-	var wiki, rechunk bool
-	for _, row := range rows {
-		savedKind := row["kind"].(string)
-		kind := savedKind
-		if kind == "session_graph" || kind == "session_essence" {
-			kind = "knowledge_graph"
-		}
-		cfg := row
-		if raw, nested := row["config"]; nested {
-			var ok bool
-			cfg, ok = raw.(map[string]any)
-			if !ok || cfg == nil {
-				return nil, errors.New("invalid compilation template config")
-			}
-			if declared, ok := cfg["kind"]; ok && declared != kind {
-				return nil, errors.New("compilation template kind mismatch")
-			}
-			cfg["kind"] = kind
-		}
-		if err := validateSemanticRechunk(savedKind, cfg); err != nil {
-			return nil, err
-		}
-		t := kc.Template{ID: row["id"].(string), ParserConfig: cfg}
-		switch savedKind {
-		case "tree", "raptor":
-			t.Variant = kc.VariantRaptor
-			if raw, exists := cfg["raptor"]; exists {
-				settings, ok := raw.(map[string]any)
-				if !ok {
-					return nil, errors.New("invalid RAPTOR settings")
-				}
-				if raw, exists := settings["tree_order"]; exists {
-					order, ok := raw.(float64)
-					if !ok || order < 2 || order > 16 || order != float64(int(order)) {
-						return nil, errors.New("invalid RAPTOR tree order")
-					}
-				}
-				if settings["rechunk"] == true {
-					if rechunk {
-						return nil, errors.New("multiple rechunk templates")
-					}
-					rechunk = true
-				}
-			}
-		case "mind_map", "mindmap":
-			t.Variant = kc.VariantMindmap
-		case "knowledge_graph", "session_graph", "session_essence", "page_index", "timeline", "hypergraph", "list", "set", "empty", "structure":
-			t.Variant = kc.VariantStructure
-		case "dataset_nav", "datasetnav":
-			t.Variant = kc.VariantDatasetnav
-		case "wiki":
-			if wiki {
-				return nil, errors.New("multiple wiki templates")
-			}
-			wiki = true
-			t.Variant = kc.VariantWiki
-		default:
-			return nil, errors.New("unsupported compilation template")
-		}
-		templates = append(templates, t)
-	}
-	return templates, nil
+	return kc.SavedTemplates(rows)
 }
 
 func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embedding string) (kc.Deps, error) {
@@ -140,7 +52,7 @@ func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embeddi
 			return kc.Deps{}, errors.New("compiler scope mismatch")
 		}
 		deps.DatasetID = scope.DatasetID
-		if scope.Variant == kc.VariantRaptor {
+		if scope.Variant == kc.VariantTree {
 			lookup, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			chat, err := service.ResolveIngestionModel(lookup, db, tenant, llm)

@@ -14,7 +14,7 @@ from tests.support.agent_update_release import release_api as release_api
 def test_compilation_group_pagination(release_api: dict[str, Any]) -> None:
     env = release_api
     tenant, other = env["owners"][:2]
-    base = env["base"] + "/api/v1/compilation_template_groups"
+    base = env["base"] + "/api/v1/compilation-template-groups"
     headers = {"Authorization": f"Bearer {env['jwts'][0]}"}
     marker = uuid4().hex
     ids = [uuid4().hex for _ in range(103)]

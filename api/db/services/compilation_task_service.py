@@ -18,6 +18,7 @@ from api.db.services.compilation_service import document_mark, page_version
 from api.db.services.compilation_template_group_service import resolve_pipeline_templates, resolve_templates
 from api.db.services.document_ingest_service import writable_kb
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, has_canceled
+from api.utils.compiler_selector import CompilerSelection, compiler_selection
 from common import settings
 from common.constants import TaskStatus
 from common.exceptions import TaskCanceledException
@@ -170,18 +171,22 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
             continue
         if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source.get("bound_templates", source["templates"])):
             raise TaskCanceledException("Compilation source changed")
-        snapshots: dict[tuple[str, ...], dict[str, Row]] = {}
+        snapshots: dict[CompilerSelection, dict[str, Row]] = {}
         for template in source["templates"]:
-            groups = tuple(template.get("pipeline_groups", ()))
-            if not groups:
+            if "pipeline_selector" not in template and "pipeline_template_ids" not in template:
                 continue
-            if groups not in snapshots:
-                active = resolve_pipeline_templates(db, tenant, list(groups), lock=True)
-                snapshots[groups] = {t["id"]: t for t in active}
-            snapshot = snapshots[groups]
+            try:
+                selection = compiler_selection(template.get("pipeline_selector"))
+                if selection not in snapshots:
+                    active = resolve_pipeline_templates(db, tenant, selection.parameters(), lock=True)
+                    snapshots[selection] = {t["id"]: t for t in active}
+            except ValueError as exc:
+                raise TaskCanceledException("Pipeline compilation selection unavailable") from exc
+            snapshot = snapshots[selection]
             saved = snapshot.get(template["id"])
-            if list(snapshot) != template["pipeline_template_ids"] or not saved or saved != {k: v for k, v in template.items() if not k.startswith("pipeline_")}:
-                raise TaskCanceledException("Pipeline compilation group changed")
+            expected = {k: v for k, v in template.items() if k == "pipeline_origin_group" or not k.startswith("pipeline_")}
+            if list(snapshot) != template.get("pipeline_template_ids") or not saved or saved != expected:
+                raise TaskCanceledException("Pipeline compilation selection changed")
     scope = [CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain]
     if domain == "structure":
         if current.doc_id != task["doc_id"] or ids != {task["doc_id"]}:

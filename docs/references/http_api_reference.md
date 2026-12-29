@@ -759,6 +759,8 @@ curl --no-buffer --request POST "${MULTIRAG_URL}/api/v1/chat/completions" \
 已有会话默认以服务端历史加本次最后一条用户消息生成回答，避免重复提交历史。
 需要按客户端选择的分支重放完整历史时，显式传布尔值
 `pass_all_history_messages: true`；省略或 `false` 使用服务端历史。
+普通会话可用 `pass_all_history_messages: true` 按所选分支重新生成回答。
+临时模型比较只传 `store_history_messages: false`，不传会话 ID 或重放历史开关。
 `session_id` 可由 `conversation_id` 回落，两者同时提供时必须一致；
 提供会话 ID 时必须同时提供 `chat_id`，且会话须隶属于当前租户拥有的指定助手。
 请求身份和新会话归属取自认证凭据。
@@ -1104,6 +1106,22 @@ DELETE /datasets/{dataset_id}
   "message": "success"
 }
 ```
+
+### 编译模板与知识库编译结果
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | /api/v1/compilation-templates/builtins | 内置编译模板 |
+| GET | /api/v1/compilation-templates/wiki-presets | Wiki 版式预设 |
+| GET、POST | /api/v1/compilation-template-groups | 分页列出或新建当前租户的模板组 |
+| GET、PUT、DELETE | /api/v1/compilation-template-groups/{group_id} | 查询、编辑或删除指定模板组 |
+
+以下路径以 `/api/v1/datasets/{dataset_id}` 为前缀。先认证并校验知识库权限。
+
+- `HEAD /artifacts` 和 `HEAD /skills` 检查 Wiki 和技能树是否可读。存在时返回 200，缺失或知识库不可见时返回 404。响应无正文且禁止缓存。
+- `GET /artifacts/topics` 按已发布的概念和实体页面统计主题，支持 `page` 与 `page_size`。结构通过 `GET /artifacts/structure` 读取。
+- `GET /navigation` 返回完整快照、修订号和首层的 `items` 与 `total`。传入 `keywords` 时，列表显示命中项及其上级路径，命中项带 `matched` 标记。
+- `GET /navigation/{name}/children` 使用 URL 编码后的分支名称，返回直接子级，可用 `keywords` 筛选。未知分支返回 404。删除时向 `DELETE /navigation/{node_id}` 提交节点 ID，并通过 `revision` 传入当前快照修订号。修订过期时返回 409，须刷新后重新确认。
 
 ### 元数据模板配置
 
@@ -2516,8 +2534,8 @@ Go 新增 HuaweiCloud、ModelScope、OrcaRouter 和 Qiniu 的目录、factory �
 大小及 SHA-256。历史树仅使用持久化元数据；普通 Files 的移动、重命名或删除不会改变
 已有快照。Python 生产后端与并行 Go 实现使用相同表与对象格式。
 
-以下路径都挂在 `/api/v1` 下。`folders/{id}`、`workspaces/{id}` 和 `workspace/{id}`
-使用 File 目录 ID；`datasets/{id}` 使用数据集 ID，必须唯一解析到该租户的知识库目录。
+以下路径都挂在 `/api/v1` 下。`workspaces/{id}` 使用 File 目录 ID。
+`datasets/{id}` 使用数据集 ID，必须唯一解析到该租户的知识库目录。
 名称映射缺失或重复时返回 409。没有 memories 或 skills 的文件提交别名。
 
 | 方法 | 相对所选目录的路径 | 结果 |
@@ -2531,7 +2549,7 @@ Go 新增 HuaweiCloud、ModelScope、OrcaRouter 和 Qiniu 的目录、factory �
 | GET | `/commits/{commit_id}/tree` | 当时的完整目录树 |
 | GET | `/commits/{commit_id}/files/{file_id}/content` | 当时的文件内容 |
 
-`GET /api/v1/files/{file_id}/versions` 返回有权访问的目录中的该文件变更历史。
+`GET /api/v1/workspace-files/{file_id}/versions` 返回有权访问的目录中的该文件变更历史。
 文件行已删除时仍可查询历史；所属目录和成员权限需要仍然有效。
 
 所有入口均要求有效身份与目标租户的有效成员关系。数据集读取还遵守 `me` / `team`

@@ -70,6 +70,7 @@ from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCo
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.browser_fetch import BrowserFetchError
+from api.utils.compiler_selector import validate_compiler_selectors
 from api.utils.file_response import apply_download_file_response_headers, apply_preview_file_response_headers, resolve_attachment_content_type
 from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from common.constants import RetCode
@@ -432,6 +433,8 @@ def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user: A
     # 处理DSL格式
     try:
         req["dsl"] = CanvasReplicaService.normalize_dsl(req["dsl"])
+        if req["release"]:
+            validate_compiler_selectors(req["dsl"], required=True)
     except ValueError as e:
         return get_data_error_result(retmsg=str(e))
 
@@ -506,7 +509,13 @@ def update_agent(
             return get_data_error_result(retmsg=f"{title} already exists.")
         if save_snapshot:
             updates.setdefault("release", False)
-            dsl = CanvasReplicaService.normalize_dsl(updates.get("dsl", current.dsl))
+            try:
+                dsl = CanvasReplicaService.normalize_dsl(updates.get("dsl", current.dsl))
+                if updates["release"]:
+                    validate_compiler_selectors(dsl, required=True)
+            except ValueError as error:
+                db.rollback()
+                return get_data_error_result(retmsg=str(error))
             _, created = UserCanvasVersionService.save_or_replace_latest(
                 db,
                 user_canvas_id=agent_id,

@@ -13,7 +13,10 @@ from tests.support.agent_update_release import release_api as release_api
 def test_group_local_template_names(release_api: dict[str, Any]) -> None:
     env = release_api
     owners = env["owners"][:2]
-    base = env["base"] + "/api/v1/compilation_template_groups"
+    base = env["base"] + "/api/v1/compilation-template-groups"
+    headers = {"Authorization": f"Bearer {env['jwts'][0]}"}
+    for retired in ("/compilation_template_groups", "/compilation_template_groups/x", "/compilation_templates/builtins", "/compilation_templates/wiki_presets"):
+        assert env["client"].get(env["base"] + "/api/v1" + retired, headers=headers, timeout=30).status_code == 404
     names = [uuid4().hex for _ in range(2)]
     tree = {"kind": "tree", "name": "Shared", "config": {"raptor": {}}}
     predicate = sa.and_(CompilationTemplateGroup.tenant_id.in_(owners), CompilationTemplateGroup.name.in_(names))

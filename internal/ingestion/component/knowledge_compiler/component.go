@@ -1,7 +1,7 @@
 // Package knowledgecompiler implements the KnowledgeCompiler ingestion
 // component: a single runtime.Component that dispatches to one of the
-// knowledge-compile variants (structure / wiki / raptor / mindmap / datasetnav)
-// based on the `variant` param.
+// knowledge-compile variants (structure / wiki / tree / mindmap / datasetnav)
+// based on the selected template kind.
 package knowledgecompiler
 
 import (
@@ -15,8 +15,8 @@ import (
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/ingestion/component/knowledge_compiler/datasetnav"
 	"multirag/internal/ingestion/component/knowledge_compiler/mindmap"
-	"multirag/internal/ingestion/component/knowledge_compiler/raptor"
 	"multirag/internal/ingestion/component/knowledge_compiler/structure"
+	"multirag/internal/ingestion/component/knowledge_compiler/tree"
 	"multirag/internal/ingestion/component/knowledge_compiler/wiki"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
@@ -47,17 +47,13 @@ type KnowledgeCompilerComponent struct {
 }
 
 // NewKnowledgeCompilerComponent builds the component from a DSL params map.
-// Compiler is the existing canvas node. KnowledgeCompiler also accepts
-// explicit variant configurations in pipelines built without a saved group.
+// Both registry entries use the same selector contract.
 func NewKnowledgeCompilerComponent(name string, params map[string]any) (runtime.Component, error) {
 	p, err := common.ParseParam(params)
 	if err != nil {
 		return nil, err
 	}
 	documentGroups := name == "Compiler"
-	if documentGroups && len(p.GroupIDs) == 0 {
-		return nil, fmt.Errorf("Compiler requires a compilation template group")
-	}
 	if v, ok := params["llm_id"]; ok {
 		id, valid := v.(string)
 		if !valid || (id != "" && strings.TrimSpace(id) == "") {
@@ -111,9 +107,6 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	// Never carry a caller-supplied model, document, credentials or history
 	// across the production boundary. Only the worker binds these to the run.
 	if bound {
-		if len(param.TemplateIDs) > 0 {
-			return nil, fmt.Errorf("knowledge_compiler: resolve template IDs through a group")
-		}
 		param.LLMID = common.FirstNonEmpty(param.LLMID, scope.LLMID)
 		param.EmbeddingModel = scope.EmbeddingModel
 		inputs = map[string]any{"name": inputs["name"], "tenant_id": scope.TenantID, "dataset_id": scope.DatasetID, "kb_id": scope.DatasetID, "doc_id": scope.DocID}
@@ -131,26 +124,12 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 			inputs = map[string]any{}
 		}
 	}
-	if param.Variant != "" {
-		if _, ok := variantCompileKWD[param.Variant]; !ok {
-			return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
-		}
-	}
-	templates, err := common.ResolveGroupTemplates(ctx, db, scope.TenantID, param.GroupIDs)
+	templates, err := common.ResolveTemplates(ctx, db, scope.TenantID, param.Selector)
 	if err != nil {
 		return nil, err
 	}
-	if len(param.GroupIDs) > 0 && len(templates) == 0 {
+	if len(templates) == 0 {
 		return nil, fmt.Errorf("knowledge_compiler: no active templates")
-	}
-	// The offline variant API accepts a list of explicit provenance labels.
-	// Saved canvas groups, in contrast, run once per actual template.
-	if len(templates) == 0 || (!bound && !c.documentGroups && param.Variant != "") {
-		for _, t := range templates {
-			param.TemplateIDs = append(param.TemplateIDs, t.ID)
-		}
-		config, _ := inputs["parser_config"].(map[string]any)
-		templates = []common.Template{{Variant: param.Variant, ParserConfig: config}}
 	}
 	first, err := groupingTemplate(templates)
 	if err != nil {
@@ -186,28 +165,26 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		if _, ok := variantCompileKWD[tpl.Variant]; !ok {
 			return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, tpl.Variant)
 		}
-		if tpl.ID == "" && len(param.GroupIDs) > 0 && (bound || c.documentGroups) {
+		if tpl.ID == "" {
 			return nil, fmt.Errorf("knowledge_compiler: missing template ID")
 		}
 		if seen[tpl.ID] {
-			continue
+			return nil, fmt.Errorf("knowledge_compiler: duplicate template ID")
 		}
 		seen[tpl.ID] = true
 		plan := param
 		plan.Variant = tpl.Variant
-		if tpl.ID != "" {
-			plan.TemplateIDs = []string{tpl.ID}
-			if raw, ok := tpl.ParserConfig["llm_id"]; ok && raw != nil {
-				model, valid := raw.(string)
-				if !valid || (model != "" && strings.TrimSpace(model) == "") {
-					return nil, fmt.Errorf("invalid template model reference")
-				}
-				plan.LLMID = common.FirstNonEmpty(model, plan.LLMID)
+		plan.Selector = common.Selector{TemplateID: tpl.ID}
+		if raw, ok := tpl.ParserConfig["llm_id"]; ok && raw != nil {
+			model, valid := raw.(string)
+			if !valid || (model != "" && strings.TrimSpace(model) == "") {
+				return nil, fmt.Errorf("invalid template model reference")
 			}
-			if cfg, ok := tpl.ParserConfig["raptor"].(map[string]any); ok && tpl.Variant == common.VariantRaptor {
-				plan.Extra = maps.Clone(plan.Extra)
-				maps.Copy(plan.Extra, cfg)
-			}
+			plan.LLMID = common.FirstNonEmpty(model, plan.LLMID)
+		}
+		if cfg, ok := tpl.ParserConfig["raptor"].(map[string]any); ok && tpl.Variant == common.VariantTree {
+			plan.Extra = maps.Clone(plan.Extra)
+			maps.Copy(plan.Extra, cfg)
 		}
 		docs, sources, err := compileTemplate(ctx, db, scope, plan, inputs, tpl)
 		if err != nil {
@@ -255,7 +232,7 @@ func inputRows(value any) ([]any, error) {
 }
 
 func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param common.Param, inputs map[string]any, tpl common.Template) ([]schema.ChunkDoc, []common.Chunk, error) {
-	templateIDs := param.TemplateIDs
+	templateIDs := []string{tpl.ID}
 	in, err := buildInputs(inputs, param, scope.DocID != "")
 	if err != nil {
 		return nil, nil, err
@@ -293,8 +270,8 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		out, err = structure.Run(ctx, deps, param, in)
 	case common.VariantWiki:
 		out, err = wiki.Run(ctx, deps, param, in)
-	case common.VariantRaptor:
-		out, err = raptor.Run(ctx, deps, param, in)
+	case common.VariantTree:
+		out, err = tree.Run(ctx, deps, param, in)
 	case common.VariantMindmap:
 		if semantic {
 			in.Chunks, err = structure.GroupForMindmap(ctx, deps, param, in)
@@ -344,9 +321,8 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		if id, ok := ids[p.ParentID]; ok && p.ParentID != "" {
 			p.ParentID = id
 		}
-		if len(templateIDs) > 0 {
-			p.Meta["compilation_template_ids"] = templateIDs
-		}
+		p.Meta["compilation_template_ids"] = templateIDs
+		p.TemplateKind = tpl.Kind
 		if scope.TenantID != "" {
 			p.TenantID = scope.TenantID
 		}
@@ -369,7 +345,7 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 var variantCompileKWD = map[common.Variant]string{
 	common.VariantStructure:  "structure",
 	common.VariantWiki:       "wiki_page",
-	common.VariantRaptor:     "raptor",
+	common.VariantTree:       "tree",
 	common.VariantMindmap:    "mindmap",
 	common.VariantDatasetnav: "dataset_nav",
 }
@@ -443,7 +419,7 @@ func productsToChunkDocs(products []common.Product) ([]schema.ChunkDoc, error) {
 		if err := doc.SetExtraValue("compile_kwd", compileKWD); err != nil {
 			return nil, err
 		}
-		if err := doc.SetExtraValue("compilation_template_kind_kwd", string(p.Variant)); err != nil {
+		if err := doc.SetExtraValue("compilation_template_kind_kwd", common.FirstNonEmpty(p.TemplateKind, string(p.Variant))); err != nil {
 			return nil, err
 		}
 		if p.ParentID != "" {
@@ -604,7 +580,7 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 			}
 		}
 
-	case common.VariantRaptor:
+	case common.VariantTree:
 		if title := metaString(p.Meta, "title"); title != "" {
 			if err := doc.SetExtraValue("title_kwd", title); err != nil {
 				return err

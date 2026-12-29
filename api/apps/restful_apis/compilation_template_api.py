@@ -28,16 +28,16 @@ from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_paginatio
 router = APIRouter()
 DB = Annotated[AsyncSession, Depends(get_async_db)]
 TenantID = Annotated[str, Depends(async_current_tenant_id)]
-GROUPS = "/compilation_template_groups"
+GROUPS = "/compilation-template-groups"
 GROUP = GROUPS + "/{group_id}"
 
 
-@router.get("/compilation_templates/builtins")
+@router.get("/compilation-templates/builtins")
 async def builtins(db: DB, tenant: TenantID) -> Response:
     return get_result(data=render_templates(builtin_templates(), await default_model(db, tenant)))
 
 
-@router.get("/compilation_templates/wiki_presets")
+@router.get("/compilation-templates/wiki-presets")
 async def list_wiki_presets(tenant: TenantID) -> Response:
     return get_result(data=await asyncio.to_thread(load_wiki_presets_from_files))
 

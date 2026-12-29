@@ -156,7 +156,7 @@ func TestCompileJSONAndCancellation(t *testing.T) {
 	if _, err := ResolveDeps(ctx, nil, "tenant", "model", "embed"); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if _, err := ResolveGroupTemplates(ctx, nil, "tenant", []string{"group"}); !errors.Is(err, context.Canceled) {
+	if _, err := ResolveTemplates(ctx, nil, "tenant", Selector{GroupID: "group"}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -200,20 +200,51 @@ func TestMemStoreStableSnapshotsAndDimensions(t *testing.T) {
 	}
 }
 
-func TestCompiledGroupAndVariantParameters(t *testing.T) {
-	for in, want := range map[string]Variant{"mind_map": VariantMindmap, "dataset_nav": VariantDatasetnav, "Structure": VariantStructure, "RAPTOR": VariantRaptor, "Wiki": VariantWiki} {
-		p, err := ParseParam(map[string]any{"variant": in})
-		if err != nil || p.Variant != want {
-			t.Fatal(in, err)
+func TestCompilerSelectorContract(t *testing.T) {
+	for field, want := range map[string]Selector{
+		"compilation_template_group_id": {GroupID: "id"},
+		"compilation_template_id":       {TemplateID: "id"},
+		"builtin_compiler_id":           {BuiltinCompilerID: "id"},
+	} {
+		p, err := ParseParam(map[string]any{field: " id "})
+		if err != nil || p.Selector != want || p.Variant != "" {
+			t.Fatalf("%s %#v %v", field, p, err)
+		}
+		for _, invalid := range []any{nil, "", " ", []string{"id"}, []any{"id"}, true, 7} {
+			if _, err := ParseParam(map[string]any{field: invalid}); err == nil {
+				t.Fatalf("accepted %s=%v", field, invalid)
+			}
 		}
 	}
-	p, err := ParseParam(map[string]any{"compilation_template_group_ids": []any{"alpha", "beta"}})
-	if err != nil || p.Variant != "" || len(p.GroupIDs) != 2 {
-		t.Fatal(p, err)
+	for _, legacy := range []string{"variant", "compilation_template_group_ids", "compilation_template_ids", "template_ids", "template_group_ids", "group_ids", "compilation_template_group_id", "builtin_compiler_id"} {
+		if _, err := ParseParam(map[string]any{"compilation_template_id": "id", legacy: "tree"}); err == nil {
+			t.Fatalf("accepted conflicting %s", legacy)
+		}
 	}
-	for _, v := range []any{nil, []any{}, []any{"alpha", 5}, []any{"", "alpha"}, []string{" "}} {
-		if _, err := ParseParam(map[string]any{"compilation_template_group_ids": v}); err == nil {
-			t.Fatalf("accepted invalid template groups: %#v", v)
+	if _, err := ParseParam(nil); err == nil {
+		t.Fatal("executed blank draft")
+	}
+	if _, err := ParseSelector(nil, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuiltinCompilerSelection(t *testing.T) {
+	for _, kind := range []string{"tree", "wiki", "knowledge_graph", "session_graph", "session_essence", "timeline", "mind_map", "page_index"} {
+		selector := Selector{BuiltinCompilerID: kind}
+		templates, err := ResolveTemplates(t.Context(), nil, "tenant", selector)
+		if err != nil || len(templates) != 1 || templates[0].ID != kind || templates[0].Kind != kind {
+			t.Fatalf("%s %+v %v", kind, templates, err)
+		}
+		templates[0].ParserConfig["kind"] = "corrupt"
+		fresh, err := ResolveTemplates(t.Context(), nil, "tenant", selector)
+		if err != nil || fresh[0].ParserConfig["kind"] == "corrupt" {
+			t.Fatal("built-in configuration leaked", kind, err)
+		}
+	}
+	for _, id := range []string{"../tree", "tree.yaml", "missing", "raptor"} {
+		if _, err := ResolveTemplates(t.Context(), nil, "tenant", Selector{BuiltinCompilerID: id}); err == nil {
+			t.Fatalf("invalid builtin %s", id)
 		}
 	}
 }

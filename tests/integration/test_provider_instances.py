@@ -2576,9 +2576,9 @@ def test_compilation_templates_follow_registered_defaults_without_overwriting_ex
     with Session(engine) as db:
         db.execute(update(Tenant).where(Tenant.id == owner).values(llm_id="stale-name"))
         db.commit()
-    builtins = client.get("/api/v1/compilation_templates/builtins").json()["data"]
+    builtins = client.get("/api/v1/compilation-templates/builtins").json()["data"]
     assert builtins and {template["config"]["llm_id"] for template in builtins} == {ids["second"]}
-    groups = "/api/v1/compilation_template_groups"
+    groups = "/api/v1/compilation-template-groups"
     body = {
         "name": "Defaults",
         "templates": [

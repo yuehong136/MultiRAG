@@ -17,7 +17,7 @@ from tests.support.resource_journal import ResourceJournal
 ROUTES = [
     "/datasets",
     "/files",
-    "/compilation_template_groups",
+    "/compilation-template-groups",
     "/datasets/kb/ingestions",
     "/datasets/kb/documents",
     "/datasets/kb/documents/doc/chunks",
@@ -30,8 +30,6 @@ ROUTES = [
     "/memories",
     "/memories/memory",
     "/searches",
-    "/folders/kb/commits",
-    "/workspace/kb/commits",
     "/workspaces/kb/commits",
     "/datasets/kb/commits",
 ]
@@ -70,7 +68,7 @@ def test_page_size_openapi_declares_bounded_defaults(client: TestClient, path: s
         "/connectors/connector/logs": "/connectors/{connector_id}/logs",
         "/memories/memory": "/memories/{memory_id}",
     }
-    for scope in ("folders", "workspace", "workspaces", "datasets"):
+    for scope in ("workspaces", "datasets"):
         templates[f"/{scope}/kb/commits"] = f"/{scope}/{{entity_id}}/commits"
     schema = client.app.openapi()["paths"]["/api/v1" + templates.get(path, path)]["get"]
     number = next(item["schema"] for item in schema["parameters"] if item["name"] == "page")

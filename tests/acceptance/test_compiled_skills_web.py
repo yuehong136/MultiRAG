@@ -149,7 +149,7 @@ def _template_group(page: Page, view: WebAcceptance, env: dict[str, Any]) -> Non
     assert field.evaluate("(node) => getComputedStyle(node).resize") == "vertical"
     field.scroll_into_view_if_needed()
     view._screenshot(page, "custom-field", "light", (1400, 960), status="Reopened invalid field corrected to a custom type")
-    endpoint = "/compilation_template_groups"
+    endpoint = "/compilation-template-groups"
     with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith(endpoint)) as created:
         submit.click()
     assert created.value.status == 200

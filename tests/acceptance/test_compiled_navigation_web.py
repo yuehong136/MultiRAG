@@ -115,7 +115,7 @@ def _save_templates(page: Page, view: WebAcceptance, env: Data) -> None:
     expect(names.nth(1)).to_have_value(tree + " 2")
     names.nth(1).scroll_into_view_if_needed()
     view._screenshot(page, "template-name", "light", (1400, 960), status="Second template gets a distinct title without changing the first")
-    endpoint = "/compilation_template_groups"
+    endpoint = "/compilation-template-groups"
     with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith(endpoint)) as created:
         submit.click()
     assert created.value.status == 200 and created.value.json()["code"] == 0

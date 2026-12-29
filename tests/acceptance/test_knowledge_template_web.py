@@ -17,7 +17,7 @@ from tests.support.agent_tags import tags_http_api
 from tests.support.database import scratch_database
 from tests.support.product_acceptance import product_web_server
 
-GROUP = "/api/v1/compilation_template_groups"
+GROUP = "/api/v1/compilation-template-groups"
 EDITOR = "/agents/compilation"
 WRITING = "Keep all examples.\n\nUse a section per result.\n\nCite the source."
 PAGE = "# Observations\n\n    sample()\n\n## Sources"

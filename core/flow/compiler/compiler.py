@@ -12,6 +12,7 @@ from api.db.db_models import Document, Knowledgebase, db_connection
 from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
 from api.db.services.compilation_template_group_service import resolve_pipeline_templates
 from api.db.services.task_service import has_canceled
+from api.utils.compiler_selector import compiler_selection
 from common.misc_utils import thread_pool_exec
 from common.token_utils import encoder, num_tokens_from_string
 from core.advanced_rag.knowlege_compile.runner import StructureInput, prepare_semantic_batches
@@ -23,26 +24,21 @@ Row = dict[str, Any]
 
 
 class CompilerParam(ProcessParamBase, LLMParam):
-    def __init__(self) -> None:
-        super().__init__()
-        self.compilation_template_group_ids: list[str] = []
+    compilation_template_group_id: str
+    compilation_template_id: str
+    builtin_compiler_id: str
 
     def check(self) -> None:
         # A template can select its own model, with a document or tenant default.
         super().check(require_model=False)
         if not isinstance(self.llm_id, str) or (self.llm_id and not self.llm_id.strip()):
             raise ValueError("Invalid compiler model reference")
-        groups = self.compilation_template_group_ids
-        if isinstance(groups, str):
-            groups = [groups]
-        if not isinstance(groups, list) or not groups or any(not isinstance(group, str) or not group.strip() for group in groups):
-            raise ValueError("Expected nonempty compilation template group IDs")
-        self.compilation_template_group_ids = list(dict.fromkeys(group.strip() for group in groups))
+        compiler_selection(vars(self))
 
 
-def _templates(tenant: str, groups: list[str]) -> list[dict[str, Any]]:
+def _templates(tenant: str, selection: dict[str, str]) -> list[dict[str, Any]]:
     with db_connection() as db:
-        return resolve_pipeline_templates(db, tenant, groups)
+        return resolve_pipeline_templates(db, tenant, selection)
 
 
 def _document_model(tenant: str, doc_id: str) -> str | None:
@@ -330,8 +326,8 @@ class Compiler(ProcessBase):
         if not chunks or not doc_id:
             return
         tenant = self._canvas.get_tenant_id()
-        groups = self._param.compilation_template_group_ids
-        templates = await thread_pool_exec(_templates, tenant, groups)
+        selection = compiler_selection(vars(self._param)).parameters()
+        templates = await thread_pool_exec(_templates, tenant, selection)
         # A second Compiler on this path must reuse the boundaries already
         # referenced by the first one's checkpointed extraction.
         already_grouped = any("pipeline_extractions" in t for t in self._canvas.compilation_templates.values())
@@ -343,7 +339,7 @@ class Compiler(ProcessBase):
             if not already_grouped or not chunk.get("id"):
                 chunk["id"] = xxhash.xxh64((chunk["text"] + str(doc_id)).encode("utf-8")).hexdigest()
         if not templates:
-            self.callback(0, "No active document templates resolved from the configured groups.")
+            self.callback(0, "Wiki compilation runs at the dataset level.")
             return
         language = kwargs.get("language") or self._canvas._language
         language = language.strip() if isinstance(language, str) else ""
@@ -370,7 +366,7 @@ class Compiler(ProcessBase):
                 template["id"],
                 {
                     **template,
-                    "pipeline_groups": groups,
+                    "pipeline_selector": selection,
                     "pipeline_template_ids": [t["id"] for t in templates],
                     "pipeline_chunk_ids": chunk_ids,
                     "pipeline_model": self._param.llm_id,

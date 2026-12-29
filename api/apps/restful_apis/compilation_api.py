@@ -68,9 +68,7 @@ def _scope(kb: Knowledgebase) -> tuple[Any, ...]:
     return Row.tenant_id == kb.tenant_id, Row.kb_id == kb.id
 
 
-@router.get("/navigation")
-async def navigation(db: DB, kb: Read, user: User, response: Response) -> Data:
-    response.headers["Cache-Control"] = "private, no-store"
+async def _navigation_snapshot(db: DB, kb: Knowledgebase, user: str) -> Data:
     manifests = [record.payload for record in await navigation_rows(db, kb)]
     try:
         contents = await _read(kb, manifests)
@@ -99,17 +97,73 @@ async def navigation(db: DB, kb: Read, user: User, response: Response) -> Data:
     markdown = "\n".join(f"- **{key}**: {' '.join(value['md_with_weight'].splitlines())}" for key, value in documents.items())
     if not await dataset(db, kb.id, user) or manifests != [record.payload for record in await navigation_rows(db, kb)]:
         raise CommitError(409, "Navigation changed. Please refresh.")
-    return success(
-        {
-            "revision": revision_of(manifests),
-            "can_delete": await can_write_dataset(db, kb.id, user),
-            "doc_count_int": len(documents),
-            "doc_ids_kwd": list(documents),
-            "md_with_weight": markdown,
-            "clusters": clusters,
-            "documents": list(documents.values()),
+    return {
+        "revision": revision_of(manifests),
+        "can_delete": await can_write_dataset(db, kb.id, user),
+        "doc_count_int": len(documents),
+        "doc_ids_kwd": list(documents),
+        "md_with_weight": markdown,
+        "clusters": clusters,
+        "documents": list(documents.values()),
+    }
+
+
+def _navigation_items(snapshot: Data, parent: str | None, keywords: str) -> Data:
+    rows = [*snapshot["clusters"], *snapshot["documents"]]
+    term = keywords.strip().casefold()
+    parents = {row["parent_kwd"] for row in rows}
+    matches: set[str] = set()
+    ancestors: set[str] = set()
+    if term:
+        links = {row["name"]: row["parent_kwd"] for row in snapshot["clusters"]}
+        for row in rows:
+            if not any(term in row[field].casefold() for field in ("name", "md_with_weight")):
+                continue
+            matches.add(row["id"])
+            if parent is None:
+                cursor = row["parent_kwd"]
+                while cursor in links and cursor not in ancestors:
+                    ancestors.add(cursor)
+                    cursor = links[cursor]
+    items = []
+    for row in rows:
+        cluster = "doc_ids_kwd" in row
+        if parent is not None and row["parent_kwd"] != parent:
+            continue
+        if parent is None and not term and row["parent_kwd"] != "root":
+            continue
+        if term and row["id"] not in matches and not (cluster and row["name"] in ancestors):
+            continue
+        item = {
+            "name": row["name"],
+            "parent_kwd": row["parent_kwd"],
+            "description": row["md_with_weight"],
+            "doc_count": len(row["doc_ids_kwd"]) if cluster else 1,
+            "type": "cluster" if cluster else "doc",
+            "has_children": cluster and row["name"] in parents,
         }
-    )
+        if not cluster:
+            item["doc_id"] = row["doc_id"]
+        if row["id"] in matches:
+            item["matched"] = True
+        items.append(item)
+    return {"total": len(items), "items": items}
+
+
+@router.get("/navigation")
+async def navigation(db: DB, kb: Read, user: User, response: Response, keywords: str = "") -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    snapshot = await _navigation_snapshot(db, kb, user)
+    return success({**snapshot, **_navigation_items(snapshot, None, keywords)})
+
+
+@router.get("/navigation/{name:path}/children")
+async def navigation_children(db: DB, kb: Read, user: User, response: Response, name: str, keywords: str = "") -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    snapshot = await _navigation_snapshot(db, kb, user)
+    if name not in {row["name"] for row in snapshot["clusters"]}:
+        raise CommitError(404, "Navigation cluster not found")
+    return success({"revision": snapshot["revision"], **_navigation_items(snapshot, name, keywords)})
 
 
 Revision = Annotated[str, Query(pattern="^[0-9a-f]{64}$")]
@@ -125,9 +179,14 @@ async def remove_navigation_node(db: DB, kb: Write, node_id: str, revision: Revi
     return success({"deleted": await delete_navigation(db, kb, node_id, revision)})
 
 
-@router.get("/any_artifact")
-async def has_artifact(db: DB, kb: Read) -> Data:
-    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD).limit(1)))})
+def _probe(visible: bool) -> Response:
+    return Response(status_code=200 if visible else 404, headers={"Cache-Control": "private, no-store"})
+
+
+@router.head("/artifacts")
+async def has_artifact(db: DB, kb: Read) -> Response:
+    published = await db.scalar(select(Row.id).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD).limit(1))
+    return _probe(published is not None)
 
 
 async def _skill_root(kb: Knowledgebase, db: DB) -> Data | None:
@@ -163,11 +222,10 @@ async def _skill_content(db: DB, kb: Knowledgebase, user: User, root: Data, mani
     return row if await _live_skills(kb, user, db, root) else None
 
 
-@router.get("/any_skill")
-async def has_skill(db: DB, kb: Read, user: User, response: Response) -> Data:
-    response.headers["Cache-Control"] = "private, no-store"
+@router.head("/skills")
+async def has_skill(db: DB, kb: Read, user: User) -> Response:
     root = await _skill_root(kb, db)
-    return success({"has": bool(root and await _live_skills(kb, user, db, root))})
+    return _probe(bool(root and await _live_skills(kb, user, db, root)))
 
 
 @router.delete("/skills")
@@ -205,7 +263,7 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
     return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
 
 
-@router.get("/artifacts_topics")
+@router.get("/artifacts/topics")
 async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000)) -> Data:
     # Only published article manifests contribute. A landing page can name a
     # folder, but it does not prove the folder contains any articles.
@@ -242,7 +300,7 @@ async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_si
 
 @router.get("/artifacts")
 async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000), page_type: str | None = None, topic: str | None = None) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD)
+    query = select(Row.payload).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD)
     if page_type and page_type.strip():
         query = query.where(Row.payload["page_type_kwd"].astext == page_type.strip())
     if topic and topic.strip():
@@ -373,7 +431,9 @@ async def clear_artifacts(db: DB, kb: Write) -> Data:
 
 async def _page(db: DB, kb: Knowledgebase, page_type: str, slug: str) -> Row:
     full = slug if slug.startswith(page_type + "/") else f"{page_type}/{slug}"
-    row = await db.scalar(select(Row).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD, Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug])))
+    row = await db.scalar(
+        select(Row).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD, Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug]))
+    )
     if not row:
         raise CommitError(404, "Wiki page not found")
     return row

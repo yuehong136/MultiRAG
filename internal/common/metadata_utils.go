@@ -2,6 +2,7 @@ package common
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/big"
 	"regexp"
@@ -380,15 +381,8 @@ func Turn2JSONSchema(fields []MetadataFieldDef) map[string]any {
 // semicolon ;, full-width semicolon ；, pipe |).
 var combinedValueDelim = regexp.MustCompile(`[、,，;；|]+`)
 
-// SplitCombinedMetadataValues post-processes a metadata map by splitting
-// combined values written to the doc-metadata index, mirroring Python
-// api/db/services/doc_metadata_service.py:_split_combined_values (applied at
-// both insert_document_metadata:383 and update_document_metadata:468).
-//
-// Only list-typed values are split (each string element is split on the
-// delimiter, trimmed, empties dropped, then flattened and de-duplicated);
-// scalar string values are left untouched, matching the Python implementation.
-// Non-string / non-list values pass through unchanged.
+// SplitCombinedMetadataValues splits strings in metadata arrays without
+// treating scalar strings as lists or changing the types of mixed values.
 func SplitCombinedMetadataValues(meta map[string]any) map[string]any {
 	if len(meta) == 0 {
 		return meta
@@ -397,14 +391,13 @@ func SplitCombinedMetadataValues(meta map[string]any) map[string]any {
 	for k, v := range meta {
 		switch val := v.(type) {
 		case []string:
-			out[k] = splitCombinedStringList(val)
-		case []any:
-			strs, allStr := toStringSlice(val)
-			if !allStr {
-				out[k] = v
-				continue
+			items := make([]any, len(val))
+			for i, item := range val {
+				items[i] = item
 			}
-			out[k] = splitCombinedStringList(strs)
+			out[k] = splitCombinedMetadataList(items)
+		case []any:
+			out[k] = splitCombinedMetadataList(val)
 		default:
 			out[k] = v
 		}
@@ -412,54 +405,43 @@ func SplitCombinedMetadataValues(meta map[string]any) map[string]any {
 	return out
 }
 
-// splitCombinedStringList splits each element on the combined-value delimiter,
-// trims, drops empties, keeps single elements intact, and de-duplicates.
-func splitCombinedStringList(items []string) []string {
-	out := make([]string, 0, len(items))
+func splitCombinedMetadataList(items []any) any {
+	seen := make(map[string]struct{}, len(items))
+	out := make([]any, 0, len(items))
+	allStrings := true
+	add := func(value any) {
+		// A numeric value and its string representation are distinct filters.
+		key := fmt.Sprintf("%T:%v", value, value)
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = struct{}{}
+			out = append(out, value)
+		}
+	}
 	for _, item := range items {
-		if item == "" {
+		text, ok := item.(string)
+		if !ok {
+			allStrings = false
+			add(item)
 			continue
 		}
-		parts := combinedValueDelim.Split(strings.TrimSpace(item), -1)
-		got := false
-		for _, p := range parts {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
+		hasParts := false
+		for _, part := range combinedValueDelim.Split(text, -1) {
+			if part = strings.TrimSpace(part); part != "" {
+				add(part)
+				hasParts = true
 			}
-			out = append(out, p)
-			got = true
 		}
-		if !got {
-			out = append(out, item)
+		if !hasParts {
+			add(text)
 		}
 	}
-	return dedupeMetaStrings(out)
-}
-
-// toStringSlice converts a []any to []string when every element is a string,
-// reporting allStr=false otherwise.
-func toStringSlice(val []any) ([]string, bool) {
-	strs := make([]string, 0, len(val))
-	for _, e := range val {
-		s, ok := e.(string)
-		if !ok {
-			return nil, false
-		}
-		strs = append(strs, s)
+	if !allStrings {
+		return out
 	}
-	return strs, true
-}
-
-// dedupeMetaStrings removes duplicates while preserving order.
-func dedupeMetaStrings(input []string) []string {
-	seen := make(map[string]struct{}, len(input))
-	out := make([]string, 0, len(input))
-	for _, s := range input {
-		if _, ok := seen[s]; !ok {
-			seen[s] = struct{}{}
-			out = append(out, s)
-		}
+	// The ingestion path consumes homogeneous string fields as []string.
+	stringsOnly := make([]string, len(out))
+	for i, item := range out {
+		stringsOnly[i] = item.(string)
 	}
-	return out
+	return stringsOnly
 }

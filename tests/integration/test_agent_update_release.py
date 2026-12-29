@@ -79,6 +79,46 @@ def test_agent_title_unique_per_owner_and_category(release_api: dict[str, Any]) 
         assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.user_id.in_(env["owners"]))) == 4
 
 
+def test_compiler_draft_rejects_retired_sources_and_requires_selection_to_publish(release_api: dict[str, Any]) -> None:
+    env = release_api
+    url = f"{env['base']}/api/v1/agents"
+    client = env["client"]
+    template = json.loads(Path("agent/templates/compiler.json").read_text(encoding="utf-8"))
+    dsl = template["dsl"]
+    key = "Compiler:KnownSwiftLions"
+    params = dsl["components"][key]["obj"]
+    mirror = next(n for n in dsl["graph"]["nodes"] if n["id"] == key)["data"]
+    legacy = {"compilation_template_group_ids": ["one", "two"]}
+    selected = {"builtin_compiler_id": "knowledge_graph"}
+    payload = {"title": "Compiler", "canvas_category": "dataflow_canvas", "dsl": dsl}
+    params["params"] = mirror["form"] = legacy
+    invalid = client.post(url, json=payload, timeout=30).json()
+    assert invalid["retcode"] != 0 and "Compiler selection" in invalid["retmsg"]
+    params["params"] = mirror["form"] = {}
+    created = client.post(url, json=payload, timeout=30).json()
+    assert created["retcode"] == 0, created
+    identity = created["data"]["id"]
+    endpoint = f"{url}/{identity}"
+    assert client.put(endpoint, json={"release": True}, timeout=30).json()["retcode"] != 0
+    params["params"] = selected
+    for incompatible in (legacy, {}, {"compilation_template_id": "other"}):
+        mirror["form"] = incompatible
+        assert client.put(endpoint, json={"dsl": dsl}, timeout=30).json()["retcode"] != 0
+    with Session(env["engine"]) as db:
+        current = db.get(UserCanvas, identity)
+        assert current.dsl["components"][key]["obj"]["params"] == {} and not current.release
+        assert not db.scalars(sa.select(UserCanvasVersion).filter_by(user_canvas_id=identity, release=True)).all()
+        current.dsl = {"components": {key: {"obj": {"component_name": "Compiler", "params": legacy}}}}
+        db.commit()
+    assert client.put(endpoint, json={"release": True}, timeout=30).json()["retcode"] != 0
+    mirror["form"] = selected
+    assert client.put(endpoint, json={"dsl": dsl, "release": True}, timeout=30).json()["retcode"] == 0
+    with Session(env["engine"]) as db:
+        current = db.get(UserCanvas, identity)
+        assert current.release and current.dsl["components"][key]["obj"]["params"] == selected
+        assert db.scalars(sa.select(UserCanvasVersion).filter_by(user_canvas_id=identity, release=True)).one().dsl == current.dsl
+
+
 def test_same_dsl_renames_draft_without_mutating_published_history(release_api: dict[str, Any]) -> None:
     env = release_api
     url = f"{env['base']}/api/v1/agents"
