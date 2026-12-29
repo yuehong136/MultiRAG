@@ -76,8 +76,12 @@ def test_http_keep_clear_apply_reset_cancel_and_canonical_contracts(ingest_api: 
     assert post(env, [env["a"]], 2)["code"] == 102
     assert post(env, [env["a"]], 0)["code"] == 0
     assert snapshot(env)["index"] == before["index"]
-    with env["engine"].begin() as db:
+    with Session(env["engine"]) as db:
         db.execute(sa.update(Document).where(Document.id == env["a"]).values(process_duration=42))
+        kb = db.get_one(Knowledgebase, env["kb"])
+        # A stale nested template must never be resolved or copied to a document.
+        kb.parser_config = {**kb.parser_config, "ext": {"compilation_template_group_id": ["missing-group"]}}
+        db.commit()
     assert post(env, [env["a"]], 1, delete=True, apply_kb=True)["code"] == 0
     queued = tasks(env, env["a"])
     assert len(queued) == 1 and queued[0]["progress"] == 0
