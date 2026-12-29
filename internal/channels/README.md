@@ -34,6 +34,9 @@
 | `wecom` 应用 | `connection_type="webhook"`、`corp_id`、`agent_id`、`secret`、`token`、`aes_key`，可选 `webhook_port` | 仅监听回环地址，默认 `127.0.0.1:3002`。由受控 HTTPS 代理转发 `/wecom/{binding_id}/callback`，不要记录查询串或请求体 |
 | `qqbot` | `app_id`、`client_secret` | 开通对应私聊、群或频道事件。仅接收经认证的 Gateway 消息 |
 | `feishu` | `app_id`、`app_secret`，可选 `domain` 和 `timeout_secs` | 自建应用启用长连接，订阅 `im.message.receive_v1`。域名选 `feishu`（默认）或 `lark`。超时范围 1 至 600 秒，默认 30 秒 |
+| `line` | `channel_id`、`channel_secret`、`access_token`，可选 `allowed_user_ids`、`webhook_port`、`timeout_secs` | 默认监听 `127.0.0.1:3001`。通过受控 HTTPS 代理原样转发 `POST /line/{binding_id}/webhook` 和签名头 `X-Line-Signature`。代理不得记录请求体或凭据 |
+
+LINE 的外层 `channel_id` 是本站绑定 ID，`credential.channel_id` 是 LINE 应用 ID。同一端口可为不同绑定提供回调。可填最多 1000 个 `allowed_user_ids` 限制发件人，空列表允许所有符合私聊策略的发件人。端口和超时用整数，超时范围 1 至 600 秒，默认 30 秒。回调正文最多 1 MiB，每次最多 100 个事件。队列满时返回 503，可由提供方重投。每次处理只在内存中保留当前消息的回复令牌。发送前令牌缺失或接收已满两分钟时使用 Push。长答案按每组最多五段发送，首组之后使用 Push。请求失败不改用其他方式重投。此独立入口与 Python 的托管回调分别部署，不能共用账号。
 
 文件由持锁的机器人进程在接管时读取。重复登记的绑定或机器人会一起被过滤。缺失或未匹配的授权显示 waiting，单账号配置错误不会阻止其他账号启动。每个供应商账号仅绑定一个 Dialog，也不要在其他系统同时接入。文件修改、凭据轮换或重新绑定后，更新所有副本并重启。移除环境变量后重启可关闭机器人功能。密钥和供应商地址不能通过公开 API 指定。不要将私有文件提交到版本库。
 
@@ -47,4 +50,4 @@
 
 每个绑定代次下的外部聊天单独保存问答。同一聊天内按消息 ID 去重，已处理的 Telegram 消息再编辑不会产生第二份答案。成功提交的事件重放不会再次调用模型或发送。发送结果不确定时不自动重发，避免重复投递。上游断开、进程崩溃和内存事件队列溢出仍可能丢失尚未落库的消息。退出时等待在途工作取消和网关关闭，保留专用目录中的凭据。旧代次按运维策略离线清理。此接入只执行已绑定的 Dialog 文本对话，生产托管渠道、Canvas、身份映射和交互卡片仍由 Python 处理。
 
-`TestWhatsAppGatewayPairingDeliveryAndShutdown` 在 `whatsapp` 构建标签下使用受控网关，须先安装上面的依赖。`TestChatChannelServiceOnPythonSchema/StandaloneWhatsApp` 在 CI 专用 PostgreSQL 中单独建 schema，验证七种渠道的授权、消息重送、会话读回、所有者撤权和清理。其中企业微信用临时回环监听验证真实启动、数据库锁竞争和释放。其他供应商测试使用受控 HTTP、WebSocket 或 SDK 对端，未连接真实租户。
+`TestWhatsAppGatewayPairingDeliveryAndShutdown` 在 `whatsapp` 构建标签下使用受控网关，须先安装上面的依赖。`TestChatChannelServiceOnPythonSchema/StandaloneWhatsApp` 在 CI 专用 PostgreSQL 中单独建 schema，验证八种渠道的授权、消息重送、会话读回、所有者撤权和清理。其中企业微信和 LINE 用临时回环监听验证真实启动、数据库锁竞争和释放。其他供应商测试使用受控 HTTP、WebSocket 或 SDK 对端，未连接真实租户。
