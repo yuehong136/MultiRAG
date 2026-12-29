@@ -47,7 +47,7 @@ type deleteLiveObjects struct {
 
 func deleteObjectID(bucket, key string) string { return bucket + "\x00" + key }
 
-func (s *deleteLiveObjects) RemoveContext(ctx context.Context, bucket, key string, _ ...string) error {
+func (s *deleteLiveObjects) Remove(ctx context.Context, bucket, key string, _ ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -790,7 +790,7 @@ func TestDocumentDeleteLiveMinioStorage(t *testing.T) {
 		t.Fatal("real MinIO storage unavailable")
 	}
 	for _, key := range keys {
-		if err := store.Put(f.kb, key, []byte("owned deletion "+key)); err != nil {
+		if err := store.Put(t.Context(), f.kb, key, []byte("owned deletion "+key)); err != nil {
 			t.Fatal("owned object creation failed")
 		}
 		if _, err := reader.StatObject(context.Background(), f.kb, key, minio.StatObjectOptions{}); err != nil {

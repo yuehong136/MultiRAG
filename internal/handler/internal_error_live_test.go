@@ -68,7 +68,7 @@ type failingHandlerStorage struct {
 	storage.Storage
 }
 
-func (s *failingHandlerStorage) Get(string, string, ...string) ([]byte, error) {
+func (s *failingHandlerStorage) Get(context.Context, string, string, ...string) ([]byte, error) {
 	return nil, controlledHandlerFailure
 }
 
@@ -119,7 +119,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []byte("unchanged controlled object")
-	if err := f.Store.Put(fileID, location, want); err != nil {
+	if err := f.Store.Put(t.Context(), fileID, location, want); err != nil {
 		t.Fatal(err)
 	}
 	f.ReadObject(t, fileID, location, want)

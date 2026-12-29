@@ -121,7 +121,7 @@ func TestAdminStorageCommands(t *testing.T) {
 	storage.GetStorageFactory().SetStorage(store)
 	defer storage.CloseStorage()
 	for bucket, key := range map[string]string{"private": "a/nested", "private2": "foreign"} {
-		if err = store.Put(bucket, key, []byte("x")); err != nil {
+		if err = store.Put(t.Context(), bucket, key, []byte("x")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -220,7 +220,7 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put("private", "canary", []byte("stable")); err != nil {
+	if err := f.Store.Put(t.Context(), "private", "canary", []byte("stable")); err != nil {
 		t.Fatal(err)
 	}
 	before := f.ObjectKeys(t)
@@ -282,7 +282,7 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 			t.Fatal("create S3 probe")
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		ok := probe.Probe(ctx)
+		ok := probe.Health(ctx)
 		cancel()
 		_ = probe.Close()
 		if ok != tc.ok {
@@ -413,10 +413,10 @@ func TestS3ProbeUsesHeadAndStopsOnCancellation(t *testing.T) {
 	defer store.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if store.Probe(ctx) || calls.Load() != 0 {
+	if store.Health(ctx) || calls.Load() != 0 {
 		t.Fatal("cancelled probe was sent")
 	}
-	if store.Probe(t.Context()) || calls.Load() != 1 {
+	if store.Health(t.Context()) || calls.Load() != 1 {
 		t.Fatalf("transient response retried or accepted, calls=%d", calls.Load())
 	}
 }

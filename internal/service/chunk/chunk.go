@@ -934,7 +934,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				chunkData["available_int"] = available
 			}
 		}
-		var store chunkImageStore
+		var store storage.Storage
 		var oldImage []byte
 		var imageAttempted, indexAttempted bool
 		defer func() {
@@ -962,8 +962,8 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				if oldImage != nil {
 					rollbackErr = putVerifiedChunkImage(cleanup, store, kb.ID, chunkID, oldImage)
 				} else {
-					rollbackErr = store.RemoveContext(cleanup, kb.ID, chunkID)
-					present, checkErr := store.ObjectExistsContext(cleanup, kb.ID, chunkID)
+					rollbackErr = store.Remove(cleanup, kb.ID, chunkID)
+					present, checkErr := store.ObjectExists(cleanup, kb.ID, chunkID)
 					if checkErr != nil || present {
 						rollbackErr = errors.Join(rollbackErr, errors.New("unconfirmed image removal"), checkErr)
 					}
@@ -974,11 +974,11 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 			}
 		}()
 		if imageBinary != nil {
-			store, ok = storage.GetStorageFactory().GetStorage().(chunkImageStore)
-			if !ok {
+			store = storage.GetStorageFactory().GetStorage()
+			if store == nil {
 				return errors.New("image storage verification unavailable")
 			}
-			present, err := store.ObjectExistsContext(ctx, kb.ID, chunkID)
+			present, err := store.ObjectExists(ctx, kb.ID, chunkID)
 			if err != nil {
 				return err
 			}
@@ -986,7 +986,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				if previous == nil || previous["img_id"] != kb.ID+"-"+chunkID {
 					return errors.New("unassociated image object already exists")
 				}
-				oldImage, err = store.GetContext(ctx, kb.ID, chunkID)
+				oldImage, err = store.Get(ctx, kb.ID, chunkID)
 				if err != nil || len(oldImage) == 0 {
 					return errors.New("unable to read previous image")
 				}
@@ -1198,18 +1198,11 @@ func (s *ChunkService) incrementChunkStats(tx *gorm.DB, docID, kbID string, toke
 	return nil
 }
 
-type chunkImageStore interface {
-	storage.Storage
-	storage.ContextReader
-	ObjectExistsContext(context.Context, string, string) (bool, error)
-	RemoveContext(context.Context, string, string, ...string) error
-}
-
-func putVerifiedChunkImage(ctx context.Context, store chunkImageStore, bucket, key string, data []byte) error {
-	if err := store.Put(bucket, key, data); err != nil {
+func putVerifiedChunkImage(ctx context.Context, store storage.Storage, bucket, key string, data []byte) error {
+	if err := store.Put(ctx, bucket, key, data); err != nil {
 		return err
 	}
-	observed, err := store.GetContext(ctx, bucket, key)
+	observed, err := store.Get(ctx, bucket, key)
 	if err != nil || !bytes.Equal(data, observed) {
 		return errors.New("chunk image write could not be verified")
 	}

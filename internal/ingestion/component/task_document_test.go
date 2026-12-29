@@ -31,7 +31,7 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	if err := db.Create(doc).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := ms.Put("kb", location, []byte("authorized text")); err != nil {
+	if err := ms.Put(t.Context(), "kb", location, []byte("authorized text")); err != nil {
 		t.Fatal(err)
 	}
 	var calls int

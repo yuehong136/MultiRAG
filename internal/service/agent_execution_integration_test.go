@@ -1224,7 +1224,7 @@ func TestAgentExecutionIntegrationSearchToDocument(t *testing.T) {
 			t.Fatalf("missing retrieval payload: %v", frame)
 		}
 	}
-	payload, err := store.Get(f.owner, docID)
+	payload, err := store.Get(t.Context(), f.owner, docID)
 	if err != nil || !strings.Contains(string(payload), "source text") || strings.Contains(string(payload), "unused") {
 		t.Fatalf("stored text: %q err=%v", payload, err)
 	}

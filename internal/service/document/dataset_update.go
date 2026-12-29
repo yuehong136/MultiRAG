@@ -854,12 +854,11 @@ func (s *DocumentService) deleteChunkImages(ctx context.Context, tx *gorm.DB, cl
 	if err != nil {
 		return err
 	}
-	remover, ok := cleanup.objects.(ContextRemover)
-	if len(available) > 0 && !ok {
+	if len(available) > 0 && cleanup.objects == nil {
 		return errors.New("Chunk image storage unavailable.")
 	}
 	for _, obj := range available {
-		err := remover.RemoveContext(ctx, obj.bucket, obj.key, kb.TenantID)
+		err := cleanup.objects.Remove(ctx, obj.bucket, obj.key, kb.TenantID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrBucketNotFound) {
 			return err
 		}

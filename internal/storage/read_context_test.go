@@ -67,9 +67,9 @@ func TestStorageContextReadCancellationClosesBody(t *testing.T) {
 				case "oss":
 					store = &OSSStorage{client: awsClient, bucket: "physical", prefixPath: prefix}
 				}
-				reader := ForRuntimeUploads(store).(ContextReader)
+				reader := ForRuntimeUploads(store)
 				done := make(chan error, 1)
-				go func() { _, err := reader.GetContext(ctx, "alice-downloads", "object"); done <- err }()
+				go func() { _, err := reader.Get(ctx, "alice-downloads", "object"); done <- err }()
 				select {
 				case <-entered:
 				case <-time.After(2 * time.Second):
@@ -90,7 +90,7 @@ func TestStorageContextReadCancellationClosesBody(t *testing.T) {
 					t.Fatal("read body was not closed")
 				}
 				previous := calls
-				if _, err := reader.GetContext(ctx, "alice-downloads", "object"); !errors.Is(err, context.Canceled) {
+				if _, err := reader.Get(ctx, "alice-downloads", "object"); !errors.Is(err, context.Canceled) {
 					t.Fatal(err)
 				}
 				if previous != calls {
@@ -113,7 +113,7 @@ func TestStorageContextReadAbsenceAndEmpty(t *testing.T) {
 					return &http.Response{StatusCode: status, Status: http.StatusText(status), Request: r, Header: http.Header{"Last-Modified": {"Mon, 02 Jan 2006 15:04:05 GMT"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 				})
 				awsClient := s3.New(s3.Options{BaseEndpoint: aws.String("http://storage.invalid"), Region: "us-east-1", UsePathStyle: true, RetryMaxAttempts: 1, Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""), HTTPClient: &http.Client{Transport: transport}})
-				var reader ContextReader
+				var reader Storage
 				switch kind {
 				case "minio":
 					client, err := minio.New("storage.invalid", &minio.Options{Region: "us-east-1", Transport: transport})
@@ -126,7 +126,7 @@ func TestStorageContextReadAbsenceAndEmpty(t *testing.T) {
 				case "oss":
 					reader = &OSSStorage{client: awsClient}
 				}
-				blob, err := reader.GetContext(t.Context(), "bucket", "object")
+				blob, err := reader.Get(t.Context(), "bucket", "object")
 				if status == 200 {
 					if err != nil || len(blob) != 0 {
 						t.Fatal(blob, err)

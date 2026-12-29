@@ -423,14 +423,13 @@ func storeAgentAttachment(ctx context.Context, docID string, payload []byte) (bo
 		return false, err
 	}
 	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
-	reader, ok := store.(storage.ContextReader)
-	if !ok {
+	if store == nil {
 		return false, errors.New("attachment storage unavailable")
 	}
-	err := store.Put(userID, docID, payload)
+	err := store.Put(ctx, userID, docID, payload)
 	if err == nil {
 		var actual []byte
-		actual, err = reader.GetContext(ctx, userID, docID)
+		actual, err = store.Get(ctx, userID, docID)
 		if err == nil && !bytes.Equal(actual, payload) {
 			err = errors.New("stored attachment differs from generated document")
 		}
@@ -439,7 +438,9 @@ func storeAgentAttachment(ctx context.Context, docID string, payload []byte) (bo
 		err = ctx.Err()
 	}
 	if err != nil {
-		return false, errors.Join(err, store.Remove(userID, docID))
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return false, errors.Join(err, store.Remove(cleanup, userID, docID))
 	}
 	return true, nil
 }

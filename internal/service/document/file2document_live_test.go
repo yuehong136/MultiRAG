@@ -59,7 +59,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(folder, location, []byte("abc")); err != nil {
+	if err := f.Store.Put(t.Context(), folder, location, []byte("abc")); err != nil {
 		t.Fatal(err)
 	}
 	index := &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{}}
@@ -238,7 +238,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.DB.Model(&entity.Knowledgebase{}).Where("id=?", a).Update("doc_num", 1)
-	if err := f.Store.Put(a, sourceLocation, []byte("xyz")); err != nil {
+	if err := f.Store.Put(t.Context(), a, sourceLocation, []byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
 	keys := f.ObjectKeys(t)
@@ -316,7 +316,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.DB.Model(&entity.Knowledgebase{}).Where("id=?", a).Update("doc_num", 3)
-	if err := f.Store.Put(a, sharedLocation, []byte("def")); err != nil {
+	if err := f.Store.Put(t.Context(), a, sharedLocation, []byte("def")); err != nil {
 		t.Fatal(err)
 	}
 	if err := link([]string{sharedFile}, []string{b}, "replace"); err != nil {
@@ -364,7 +364,7 @@ func TestFileLinkReplaceSerializesRetirement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(root, location, []byte("abc")); err != nil {
+	if err := f.Store.Put(t.Context(), root, location, []byte("abc")); err != nil {
 		t.Fatal(err)
 	}
 	index := &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{}}

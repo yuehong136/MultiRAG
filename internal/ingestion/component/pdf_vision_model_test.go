@@ -58,7 +58,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 	defer fixture.Close()
 	name, location, status := "input.pdf", "saved", "1"
 	doc := &entity.Document{ID: "doc", KbID: "kb", Name: &name, Location: &location, Status: &status, ParserConfig: entity.JSONMap{}}
-	if err := st.Put("kb", location, testpdf.Build("Authorized page")); err != nil {
+	if err := st.Put(t.Context(), "kb", location, testpdf.Build("Authorized page")); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []any{

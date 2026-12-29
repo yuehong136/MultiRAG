@@ -2,8 +2,8 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -11,13 +11,7 @@ import (
 	"github.com/minio/minio-go/v7"
 )
 
-// ContextReader reads the exact registered object with cancellation and a bound
-// on the entire body read. Implementations must close bodies before returning.
-type ContextReader interface {
-	GetContext(context.Context, string, string, ...string) ([]byte, error)
-}
-
-func (m *MinioStorage) GetContext(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
+func (m *MinioStorage) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -27,30 +21,34 @@ func (m *MinioStorage) GetContext(ctx context.Context, bucket, key string, _ ...
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	bucket, key = m.resolveBucketAndPath(bucket, key)
-	object, err := m.client.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
-	if err != nil {
-		return nil, readMinioError(err)
-	}
-	defer object.Close()
-	data, err := io.ReadAll(object)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, readMinioError(err)
-	}
-	return data, nil
+	var data []byte
+	err := retryStorage(ctx, 2, func() error {
+		object, err := m.client.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
+		if err != nil {
+			return readMinioError(err)
+		}
+		data, err = readObjectBody(ctx, object)
+		if err != nil {
+			return readMinioError(err)
+		}
+		return nil
+	})
+	return data, err
 }
 
 func readMinioError(err error) error {
-	switch minio.ToErrorResponse(err).Code {
+	var response minio.ErrorResponse
+	if !errors.As(err, &response) {
+		return err
+	}
+	switch response.Code {
 	case "NoSuchKey", "NoSuchObject", "NoSuchBucket", "NotFound":
 		return ErrNotFound
 	}
 	return err
 }
 
-func readS3Context(ctx context.Context, client *s3.Client, bucket, key string) ([]byte, error) {
+func readS3Object(ctx context.Context, client *s3.Client, bucket, key string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -59,32 +57,32 @@ func readS3Context(ctx context.Context, client *s3.Client, bucket, key string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	object, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-	if err != nil {
-		if isObjectNotFound(err) {
-			return nil, ErrNotFound
+	var data []byte
+	err := retryStorage(ctx, 2, func() error {
+		object, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		if err != nil {
+			if isObjectNotFound(err) {
+				return ErrNotFound
+			}
+			return err
 		}
-		return nil, err
-	}
-	defer object.Body.Close()
-	data, err := io.ReadAll(object.Body)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
+		data, err = readObjectBody(ctx, object.Body)
+		return err
+	})
 	return data, err
 }
 
-func (s *S3Storage) GetContext(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
+func (s *S3Storage) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
 	if s == nil {
 		return nil, fmt.Errorf("storage is not initialized")
 	}
 	bucket, key = s.resolveBucketAndPath(bucket, key)
-	return readS3Context(ctx, s.client, bucket, key)
+	return readS3Object(ctx, s.client, bucket, key)
 }
-func (o *OSSStorage) GetContext(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
+func (o *OSSStorage) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
 	if o == nil {
 		return nil, fmt.Errorf("storage is not initialized")
 	}
 	bucket, key = o.resolveBucketAndPath(bucket, key)
-	return readS3Context(ctx, o.client, bucket, key)
+	return readS3Object(ctx, o.client, bucket, key)
 }

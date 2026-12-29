@@ -53,12 +53,12 @@ type after53ImageStore struct {
 	fail  bool
 }
 
-func (s *after53ImageStore) Get(bucket, key string, tenant ...string) ([]byte, error) {
+func (s *after53ImageStore) Get(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
 	s.reads.Add(1)
 	if s.fail {
 		return nil, fmt.Errorf("controlled storage failure")
 	}
-	return s.Storage.Get(bucket, key, tenant...)
+	return s.Storage.Get(ctx, bucket, key, tenant...)
 }
 
 type after53ImageIndex struct {

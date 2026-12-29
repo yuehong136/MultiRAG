@@ -138,7 +138,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(source, name, []byte("payload")); err != nil {
+	if err := f.Store.Put(t.Context(), source, name, []byte("payload")); err != nil {
 		t.Fatal(err)
 	}
 	check := func(title, parent, key string) {
@@ -194,7 +194,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 		t.Fatal(msg)
 	}
 	check("moved.txt", destination, "moved.txt")
-	if f.Store.ObjExist(source, name) {
+	if f.Store.ObjExist(t.Context(), source, name) {
 		t.Fatal("unexpected old object")
 	}
 }
@@ -222,16 +222,16 @@ type cancelAfterStorage struct {
 	cancel context.CancelFunc
 }
 
-func (s cancelAfterStorage) Put(bucket, key string, data []byte, tenant ...string) error {
-	err := s.Storage.Put(bucket, key, data, tenant...)
+func (s cancelAfterStorage) Put(ctx context.Context, bucket, key string, data []byte, tenant ...string) error {
+	err := s.Storage.Put(ctx, bucket, key, data, tenant...)
 	if err == nil {
 		s.cancel()
 	}
 	return err
 }
 
-func (s cancelAfterStorage) Move(from, key, to, name string) bool {
-	ok := s.Storage.Move(from, key, to, name)
+func (s cancelAfterStorage) Move(ctx context.Context, from, key, to, name string) bool {
+	ok := s.Storage.Move(ctx, from, key, to, name)
 	if ok {
 		s.cancel()
 	}
@@ -294,7 +294,7 @@ func TestFileCancelAfterStorageWrite(t *testing.T) {
 	if ok, msg := svc.MoveFiles(moveCtx, f.Prefix, []string{id}, dst, ""); !ok || moveCtx.Err() == nil {
 		t.Fatalf("move during cancellation: %s canceled=%v", msg, moveCtx.Err())
 	}
-	if verify(dst) != id || f.Store.ObjExist(src, name) {
+	if verify(dst) != id || f.Store.ObjExist(t.Context(), src, name) {
 		t.Fatal("move left stale metadata or source object")
 	}
 }

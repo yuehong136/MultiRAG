@@ -61,7 +61,7 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 	}
 	raw := []byte("document contents")
 	for k, b := range map[string][]byte{key: raster.Bytes(), name: raw} {
-		if err := f.Store.Put(kb, k, b); err != nil {
+		if err := f.Store.Put(t.Context(), kb, k, b); err != nil {
 			t.Fatal(err)
 		}
 	}

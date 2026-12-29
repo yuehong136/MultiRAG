@@ -74,6 +74,32 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 		t.Fatalf("terminal ids = %v, want [Tokenizer:LegalReadersDecide]", terminalIDs)
 	}
 
+	// The shipped template coalesces short paragraphs under its token budget.
+	// Switching only the mode must turn the same delimiters into hard splits.
+	t.Run("token budget", func(t *testing.T) {
+		runGeneralTemplate(t, templateBytes, terminalIDs[0], []string{"Alpha paragraph.\nBeta paragraph."})
+	})
+	t.Run("explicit delimiter", func(t *testing.T) {
+		var tpl map[string]any
+		if err := json.Unmarshal(templateBytes, &tpl); err != nil {
+			t.Fatal(err)
+		}
+		nodes := tpl["dsl"].(map[string]any)["components"].(map[string]any)
+		params := nodes["TokenChunker:SixApplesFall"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+		if params["delimiter_mode"] != "token_size" {
+			t.Fatalf("unexpected default: %v", params["delimiter_mode"])
+		}
+		params["delimiter_mode"] = "delimiter"
+		hard, err := json.Marshal(tpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runGeneralTemplate(t, hard, terminalIDs[0], []string{"Alpha paragraph.", "Beta paragraph."})
+	})
+}
+
+func runGeneralTemplate(t *testing.T, templateBytes []byte, terminalID string, wantChunkTexts []string) {
+	t.Helper()
 	mem := withRealTemplateDeps(t)
 	const (
 		bucket   = "test-bucket"
@@ -88,13 +114,13 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 	attachFixedEmbedderFactory(t, pipe)
-	out, err := pipe.Run(context.Background(), map[string]any{
+	out, err := pipe.Run(t.Context(), map[string]any{
 		"doc_id": docID,
 	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
+	payload := terminalPayloadFromRunOutput(t, out, terminalID)
 
 	if got := payload["output_format"]; got != "chunks" {
 		t.Fatalf("output_format = %v, want chunks", got)
@@ -103,7 +129,6 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
 	}
-	wantChunkTexts := []string{"Alpha paragraph.", "Beta paragraph."}
 	if len(chunks) != len(wantChunkTexts) {
 		t.Fatalf("len(chunks) = %d, want %d", len(chunks), len(wantChunkTexts))
 	}
@@ -881,7 +906,7 @@ func seedTemplateDocument(t *testing.T, stg storage.Storage, name, bucket, path,
 }
 func seedTemplateDocumentBytes(t *testing.T, stg storage.Storage, name, bucket, path string, content []byte) string {
 	t.Helper()
-	if err := stg.Put(bucket, path, content); err != nil {
+	if err := stg.Put(t.Context(), bucket, path, content); err != nil {
 		t.Fatalf("seed storage: %v", err)
 	}
 	if registerTemplateDocumentRef == nil {

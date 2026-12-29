@@ -71,11 +71,10 @@ func (s *AttachmentService) toUploadInfoResponse(userID, name, media string, dat
 
 func (s *AttachmentService) storeUploadInfoBlob(ctx context.Context, userID string, prepared []preparedAgentUpload) ([]AgentUploadDescriptor, error) {
 	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
-	checker, ok := store.(AgentUploadObjectChecker)
-	if !ok || store == nil {
+	if store == nil {
 		return nil, errors.New("runtime upload storage is unavailable")
 	}
-	return storePreparedUploads(ctx, userID, store, checker, prepared)
+	return storePreparedUploads(ctx, userID, store, prepared)
 }
 
 func readUploadInfoData(r io.Reader) ([]byte, error) {

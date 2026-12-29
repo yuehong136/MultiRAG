@@ -170,7 +170,7 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 	bucket := f.owner + "-downloads"
 	id := utility.GenerateUUID()
 	for _, key := range []string{id, id + ".upload.json"} {
-		if err := f.Store.Put(bucket, key, []byte(key)); err != nil {
+		if err := f.Store.Put(t.Context(), bucket, key, []byte(key)); err != nil {
 			t.Fatal(err)
 		}
 	}

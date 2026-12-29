@@ -96,10 +96,6 @@ type documentCancelReceipt struct {
 
 type documentDeleteObject struct{ bucket, key string }
 
-type ContextRemover interface {
-	RemoveContext(context.Context, string, string, ...string) error
-}
-
 func normalizedDocumentDeleteIDs(ids []string, deleteAll bool) ([]string, error) {
 	if deleteAll {
 		if ids != nil {
@@ -530,15 +526,14 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 			return err
 		}
 		if len(objects) > 0 {
-			remover, ok := s.objects.(ContextRemover)
-			if !ok {
-				return errors.New("context-aware object deletion unavailable")
+			if s.objects == nil {
+				return errors.New("object storage unavailable")
 			}
 			for _, object := range objects {
 				if err := lease.Check(ctx); err != nil {
 					return err
 				}
-				if err := remover.RemoveContext(ctx, object.bucket, object.key, kb.TenantID); err != nil && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrBucketNotFound) {
+				if err := s.objects.Remove(ctx, object.bucket, object.key, kb.TenantID); err != nil && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrBucketNotFound) {
 					return err
 				}
 			}

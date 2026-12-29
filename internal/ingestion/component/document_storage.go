@@ -58,24 +58,14 @@ func FetchBinary(ctx context.Context, db *gorm.DB, bucket, path string) ([]byte,
 		return nil, fmt.Errorf("no storage backend registered")
 	}
 
-	type result struct {
-		data []byte
-		err  error
+	data, err := stg.Get(ctx, bucket, path)
+	if err != nil {
+		return nil, fmt.Errorf("storage.Get(%q, %q): %w", bucket, path, err)
 	}
-	done := make(chan result, 1)
-	go func() {
-		data, err := stg.Get(bucket, path)
-		done <- result{data: data, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case r := <-done:
-		if r.err != nil {
-			return nil, fmt.Errorf("storage.Get(%q, %q): %w", bucket, path, r.err)
-		}
-		return r.data, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	return data, nil
 }
 
 func resolveStorage() storage.Storage {

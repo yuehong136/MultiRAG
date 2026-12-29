@@ -207,7 +207,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	id := strings.Repeat("a", 32)
 	raw, _ := json.Marshal(service.AgentUploadDescriptor{ID: id, CreatedBy: owner, Name: "active.html", Size: 3, Extension: "html", MIMEType: "text/html", CreatedAt: 1})
 	for key, data := range map[string][]byte{id: []byte("abc"), id + ".upload.json": raw} {
-		if err := f.Store.Put(owner+"-downloads", key, data); err != nil {
+		if err := f.Store.Put(t.Context(), owner+"-downloads", key, data); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -541,7 +541,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(root, location, []byte("xyz")); err != nil {
+	if err := f.Store.Put(t.Context(), root, location, []byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
 	jsonRequest("POST", "/api/v1/files/link-to-datasets?mode=add", owner, map[string]any{"file_ids": []string{file}, "kb_ids": []string{kb}}, common.CodeSuccess, true)

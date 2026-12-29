@@ -36,7 +36,7 @@ func TestFileLinkDefaultAddsWithoutReplacing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(root, location, []byte("xyz")); err != nil {
+	if err := f.Store.Put(t.Context(), root, location, []byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
 	handler := NewFileHandler(filesvc.NewFileService(), nil)

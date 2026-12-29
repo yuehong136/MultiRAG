@@ -1060,11 +1060,10 @@ func (s *ChatSessionService) removeSessionUploadFiles(tx *gorm.DB, owner string,
 		return nil
 	}
 	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
-	checker, ok := store.(AgentUploadObjectChecker)
-	if !ok {
+	if store == nil {
 		return ErrAgentUploadCleanup
 	}
-	return compensateAgentUploads(tx.Statement.Context, store, checker, owner+"-downloads", remove, nil)
+	return compensateAgentUploads(tx.Statement.Context, store, owner+"-downloads", remove, nil)
 }
 
 type chunkPagerankAdjuster interface {

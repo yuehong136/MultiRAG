@@ -3,6 +3,7 @@ package handler_test
 import (
 	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
+	"time"
 
 	"bytes"
 	"context"
@@ -224,17 +225,19 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"page-image", "chunk-two", name} {
-		if err := objects.Put(kb, key, []byte("image or source")); err != nil {
+		if err := objects.Put(t.Context(), kb, key, []byte("image or source")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
 		for _, key := range []string{"page-image", "chunk-two", name} {
-			if err := objects.Remove(kb, key); err != nil {
+			if err := objects.Remove(cleanup, kb, key); err != nil {
 				t.Error(err)
 			}
 		}
-		if err := objects.RemoveBucket(kb); err != nil {
+		if err := objects.RemoveBucket(cleanup, kb); err != nil {
 			t.Error(err)
 		}
 	})
@@ -384,8 +387,8 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	before = snapshot()
 	patch(`{"parse_type":2,"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	blockIndex(false)
-	bytes, readErr := objects.Get(kb, "page-image")
-	fallback, fallbackErr := objects.Get(kb, "chunk-two")
+	bytes, readErr := objects.Get(t.Context(), kb, "page-image")
+	fallback, fallbackErr := objects.Get(t.Context(), kb, "chunk-two")
 	sqlPreserved := before == snapshot()
 	remaining := len(chunks(doc))
 	imagePreserved := readErr == nil && string(bytes) == "image or source"
@@ -404,7 +407,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	patch(`{"parse_type":2,"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	receipt := fmt.Sprintf("document-reparse-images:%q:%q:%q", f.owner, kb, doc)
 	remainingKeys, err := runtime.SCard(ctx, receipt).Result()
-	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(kb, "page-image") || !objects.ObjExist(kb, "chunk-two") {
+	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(t.Context(), kb, "page-image") || !objects.ObjExist(t.Context(), kb, "chunk-two") {
 		t.Fatal("object rejection lost retry addresses or changed SQL")
 	}
 	f.journal.Event("object-rejection-readback", map[string]any{"remaining_chunks": 0, "remaining_owned_images": 2, "pending_addresses": remainingKeys, "sql_preserved": true})
@@ -420,7 +423,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if err := f.read.QueryRow("SELECT d.parser_id,d.pipeline_id,d.run,d.token_num,d.chunk_num,k.token_num,k.chunk_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&method, &pipeline, &state, &tokens, &count, &kbTokens, &kbCount); err != nil || method != "" || pipeline != "pipeline-one" || state != "0" || tokens != 0 || count != 0 || kbTokens != 10 || kbCount != 6 {
 		t.Fatal("reparse SQL counter/pipeline readback failed", err)
 	}
-	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(kb, "page-image") || objects.ObjExist(kb, "chunk-two") || !objects.ObjExist(kb, name) {
+	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(t.Context(), kb, "page-image") || objects.ObjExist(t.Context(), kb, "chunk-two") || !objects.ObjExist(t.Context(), kb, name) {
 		t.Fatal("index/object cleanup scope mismatch")
 	}
 	if remaining, err := runtime.Exists(ctx, receipt).Result(); err != nil || remaining != 0 {
@@ -517,7 +520,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	// SQL counters may be zero even when the document index contains a row.
 	f.request(t, "PATCH", "/api/v1/datasets/"+kb+"/documents/"+sibling, f.ownerKey, `{"parse_type":1,"parser_id":"qa"}`, 200, 0)
-	if len(chunks(sibling)) != 0 || !objects.ObjExist(kb, name) {
+	if len(chunks(sibling)) != 0 || !objects.ObjExist(t.Context(), kb, name) {
 		t.Fatal("zero-counter reparse left chunks or deleted the sibling source")
 	}
 	if err := f.read.QueryRow("SELECT token_num,chunk_num FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&kbTokens, &kbCount); err != nil || kbTokens != 10 || kbCount != 6 {
@@ -532,12 +535,12 @@ type documentRoutes struct {
 	docs  []string
 }
 
-func (r *documentRoutes) BatchUpdateDocumentMetadatas(_ context.Context, actor, dataset string, selector *docsvc.DocumentMetadataSelector, updates []docsvc.DocumentMetadataUpdate, deletes []docsvc.DocumentMetadataDelete) (*docsvc.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error) {
+func (r *documentRoutes) BatchUpdateDocumentMetadatas(_ context.Context, actor, dataset string, selector *docsvc.MetadataSelector, updates []docsvc.MetadataUpdate, deletes []docsvc.MetadataDelete) (*docsvc.BatchUpdateMetadatasResponse, common.ErrorCode, error) {
 	if dataset != "dataset" || len(updates) != 1 || updates[0].ValueType != "number" || len(deletes) != 1 {
 		return nil, common.CodeDataError, fmt.Errorf("invalid route")
 	}
 	r.actor, r.docs = actor, selector.DocumentIDs
-	return &docsvc.BatchUpdateDocumentMetadatasResponse{Updated: 1, MatchedDocs: 2}, 0, nil
+	return &docsvc.BatchUpdateMetadatasResponse{Updated: 1, MatchedDocs: 2}, 0, nil
 }
 func (r *documentRoutes) UploadDocumentInfos(_ context.Context, actor string, files []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error) {
 	r.actor = actor

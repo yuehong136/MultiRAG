@@ -95,21 +95,6 @@ func after10bbeServer(t *testing.T, j *testsupport.CaseJournal, role string, h h
 	return "http://" + address
 }
 
-type attachmentTestStore struct{ storage.Storage }
-
-func (store attachmentTestStore) GetContext(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return store.Get(bucket, key, tenant...)
-}
-func (store attachmentTestStore) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return store.ObjExist(bucket, key), nil
-}
-
 // TestAfter10bbeAskChatRAGJWTSQL drives the production Router, JWT middleware,
 // real SQL authorization, native query/prompt tokenization, ES adapter, and real
 // embedding/rerank/chat HTTP drivers. Only the external provider/store peers are
@@ -957,7 +942,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		defer mode.Store("success")
 		factory := storage.GetStorageFactory()
 		previous := factory.GetStorage()
-		store := attachmentTestStore{storage.NewMemoryStorage()}
+		store := storage.NewMemoryStorage()
 		factory.SetStorage(store)
 		t.Cleanup(func() { factory.SetStorage(previous) })
 		const bucket = "s-member-downloads"
@@ -969,15 +954,17 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = store.Put(bucket, id, []byte(content)); err != nil {
+			if err = store.Put(t.Context(), bucket, id, []byte(content)); err != nil {
 				t.Fatal(err)
 			}
-			if err = store.Put(bucket, id+".upload.json", b); err != nil {
+			if err = store.Put(t.Context(), bucket, id+".upload.json", b); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+				defer cancel()
 				for _, key := range []string{id, id + ".upload.json"} {
-					if err := store.Remove(bucket, key); err != nil || store.ObjExist(bucket, key) {
+					if err := store.Remove(cleanup, bucket, key); err != nil || store.ObjExist(cleanup, bucket, key) {
 						t.Error("test upload cleanup failed", err)
 					}
 				}
