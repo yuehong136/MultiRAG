@@ -294,7 +294,8 @@ def templates(db: Session = Depends(get_db), user: User = Depends(manager)) -> J
     - 快速复制常用配置
     - 学习Canvas的DSL结构
     """
-    return get_json_result(data=CanvasTemplateService.list_for_tenant(db, user.id))
+    # Binding an active slot is an explicit choice made when creating a copy.
+    return get_json_result(data=[row.to_dict() for row in CanvasTemplateService.list_templates(db)])
 
 
 def _held_by_runs(held: Holding) -> JSONResponse:

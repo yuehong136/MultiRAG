@@ -72,3 +72,44 @@ func TestSeedCanvasTemplatesRetiresOnlyKnownBuiltins(t *testing.T) {
 		t.Fatalf("partial changes %v %v", current, err)
 	}
 }
+
+func TestCanvasBuiltinsDoNotBindModels(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "agent", "templates", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("Missing built-in templates: %v", err)
+	}
+	slots := 0
+	var inspect func(any, string)
+	inspect = func(value any, file string) {
+		switch v := value.(type) {
+		case map[string]any:
+			for key, item := range v {
+				if key == "llm_id" {
+					slots++
+					if item != "" {
+						t.Errorf("%s has a bound model in the catalog", file)
+					}
+				}
+				inspect(item, file)
+			}
+		case []any:
+			for _, item := range v {
+				inspect(item, file)
+			}
+		}
+	}
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := parseCanvasTemplateFile(content)
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		inspect(map[string]any(row.DSL), file)
+	}
+	if slots < 52 {
+		t.Fatalf("Only %d built-in model slots found", slots)
+	}
+}

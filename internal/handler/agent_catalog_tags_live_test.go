@@ -141,7 +141,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		if id == "template-old" {
 			created = 1
 		}
-		if err = db.Create(&entity.CanvasTemplate{ID: id, Title: entity.JSONMap{"zh": "标题", "en": "Title"}, Description: entity.JSONMap{"en": "Description"}, DSL: entity.JSONMap{"nodes": []any{"starter"}}, BaseModel: entity.BaseModel{CreateTime: &created}}).Error; err != nil {
+		if err = db.Create(&entity.CanvasTemplate{ID: id, Title: entity.JSONMap{"zh": "标题", "en": "Title"}, Description: entity.JSONMap{"en": "Description"}, DSL: entity.JSONMap{"nodes": []any{"starter"}, "llm_id": "", "tools": []any{map[string]any{"llm_id": "already-bound"}}}, BaseModel: entity.BaseModel{CreateTime: &created}}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -326,6 +326,10 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		row := rows[i].(map[string]any)
 		if row["id"] != id || row["title"].(map[string]any)["zh"] != "标题" || row["dsl"] == nil {
 			t.Fatal("locale/DSL/order", row)
+		}
+		dsl := row["dsl"].(map[string]any)
+		if dsl["llm_id"] != "" || dsl["tools"].([]any)[0].(map[string]any)["llm_id"] != "already-bound" {
+			t.Fatalf("Template model fields were changed: %+v", dsl)
 		}
 	}
 	before := snapshot("t_ai_user_canvases", "owned")
