@@ -2006,6 +2006,13 @@ class LiteLLMBase(_AsyncToolChat):
         """
         async with AsyncExitStack() as stack:
             options = _move_litellm_provider_body_fields(self.provider, dict(completion_args))
+            # LiteLLM removes nulls when cleaning OpenAI messages. The SDK's
+            # extra body is applied after that pass, preserving the required
+            # assistant content key on tool continuations.
+            if self.prefix in {"openai/", "groq/", "deepinfra/", "nvidia_nim/", "together_ai/", "xai/", "deepseek/", "dashscope/", "moonshot/"} and any(
+                msg.get("role") == "assistant" and msg.get("tool_calls") and "content" in msg and msg["content"] is None for msg in options["messages"]
+            ):
+                options["extra_body"] = {**(options.get("extra_body") or {}), "messages": options["messages"]}
             if self.provider == SupportedLiteLLMProvider.MiniMax:
                 query = options.pop("extra_query", {})
 

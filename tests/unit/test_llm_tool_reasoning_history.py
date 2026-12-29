@@ -83,6 +83,7 @@ def _check_history(requests: list[list[dict[str, Any]]], *, deepseek: bool, fail
     for round_index, expected_reason in [(1, "first reason"), (2, "second reason")]:
         messages = requests[round_index]
         assistant = [message for message in messages if message["role"] == "assistant"][-1]
+        assert assistant["content"] is None
         if deepseek:
             assert assistant["reasoning_content"] == expected_reason
         else:

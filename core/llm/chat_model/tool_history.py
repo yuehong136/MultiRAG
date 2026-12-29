@@ -40,7 +40,7 @@ class ToolHistoryMixin:
             if index is not None:
                 call["index"] = index
             calls.append(call)
-        assistant: dict[str, Any] = {"role": "assistant", "tool_calls": calls}
+        assistant: dict[str, Any] = {"role": "assistant", "content": None, "tool_calls": calls}
         if reasoning_content is not None:
             assistant["reasoning_content"] = reasoning_content
         hist.append(assistant)
