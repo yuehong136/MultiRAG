@@ -162,12 +162,25 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
         # Keep suggestions in the preset view, out of the live inventory.
         if provider_name in {"FunASR", "HuggingFace"}:
             merged.clear()
-        live_ids = provider_name in {"NVIDIA", "Jina", "Tongyi-Qianwen"}
+        live_ids = provider_name in {"Gemini", "NVIDIA", "Jina", "Tongyi-Qianwen"}
         if live_ids:
             # Presets describe capabilities but do not grant access to a model.
             # The live ID set is authoritative even for saved connections.
             merged = {item.name: merged[item.name] for item in remote if item.name in merged}
         for metadata in remote:
+            if provider_name == "Gemini":
+                preset = merged.pop(metadata.name, None)
+                if preset is not None:
+                    supported = [
+                        kind
+                        for kind in preset.model_types
+                        if kind in {"chat", "image2text", "embedding"} and (not metadata.model_types or ("chat" if kind == "image2text" else kind) in metadata.model_types)
+                    ]
+                    if supported:
+                        merged[metadata.name] = preset.model_copy(update={"model_types": supported, "source": "remote", "display_name": metadata.display_name})
+                    continue
+                if not metadata.model_types:
+                    continue
             item = DiscoveredModel(
                 model_name=metadata.name,
                 model_types=metadata.model_types,

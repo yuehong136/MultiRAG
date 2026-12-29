@@ -352,3 +352,48 @@ async def test_vertex_metadata_usage_on_native_chat_and_final_stream_frame(wire:
         assert all("gemini-usage" in request["path"] for request in wire)
     finally:
         await bundle.aclose()
+
+
+@pytest.mark.parametrize(("base", "version"), [("https://one.invalid/proxy", "v1beta"), ("https://two.invalid/gateway/v1/", "v1")])
+async def test_registered_gemini_drivers_bind_instance_and_callable_id(monkeypatch: pytest.MonkeyPatch, base: str, version: str) -> None:
+    from core.llm import ChatModel, EmbeddingModel
+    from core.llm.cv import GeminiCV
+    from tests.support.openai_http import intercept_chat
+
+    operations: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.host == httpx.URL(base).host
+        assert request.headers["x-goog-api-key"] == "controlled-token" and "controlled-token" not in str(request.url)
+        path = base.rstrip("/").removesuffix("/v1").split(".invalid", 1)[1]
+        prefix = f"{path}/{version}/models/"
+        assert request.url.path.startswith(prefix)
+        op = request.url.path.removeprefix(prefix)
+        operations.append(op)
+        if op == "embed-b:batchEmbedContents":
+            return httpx.Response(200, json={"embeddings": [{"values": [1.0, 2.0]}]})
+        assert op == "gemini-2.5-flash:generateContent"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "answer"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3, "totalTokenCount": 10},
+            },
+        )
+
+    intercept_chat(monkeypatch, respond)
+    chat = ChatModel["Gemini"]("controlled-token", "gemini-2.5-flash", base, provider="Gemini", max_retries=0)
+    vision = GeminiCV("controlled-token", "gemini-2.5-flash", base_url=base)
+    embedding = EmbeddingModel["Gemini"]("controlled-token", "embed-b", base_url=base)
+    history = [{"role": "user", "content": "hello"}]
+    try:
+        assert await chat.async_chat("", history, {}) == ("answer", 10)
+        assert await vision.async_chat("", history, {}, images=[IMAGE]) == ("answer", 10)
+        vector, total = embedding.encode_queries("hello")
+        assert vector.tolist() == [1.0, 2.0] and total > 0
+        assert operations == ["gemini-2.5-flash:generateContent", "gemini-2.5-flash:generateContent", "embed-b:batchEmbedContents"]
+    finally:
+        for model in (vision, embedding):
+            model.client.close()
+            await model.client.aio.aclose()

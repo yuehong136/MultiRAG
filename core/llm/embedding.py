@@ -47,6 +47,7 @@ from core.llm import HUNYUAN_URLS, aimlapi_endpoint, greenpt_endpoint
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
+from core.llm.gemini import gemini_client
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 
@@ -843,13 +844,12 @@ class BedrockEmbed(Base):
 class GeminiEmbed(Base):
     _FACTORY_NAME = "Gemini"
 
-    def __init__(self, key, model_name="gemini-embedding-001", **kwargs):
-        from google import genai
+    def __init__(self, key: str, model_name: str = "gemini-embedding-001", **kwargs: Any) -> None:
         from google.genai import types
 
         self.key = key
         self.model_name = model_name[7:] if model_name.startswith("models/") else model_name
-        self.client = genai.Client(api_key=self.key)
+        self.client = gemini_client(key, kwargs.get("base_url") or "")
         self.types = types
 
     @staticmethod
