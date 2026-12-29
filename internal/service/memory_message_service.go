@@ -119,7 +119,7 @@ func (s *MemoryMessageService) QueueSaveToMemoryTask(ctx context.Context, memory
 				return err
 			}
 			mem := &CreateMemoryResponse{Memory: *memory}
-			raw := buildRawMessage(rawID, memoryID, mem, msg)
+			raw := buildRawMessage(rawID, memoryID, msg)
 			task := buildTaskRow(rawID, memoryID)
 			if err = s.embedAndSave(ctx, mem, raw, task); err != nil {
 				return err
@@ -150,37 +150,23 @@ func generateRawMessageID(ctx context.Context, q memoryQueue) (int64, error) {
 	return id, nil
 }
 
-func buildRawMessage(
-	rawMessageID int64,
-	memoryID string,
-	mem *CreateMemoryResponse, // from MemoryService.GetMemoryConfig
-	msg MemoryMessage,
-) map[string]any {
+func buildRawMessage(rawMessageID int64, memoryID string, msg MemoryMessage) map[string]any {
 	content := fmt.Sprintf("User Input: %s\nAgent Response: %s",
 		msg.UserInput, msg.AgentResponse)
-	out := map[string]any{
-		"message_id":             rawMessageID,
-		"message_type":           "raw",
-		"message_type_kwd":       "raw",
-		"source_id":              0,
-		"memory_id":              memoryID,
-		"user_id":                msg.UserID,
-		"agent_id":               msg.AgentID,
-		"session_id":             msg.SessionID,
-		"content":                content,
-		"content_ltks":           content,
-		"tokenized_content_ltks": content,
-		"valid_at":               time.Now().UTC().Format("2006-01-02 15:04:05"),
-		"invalid_at":             nil,
-		"forget_at":              nil,
-		"status":                 true,
-		"status_int":             1,
+	return map[string]any{
+		"message_id":   rawMessageID,
+		"message_type": "raw",
+		"source_id":    int64(0),
+		"memory_id":    memoryID,
+		"user_id":      msg.UserID,
+		"agent_id":     msg.AgentID,
+		"session_id":   msg.SessionID,
+		"content":      content,
+		"valid_at":     time.Now().Format("2006-01-02 15:04:05"),
+		"invalid_at":   nil,
+		"forget_at":    nil,
+		"status":       true,
 	}
-	if mem != nil {
-		// This metadata stays out of the index and worker payload.
-		out["_memory_embd_id"] = mem.EmbdID
-	}
-	return out
 }
 
 func buildTaskRow(rawMessageID int64, memoryID string) map[string]any {

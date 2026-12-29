@@ -299,7 +299,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 		}
 		dec := json.NewDecoder(strings.NewReader(string(data)))
 		dec.UseNumber()
-		if status != 200 || dec.Decode(&doc) != nil || doc.Source["user_id"] != user || doc.Source["memory_id"] != mid || fmt.Sprint(doc.Source["message_id"]) != id || doc.Source["q_4_vec"] == nil || doc.Source["kb_id"] != nil || doc.Source["_memory_embd_id"] != nil {
+		if status != 200 || dec.Decode(&doc) != nil || doc.Source["user_id"] != user || doc.Source["memory_id"] != mid || fmt.Sprint(doc.Source["message_id"]) != id || doc.Source["q_4_vec"] == nil || doc.Source["kb_id"] != nil || doc.Source["_memory_embd_id"] != nil || doc.Source["message_type_kwd"] != "raw" || doc.Source["content_ltks"] == nil || doc.Source["tokenized_content_ltks"] == nil || fmt.Sprint(doc.Source["status_int"]) != "1" || doc.Source["content"] != nil {
 			t.Fatal("ES source readback", status)
 		}
 		if i >= 2 && (doc.Source["agent_id"] != canvasID || doc.Source["session_id"] != expectedSessions[i]) {
