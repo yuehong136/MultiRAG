@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,12 +23,21 @@ import (
 	"github.com/browserbase/stagehand-go/v3/option"
 )
 
+func requireStagehandServer(t *testing.T) {
+	t.Helper()
+	if common.GetEnv(common.EnvStagehandServerBinary) != "" {
+		return
+	}
+	if os.Getenv("REQUIRE_SERVICES") == "1" {
+		t.Fatal("STAGEHAND_SERVER_BINARY is required")
+	}
+	t.Skip("set STAGEHAND_SERVER_BINARY to exercise local Chromium")
+}
+
 // Exercise the actual SEA server and Chromium. The only model endpoint is a
 // loopback fixture which answers if Chromium's page marker reached the prompt.
 func TestStagehandRuntime_LocalExtraction(t *testing.T) {
-	if common.GetEnv(common.EnvStagehandServerBinary) == "" {
-		t.Skip("local Stagehand server binary is required")
-	}
+	requireStagehandServer(t)
 	const marker = "catalog-entry-2748"
 	var calls atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,9 +118,7 @@ func TestStagehandRuntime_LocalExtraction(t *testing.T) {
 // The model has exactly two navigation choices, both fixed local fixture
 // pages. It can report completion only after Chromium has requested both.
 func TestStagehandRuntime_LocalMultiStep(t *testing.T) {
-	if common.GetEnv(common.EnvStagehandServerBinary) == "" {
-		t.Skip("local Stagehand server binary is required")
-	}
+	requireStagehandServer(t)
 	var pageHits [2]atomic.Int32
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

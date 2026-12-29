@@ -29,7 +29,6 @@ import (
 
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -579,18 +578,6 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 	}
 }
 
-func TestPipelineRun_TemplateResume_RealComponents(t *testing.T) {
-	requireTokenizerPool(t)
-	apiKey := common.GetEnv(common.EnvOpenAIAPIKey)
-	baseURL := common.GetEnv(common.EnvOpenAIBaseURL)
-	model := common.GetEnv(common.EnvOpenAIModel)
-	if apiKey == "" || baseURL == "" || model == "" {
-		t.Skip("missing required env (OPENAI_API_KEY/OPENAI_BASE_URL/OPENAI_MODEL); skipping real resume extractor integration test")
-	}
-
-	exerciseResumeTemplate(t, apiKey, baseURL, model)
-}
-
 func TestResumeTemplateChatEndpoint(t *testing.T) { runResumeTemplateEndpoint(t) }
 
 func runResumeTemplateEndpoint(t *testing.T) {
@@ -852,11 +839,12 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 
 func repoRootFromPipelineTest(t *testing.T) string {
 	t.Helper()
-	_, file, _, ok := goruntime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller(0) failed")
+	// go test runs here even when -trimpath removes absolute source paths.
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+	return root
 }
 
 func withRealTemplateDeps(t *testing.T) storage.Storage {
@@ -948,7 +936,7 @@ func assertExtractedMetadataContains(t *testing.T, raw any, key, want string) {
 		assertMetadataContainsString(t, v, key, want)
 	case string:
 		if !strings.Contains(v, want) {
-			t.Skipf("model returned unstructured metadata text instead of extraction output; want %q in %q", want, v)
+			t.Fatalf("model returned unstructured metadata text instead of extraction output; want %q in %q", want, v)
 		}
 	default:
 		t.Fatalf("metadata = %T/%v, want map[string]any or string", raw, raw)
@@ -1015,7 +1003,7 @@ func requireTokenizerPool(t *testing.T) {
 		cfg.DictPath = "/usr/share/infinity/resource"
 	}
 	if err := tokenizer.Init(cfg); err != nil {
-		t.Skipf("tokenizer pool init failed: %v", err)
+		t.Fatalf("tokenizer pool init failed: %v", err)
 	}
 }
 
