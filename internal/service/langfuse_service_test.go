@@ -233,7 +233,7 @@ func TestLangfuseService_DeleteAPIKey_NoRecord(t *testing.T) {
 	if ok || code != common.CodeSuccess || err != nil {
 		t.Fatalf("unexpected: ok=%v code=%d err=%v", ok, code, err)
 	}
-	if message != "Have not record any Langfuse keys." {
+	if message != "" {
 		t.Fatalf("unexpected message: %q", message)
 	}
 }

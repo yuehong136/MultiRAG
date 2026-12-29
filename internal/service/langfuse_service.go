@@ -140,9 +140,9 @@ func (s *LangfuseService) GetAPIKey(ctx context.Context, tenantID string) (*enti
 
 // DeleteAPIKey removes the stored credentials for a tenant.
 func (s *LangfuseService) DeleteAPIKey(ctx context.Context, tenantID string) (bool, common.ErrorCode, string, error) {
-	if err := s.langfuseDAO.DeleteExistingByTenantID(ctx, dao.DB, tenantID); err != nil {
+	if err := s.langfuseDAO.DeleteByTenantID(ctx, dao.DB, tenantID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, common.CodeSuccess, "Have not record any Langfuse keys.", nil
+			return false, common.CodeSuccess, "", nil
 		}
 		return false, common.CodeServerError, "Unable to delete Langfuse credentials", err
 	}

@@ -86,8 +86,3 @@ func (dao *LangfuseDAO) SaveByTenantID(ctx context.Context, db *gorm.DB, row *en
 		DoUpdates: clause.AssignmentColumns([]string{"secret_key", "public_key", "host", "update_time", "update_date"}),
 	}).Create(row).Error
 }
-
-func (dao *LangfuseDAO) DeleteExistingByTenantID(ctx context.Context, db *gorm.DB, tenantID string) error {
-	// Report absence atomically, including two concurrent delete requests.
-	return dao.DeleteByTenantID(ctx, db, tenantID)
-}

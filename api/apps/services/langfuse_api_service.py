@@ -124,11 +124,6 @@ def _find_credentials(db: Session, tenant_id: str) -> LangfuseKeys:
     return entry
 
 
-def _delete_credentials(db: Session, tenant_id: str) -> None:
-    if not TenantLangfuseService.delete_by_tenant_id(db, tenant_id):
-        raise LangfuseNotConfigured("Have not record any Langfuse keys.")
-
-
 async def set_credentials(
     db: AsyncSession,
     tenant_id: str,
@@ -148,5 +143,5 @@ async def get_credentials(db: AsyncSession, tenant_id: str) -> dict[str, Any]:
 
 
 async def delete_credentials(db: AsyncSession, tenant_id: str) -> bool:
-    await db.run_sync(lambda session: _delete_credentials(session, tenant_id))  # TODO(async-phase4)
-    return True
+    count = await db.run_sync(TenantLangfuseService.delete_by_tenant_id, tenant_id)  # TODO(async-phase4)
+    return count > 0
