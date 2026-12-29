@@ -9,9 +9,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"multirag/internal/agenticrag"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service/nlp"
+	"strings"
 )
 
 func TestResearchDepth(t *testing.T) {
@@ -37,7 +38,18 @@ func TestDeepResearchDepthLimits(t *testing.T) {
 	var plans, lookups atomic.Int32
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		plans.Add(1)
-		const response = `{"is_sufficient":false,"questions":[{"question":"sub","query":"query"}]}`
+		var body struct{ Messages []models.Message }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 2 {
+			t.Error("malformed request")
+			return
+		}
+		response := `{"requires_decomposition":true}`
+		switch {
+		case strings.HasPrefix(fmt.Sprint(body.Messages[0].Content), "Plan"):
+			response = fmt.Sprintf(`{"claims":[{"question":"sub","query":"query%d"}]}`, plans.Load())
+		case strings.HasPrefix(fmt.Sprint(body.Messages[0].Content), "Check"):
+			response = `{"missing":["sub"]}`
+		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": response}}}}); err != nil {
 			t.Error(err)
 		}
@@ -48,17 +60,34 @@ func TestDeepResearchDepthLimits(t *testing.T) {
 	for depth := 1; depth <= 4; depth++ {
 		plans.Store(0)
 		lookups.Store(0)
-		dr := NewDeepResearcher(m, nil, func(context.Context, string) (*nlp.RetrievalResult, error) {
-			id := fmt.Sprint(lookups.Add(1))
-			return &nlp.RetrievalResult{Total: 1, Chunks: []map[string]any{{"chunk_id": id, "content_with_weight": "context"}}}, nil
-		}, false)
-		dr.maxDepth = depth
-		result := map[string]any{}
-		if err := dr.Research(t.Context(), result, "question", "query", nil); err != nil {
-			t.Fatal(err)
+		result, err := agenticrag.Research(t.Context(), agenticrag.Request{
+			Depth: depth, Question: "question", Query: "query", Complete: planningComplete(m),
+			Lookup: func(ctx context.Context, claim agenticrag.Claim) ([]agenticrag.Passage, error) {
+				id := fmt.Sprint(lookups.Add(1))
+				return []agenticrag.Passage{{ID: id, Document: "doc", Text: "source"}}, nil
+			},
+		})
+		cycles := []int{1, 3, 3, 4}[depth-1]
+		expectedLookups, expectedCalls := 1, 0
+		if depth > 1 {
+			expectedLookups, expectedCalls = cycles+1, cycles*2+1
 		}
-		if int(lookups.Load()) != depth || len(chunksFromKBInfos(result)) != depth || int(plans.Load()) != 2*(depth-1) {
-			t.Errorf("depth %d: %d lookups, %d planner calls, %d chunks", depth, lookups.Load(), plans.Load(), len(chunksFromKBInfos(result)))
+		if err != nil || result.Rounds != cycles || int(lookups.Load()) != expectedLookups || len(result.Passages) != expectedLookups || int(plans.Load()) != expectedCalls {
+			t.Errorf("depth %d: %d lookups, %d planner calls, %d chunks, %v", depth, lookups.Load(), plans.Load(), len(result.Passages), err)
 		}
+	}
+}
+
+func TestResearchHistoryPrivacy(t *testing.T) {
+	history := researchHistory([]models.Message{
+		{Role: "system", Content: "private prompt"},
+		{Role: "user", Content: "original"},
+		{Role: "assistant", Content: "<think>private</think>visible"},
+		{Role: "user", Content: []map[string]any{{"image_url": "private"}}},
+		{Role: "tool", Content: "private"},
+		{Role: "user", Content: "latest"},
+	})
+	if got := strings.Join(history, "|"); got != "user: original|assistant: visible" {
+		t.Fatal(got)
 	}
 }
