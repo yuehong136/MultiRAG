@@ -100,6 +100,15 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             new = (await client.post(groups, json={"name": "Trees", "templates": [tree]})).json()["data"]
             path = f"{groups}/{new['id']}"
             key = new["templates"][0]["id"]
+            assert new["templates"][0]["config"]["raptor"]["tree_order"] == 4
+            for order in (True, 1, 17, 4.5, "2"):
+                body = [{**tree, "id": key, "config": {"raptor": {"tree_order": order}}}]
+                rejected = await client.put(path, json={"templates": body})
+                assert rejected.status_code == 422 and "Tree order must be an integer" in rejected.text
+                assert (await client.get(path)).json()["data"]["templates"] == new["templates"]
+            changed = [{**tree, "id": key, "config": {"raptor": {"tree_order": 10, "threshold": 0.1}}}]
+            assert (await client.put(path, json={"templates": changed})).json()["code"] == 0
+            assert (await client.get(path)).json()["data"]["templates"][0]["config"]["raptor"] == {"tree_order": 10}
             legacy = (await client.put(path, json={"templates": [{**tree, "name": "Renamed"}]})).json()["data"]
             assert legacy["templates"][0]["id"] == key
             mixed = [tree, {**tree, "name": "Moved", "id": key}]
@@ -614,6 +623,7 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
 
     await compile_doc(docs[0], "apple")
     assert algorithm.call_args.kwargs["clustering_method"] == "ahc"
+    assert algorithm.call_args.kwargs["tree_order"] == 4
     if use_default:
         default_bundle.assert_awaited_once()
         assert default_bundle.await_args.args == (tenant, "chat")
@@ -672,6 +682,7 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
 
     async def build_tree(inputs: list[tuple[str, Any, list[str]]], *args: Any, **kwargs: Any) -> dict[str, Any]:
         assert [row[0] for row in inputs] == ["citrus", "citrus fruits"]
+        assert all(row[1].tolist() == [0.0, 1.0] for row in inputs)
         return {"title": "Fruit", "children": [{"title": "Lemon", "source_chunk_ids": row[2]} for row in inputs]}
 
     with monkeypatch.context() as patch:

@@ -12,7 +12,7 @@ config:
             {cluster_content}
       The above is the content you need to summarize.
     max_token: 512
-    threshold: 0.1
+    tree_order: 4
   # Entity / relation collections are not used by the tree kind but kept
   # as empty stubs so the form schema's shared validators see a stable
   # shape regardless of kind.

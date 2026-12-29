@@ -18,6 +18,7 @@ import logging
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,7 @@ from common.connection_utils import timeout
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
 from common.token_utils import truncate
+from core.advanced_rag.knowlege_compile._common import bounded_map
 from core.graphrag.utils import (
     chat_limiter,
     get_embed_cache,
@@ -175,10 +177,14 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         psi_exact_max_leaves: int = 4096,
         psi_bucket_size: int = 1024,
         cluster_percentile: float | int = 30.0,
+        tree_order: int | None = None,
     ) -> None:
         """Configure RAPTOR summarization, clustering, and Psi limits."""
         if not 0 <= cluster_percentile <= 100:
             raise ValueError("cluster_percentile must be between 0 and 100")
+        if tree_order is not None and (type(tree_order) is not int or not 2 <= tree_order <= 16):
+            raise ValueError("tree_order must be an integer between 2 and 16")
+        self._tree_order = tree_order
         self._cluster_percentile = cluster_percentile
         self._max_cluster = max_cluster
         self._small_layer_collapse = small_layer_collapse
@@ -186,7 +192,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         self._embd_model = embd_model
         self._threshold = threshold
         self._prompt = prompt
-        self._max_token = max_token
+        self._max_token = max(max_token, 512) if tree_order is not None else max_token
         self._max_errors = max(1, max_errors)
         self._error_count = 0
         self._tree_builder = tree_builder or RAPTOR_TREE_BUILDER
@@ -217,14 +223,16 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         for attempt in range(3):
             try:
                 response = await self._llm_model.async_chat(system, history, gen_conf)
-                response = re.sub(r"^.*</think>", "", response, flags=re.DOTALL)
-                if response.find("**ERROR**") >= 0:
-                    raise Exception(response)
+                response = re.sub(r"^.*</think(?::6124c78e)?>", "", response, flags=re.DOTALL)
+                if "**ERROR**" in response or not response.strip():
+                    raise RuntimeError("RAPTOR model returned no usable summary")
                 await thread_pool_exec(set_llm_cache, self._llm_model.llm_name, cache_system, response, history, gen_conf)
                 return response
+            except TaskCanceledException:
+                raise
             except Exception as exc:
                 last_exc = exc
-                logging.warning("RAPTOR LLM call failed on attempt %d/3: %s", attempt + 1, exc)
+                logging.warning("RAPTOR LLM call failed on attempt %d/3 (%s)", attempt + 1, type(exc).__name__)
                 if attempt < 2:
                     await asyncio.sleep(1 + attempt)
 
@@ -285,7 +293,8 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         """Summarize a cluster and return text plus embedding when successful."""
         self._check_task_canceled(task_id, "summarization")
 
-        len_per_chunk = int((self._llm_model.max_length - self._max_token) / len(texts))
+        window = getattr(self._llm_model, "max_length", 0) or 8192
+        len_per_chunk = int((window - self._max_token) / len(texts))
         cluster_content = "\n".join([truncate(t, max(1, len_per_chunk)) for t in texts])
         try:
             async with chat_limiter:
@@ -302,13 +311,13 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
                     {"max_tokens": max(self._max_token, 512)},  # fix issue:  #10235
                 )
                 cnt = re.sub(
-                    "(······\n由于长度的原因，回答被截断了，要继续吗？|For the content length reason, it stopped, continue?)",
+                    r"(······\n由于长度的原因，回答被截断了，要继续吗？|For the content length reason, it stopped, continue\?)",
                     "",
                     cnt,
                 )
                 if not cnt.strip():
                     raise RuntimeError("RAPTOR summary is empty")
-                logging.debug(f"SUM: {cnt}")
+                cnt = cnt.strip()
 
                 self._check_task_canceled(task_id, "before embedding")
 
@@ -654,6 +663,52 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
 
         return int(n_clusters), lbls
 
+    @staticmethod
+    def _watershed(embeddings: np.ndarray, order: int) -> list[tuple[int, int]]:
+        """Return contiguous spans, retaining the order of source chunks."""
+        if embeddings.ndim != 2 or embeddings.shape[1] == 0 or not np.isfinite(embeddings).all():
+            raise ValueError("Invalid tree source vectors")
+        n = len(embeddings)
+        if n <= 2:
+            return [(i, i + 1) for i in range(n)]
+        normalized = RecursiveAbstractiveProcessing4TreeOrganizedRetrieval._normalize_embeddings(embeddings)
+        links = np.einsum("ij,ij->i", normalized[:-1], normalized[1:])
+        cuts = [0, *(int(i) + 1 for i in np.flatnonzero(links < np.percentile(links, 100.0 / order))), n]
+        return list(pairwise(cuts))
+
+    async def _build_watershed_tree(self, chunks: list[tuple[Any, ...]], order: int, task_id: str, callback: Callable[..., Any] | None) -> dict[str, Any]:
+        """Summarize source spans in parallel, preserving document order and provenance."""
+        vectors = np.asarray([chunk[1] for chunk in chunks], dtype=np.float64)
+        root: dict[str, Any] = {"children": []}
+        pending = [(lo, hi, root) for lo, hi in self._watershed(vectors, order)]
+
+        async def summarize(span: tuple[int, int, dict[str, Any]]) -> dict[str, Any]:
+            lo, hi, _ = span
+            result = await self._summarize_texts([c[0] for c in chunks[lo:hi]], callback, task_id)
+            if not result:
+                raise RuntimeError("Tree summary unavailable")
+            text = result[0].strip()
+            ids = list(dict.fromkeys(cid for chunk in chunks[lo:hi] for cid in chunk[2]))
+            return {"title": text.splitlines()[0], "description": text, "source_chunk_ids": ids}
+
+        while pending:
+            self._check_task_canceled(task_id, "tree compilation")
+            nodes = await bounded_map(pending, 4, summarize)
+            following = []
+            for (lo, hi, parent), node in zip(pending, nodes, strict=True):
+                parent.setdefault("children", []).append(node)
+                if hi - lo < 3:
+                    continue
+                groups = self._watershed(vectors[lo:hi], order)
+                if len(groups) > 1:
+                    following.extend((lo + left, lo + right, node) for left, right in groups if right - left > 1)
+            pending = following
+        result = await self._summarize_texts([child["description"] for child in root["children"]], callback, task_id)
+        if not result:
+            raise RuntimeError("Tree root summary unavailable")
+        root.update(title=result[0].strip().splitlines()[0], description=result[0].strip())
+        return root
+
     async def __call__(
         self,
         chunks: list[tuple[Any, ...]],
@@ -665,6 +720,8 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         """Preserve flat pairs for ingestion and carry source ids for compilation."""
         if len(chunks) <= 1:
             return None if is_tree else ([], [])
+        if self._tree_order is not None and is_tree:
+            return await self._build_watershed_tree(chunks, self._tree_order, task_id, callback)
         with_sources = is_tree or any(len(c) > 2 for c in chunks)
         originals = [c for c in chunks if c[0] and c[1] is not None and len(c[1]) > 0]
         sources = []

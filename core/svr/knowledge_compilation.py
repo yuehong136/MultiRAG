@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
 import xxhash
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -36,8 +37,9 @@ def check_task(task: Row) -> None:
         raise TaskCanceledException("Compilation cancelled")
 
 
-def load_chunks(tenant: str, kb: str, doc: str) -> list[Row]:
+def load_chunks(tenant: str, kb: str, doc: str, vector_fields: tuple[str, ...] = ()) -> list[Row]:
     fields = ["doc_id", "content_with_weight", "available_int", "knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "compile_kwd"]
+    fields.extend(vector_fields)
     rows = settings.retriever.chunk_list(doc, tenant, [kb], fields=fields, sort_by_position=True, retrieve_all=True)
     chunks = []
     for row in rows:
@@ -48,7 +50,7 @@ def load_chunks(tenant: str, kb: str, doc: str) -> list[Row]:
             or any(row.get(k) for k in ("knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "compile_kwd"))
         ):
             continue
-        chunks.append({"id": row["id"], "doc_id": doc, "content_with_weight": row["content_with_weight"]})
+        chunks.append({"id": row["id"], "doc_id": doc, "content_with_weight": row["content_with_weight"], **{field: row[field] for field in vector_fields if row.get(field) is not None}})
     if not chunks:
         raise ValueError("No available source chunks for compilation")
     return chunks
@@ -191,7 +193,10 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                 raise TaskCanceledException("Pipeline source chunks changed")
             chunks = [indexed[cid] for cid in template["pipeline_chunk_ids"]]
         if template["kind"] == "tree":
+            chunks = [row for row in chunks if row["content_with_weight"].strip()]
             texts = {row["id"]: row["content_with_weight"] for row in chunks}
+            if not chunks or len(texts) != len(chunks):
+                raise ValueError("Tree requires distinct, non-empty source chunks")
             cfg = config.get("raptor", {})
             raptor = Raptor(
                 cfg.get("max_cluster", 64),
@@ -199,10 +204,24 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                 embedding,
                 cfg.get("prompt", "Summarize the following:\n{cluster_content}"),
                 cfg.get("max_token", 512),
-                cfg.get("threshold", 0.1),
                 clustering_method="ahc",
+                tree_order=cfg.get("tree_order", 4),
+                max_errors=cfg.get("max_errors", 3),
             )
-            vectors = await encode(embedding, list(texts.values()))
+            vectors = []
+            for row in chunks:
+                keys = [k for k in row if re.fullmatch(r"q_[0-9]+_vec", k) and row[k] is not None]
+                if len(keys) > 1:
+                    raise ValueError("Multiple tree source embedding models")
+                if keys:
+                    vector = np.asarray(row[keys[0]], dtype=np.float64)
+                    if vector.ndim != 1 or not len(vector) or keys[0] != f"q_{len(vector)}_vec" or not np.isfinite(vector).all():
+                        raise ValueError("Invalid tree source embedding")
+                    if vectors and len(vectors[0]) != len(vector):
+                        raise ValueError("Inconsistent tree source dimensions")
+                    vectors.append(vector)
+            if len(vectors) != len(chunks):
+                vectors = await encode(embedding, list(texts.values()))
             inputs = [(text, vector, [cid]) for (cid, text), vector in zip(texts.items(), vectors, strict=True)]
             tree = await raptor(inputs, cfg.get("random_seed", 0), task_id=task["id"], is_tree=True)
             if len(inputs) == 1:
@@ -386,8 +405,19 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         source["templates"] = list(by_id.values())
     if domain == "structure" and all(t["kind"] == "wiki" for t in sources[0]["templates"]):
         return
+    from core.utils.compilation_index import CompilationIndex
+
+    index = CompilationIndex(tenant, kb_id, name)
     for source in sources:
-        source["chunks"] = await thread_pool_exec(load_chunks, tenant, kb_id, source["id"])
+        vector_fields: tuple[str, ...] = ()
+        if index.native and any(t["kind"] == "tree" for t in source["templates"]):
+
+            def source_vectors() -> tuple[str, ...]:
+                schema = index.store.get_client().describe_collection(index.collection)
+                return tuple(f["name"] for f in schema["fields"] if re.fullmatch(r"q_[0-9]+_vec", f["name"]))
+
+            vector_fields = await thread_pool_exec(source_vectors)
+        source["chunks"] = await thread_pool_exec(load_chunks, tenant, kb_id, source["id"], vector_fields)
     embedding = (
         await build_named_bundle_async(tenant, "embedding", embedding_id, lang=task["language"]) if embedding_id else await build_default_bundle_async(tenant, "embedding", lang=task["language"])
     )
@@ -400,9 +430,6 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
             options = {"lang": template.get("pipeline_language") or task["language"], **template.get("pipeline_options", {})}
             bundles[template["id"]] = await build_named_bundle_async(tenant, "chat", ref, **options) if ref else await build_default_bundle_async(tenant, "chat", **options)
     signature = stable_row_id(json.dumps([task["language"], embedding_id, name, description, [(s["id"], s["llm_id"], s["templates"]) for s in sources]], sort_keys=True))
-    from core.utils.compilation_index import CompilationIndex
-
-    index = CompilationIndex(tenant, kb_id, name)
     previous = await thread_pool_exec(index.read, [r for r in previous if r.get("input_signature") == signature])
     store = CompilationStore(tenant, kb_id, [chunk for s in sources for chunk in s["chunks"]], previous, index=index)
     with store.activate():
