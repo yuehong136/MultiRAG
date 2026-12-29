@@ -3,14 +3,10 @@
 import asyncio
 import hashlib
 import json
-import socket
-import threading
 from collections.abc import Iterator
-from contextlib import ExitStack
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, func, select
@@ -24,7 +20,7 @@ from api.db.services import provider_verification
 from api.db.services.llm_service import LLMBundle
 from common import settings
 from common.config_utils import CONFIGS
-from tests.support.provider_instances import REAL_VERIFY_MODEL
+from tests.support.provider_instances import REAL_VERIFY_MODEL, registered_provider
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
 from tests.support.resource_journal import ResourceJournal
@@ -41,8 +37,7 @@ def register_postgresql_endpoint() -> None:
 
 
 @pytest.fixture
-def provider_http() -> Iterator[tuple[str, list[tuple[str, str, str]]]]:
-    journal = ResourceJournal("volc-http")
+def provider_http(owned_model_http: None) -> Iterator[tuple[str, list[tuple[str, str, str]]]]:
     seen: list[tuple[str, str, str]] = []
 
     class Provider(BaseHTTPRequestHandler):
@@ -87,22 +82,8 @@ def provider_http() -> Iterator[tuple[str, list[tuple[str, str, str]]]]:
             self.end_headers()
             self.wfile.write(content)
 
-    address = ("127.0.0.1", 30000 + int(uuid4().hex[:4], 16) % 20000)
-    journal.event("reserve-listener", address=list(address))
-    with ExitStack() as cleanup:
-        server = ThreadingHTTPServer(address, Provider, bind_and_activate=False)
-        cleanup.callback(server.server_close)
-        server.server_bind()
-        server.server_activate()
-        thread = threading.Thread(target=server.serve_forever, name="volc-fixture")
-        thread.start()
-        cleanup.callback(thread.join, 5)
-        cleanup.callback(server.shutdown)
-        yield f"http://127.0.0.1:{address[1]}/custom/v3", seen
-    with socket.socket() as reader:
-        assert reader.connect_ex(address) != 0
-    assert not thread.is_alive()
-    journal.event("listener-cleaned", address=list(address), absent=True, thread_stopped=True)
+    with registered_provider(Provider, "volc-http") as origin:
+        yield origin + "/custom/v3", seen
 
 
 @pytest.mark.parametrize("capability", ["chat", "image2text", "embedding"])

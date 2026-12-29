@@ -90,8 +90,7 @@ def test_existing_plain_http_inference_never_gets_credentials(base: str, send: b
 
 @pytest.mark.parametrize(("status", "suffix"), [(503, " (HTTP 503)"), (302, " (HTTP 302)"), ("503 private", ""), (None, ""), (200.0, ""), (True, ""), (600, ""), (0, "")])
 def test_tei_rerank_discloses_only_valid_response_status(monkeypatch: pytest.MonkeyPatch, status: object, suffix: str) -> None:
-    import requests
-
+    from common import model_http
     from core.llm import RerankModel
 
     closed = []
@@ -107,7 +106,7 @@ def test_tei_rerank_discloses_only_valid_response_status(monkeypatch: pytest.Mon
         def close(self) -> None:
             closed.append(True)
 
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Response())
+    monkeypatch.setattr(model_http, "post", lambda *args, **kwargs: Response())
     with pytest.raises(ValueError) as error:
         RerankModel["HuggingFace"]("service-key", base_url="https://private.example/v1").similarity("query", ["doc"])
     assert str(error.value) == "HuggingFace rerank request failed" + suffix

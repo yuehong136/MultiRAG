@@ -5,9 +5,9 @@ from typing import Any
 
 import httpx2
 import pytest
-from openai import AsyncOpenAI
 
-from core.llm import ChatModel, chat
+from common import model_http
+from core.llm import ChatModel
 
 
 @pytest.mark.parametrize("name", ["mimo-v2.5", "mimo-v2.5-pro"])
@@ -49,10 +49,7 @@ async def test_xiaomi_tool_round_trip(monkeypatch: pytest.MonkeyPatch, name: str
         body = "".join("data: " + json.dumps({**base, "object": "chat.completion.chunk", **chunk}) + "\n\n" for chunk in chunks)
         return httpx2.Response(200, text=body + "data: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
 
-    def openai(**kwargs: Any) -> AsyncOpenAI:
-        return AsyncOpenAI(**kwargs, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)))
-
-    monkeypatch.setattr(chat, "AsyncOpenAI", openai)
+    monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", httpx2.MockTransport(respond).handle_async_request)
     adapter = ChatModel["Xiaomi"]("fixture", name, "https://model.invalid/v1", max_retries=0)
     history = [{"role": "user", "content": "query"}]
     try:

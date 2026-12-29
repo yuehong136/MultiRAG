@@ -32,9 +32,10 @@ from typing import Any, Protocol, runtime_checkable
 import httpx2
 import litellm
 import openai
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncAzureOpenAI, AsyncOpenAI, OpenAI
 from openai.resources import AsyncChat
 
+from common import model_http
 from common.aimlapi_utils import model_client_options
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.llm_request_context import current_llm_user
@@ -737,11 +738,13 @@ class Base(_AsyncToolChat):
 
     def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         if self._use_openai_clients:
+            provider = getattr(self, "_FACTORY_NAME", "")
+            endpoint = base_url or ""
             base_url = ensure_api_version(base_url) or None
             timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
             attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
-            options = model_client_options(base_url) if attributed and base_url else {}
-            async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+            options = model_client_options(base_url) if attributed and base_url else {"http_client": model_http.sdk_client(provider, endpoint)}
+            async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {"http_client": model_http.async_sdk_client(provider, endpoint)}
             self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **options)
             self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **async_options)
         self.model_name = model_name
@@ -947,7 +950,6 @@ class HuggingFaceChat(Base):
     def __init__(self, key=None, model_name="", base_url="", **kwargs):
         if not base_url:
             raise ValueError("Local llm url cannot be None")
-        base_url = ensure_api_version(base_url)
         super().__init__(key, model_name.split("___")[0], base_url, **kwargs)
 
 
@@ -1337,7 +1339,7 @@ class LmStudioChat(Base):
 
 
 class OpenAI_APIChat(Base):
-    _FACTORY_NAME = ["VLLM", "OpenAI-API-Compatible"]
+    _FACTORY_NAME = "OpenAI-API-Compatible"
 
     def __init__(self, key, model_name, base_url, **kwargs):
         if not base_url:
@@ -1346,6 +1348,10 @@ class OpenAI_APIChat(Base):
         # 与同厂商的 embedding / vision / rerank 通道保持一致：同一个 base_url
         # 不该在四种模型类型上被解释成四个不同地址
         super().__init__(key, model_name, ensure_api_version(base_url), **kwargs)
+
+
+class VLLMChat(OpenAI_APIChat):
+    _FACTORY_NAME = "VLLM"
 
 
 class NewAPIChat(Base):
@@ -1827,6 +1833,9 @@ def _aliyun_tool_choice(model_name: str, history: list[dict[str, Any]], configur
     return "auto"
 
 
+_OPENAI_CHAT_PREFIXES = frozenset({"openai/", "groq/", "deepinfra/", "nvidia_nim/", "together_ai/", "xai/", "deepseek/", "dashscope/", "moonshot/"})
+
+
 class LiteLLMBase(_AsyncToolChat):
     _FACTORY_NAME = [
         "Tongyi-Qianwen",
@@ -1950,7 +1959,7 @@ class LiteLLMBase(_AsyncToolChat):
 
     @asynccontextmanager
     async def _completion(self, completion_args: dict[str, Any]) -> AsyncIterator[Any]:
-        """Own the MiniMax SDK client through response/stream consumption.
+        """Own the provider HTTP client through response and stream consumption.
 
         LiteLLM does not put extra_query on the URL: 1.82.5 and 1.111.1 both
         send it inside the JSON body (measured against a local upstream).
@@ -1962,9 +1971,7 @@ class LiteLLMBase(_AsyncToolChat):
             # LiteLLM removes nulls when cleaning OpenAI messages. The SDK's
             # extra body is applied after that pass, preserving the required
             # assistant content key on tool continuations.
-            if self.prefix in {"openai/", "groq/", "deepinfra/", "nvidia_nim/", "together_ai/", "xai/", "deepseek/", "dashscope/", "moonshot/"} and any(
-                msg.get("role") == "assistant" and msg.get("tool_calls") and "content" in msg and msg["content"] is None for msg in options["messages"]
-            ):
+            if self.prefix in _OPENAI_CHAT_PREFIXES and any(msg.get("role") == "assistant" and msg.get("tool_calls") and "content" in msg and msg["content"] is None for msg in options["messages"]):
                 options["extra_body"] = {**(options.get("extra_body") or {}), "messages": options["messages"]}
             if self.provider == SupportedLiteLLMProvider.MiniMax:
                 query = options.pop("extra_query", {})
@@ -1972,10 +1979,26 @@ class LiteLLMBase(_AsyncToolChat):
                 async def apply_query(request: httpx2.Request) -> None:
                     request.url = request.url.copy_merge_params(query)
 
-                http_client = MiniMaxClient(event_hooks={"request": [apply_query]})
+                http_client = MiniMaxClient(event_hooks={"request": [apply_query]}, transport=model_http.AsyncSDKTransport(), trust_env=False, follow_redirects=False)
                 stack.enter_context(http_client.provider_errors())
                 client = AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=0)
                 options["client"] = await stack.enter_async_context(client)
+            elif self.prefix in _OPENAI_CHAT_PREFIXES and options.get("api_base"):
+                client = AsyncOpenAI(
+                    api_key=self.api_key or "empty", base_url=options["api_base"], http_client=model_http.async_sdk_client(self.provider, self.base_url), timeout=self.timeout, max_retries=0
+                )
+                options["client"] = await stack.enter_async_context(client)
+            elif self.prefix == "azure/" and options.get("api_base"):
+                azure_client = AsyncAzureOpenAI(
+                    api_key=self.api_key, azure_endpoint=options["api_base"], api_version=options["api_version"], http_client=model_http.async_sdk_client(), timeout=self.timeout, max_retries=0
+                )
+                options["client"] = await stack.enter_async_context(azure_client)
+            elif self.prefix in {"gemini/", "anthropic/", "cohere_chat/", "ollama_chat/"} and options.get("api_base"):
+                from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+                handler = AsyncHTTPHandler(timeout=self.timeout, transport=model_http.AsyncModelTransport(allow_private=model_http.local_driver(self.provider, self.base_url)), follow_redirects=False)
+                stack.push_async_callback(handler.client.aclose)
+                options["client"] = handler
 
             response = await litellm.acompletion(**options, drop_params=True, timeout=self.timeout)
             if options.get("stream"):

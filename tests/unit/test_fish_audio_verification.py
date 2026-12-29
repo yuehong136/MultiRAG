@@ -11,6 +11,7 @@ import pytest
 
 from api.db.model_contract import ModelRegistration
 from api.db.services.provider_verification import verify_model
+from common import model_http
 from tests.support.resource_journal import ResourceJournal
 
 VOICE = "1234567890abcdef12345678"
@@ -42,6 +43,8 @@ async def test_fish_probe_requires_nonempty_audio_and_closes_real_adapter(monkey
         return httpx.Response(401 if mode == "rejected" else 200, stream=Audio())
 
     def initialize(client: httpx.Client, **kwargs: Any) -> None:
+        assert isinstance(kwargs.pop("transport"), model_http.ModelTransport)
+        assert not kwargs["trust_env"] and not kwargs["follow_redirects"]
         client_init(client, transport=httpx.MockTransport(transport), **kwargs)
         clients.append(client)
 
@@ -78,6 +81,8 @@ async def test_fish_probe_cancellation_drains_sync_work_before_closing(monkeypat
             closed.set()
 
     def initialize(client: httpx.Client, **kwargs: Any) -> None:
+        assert isinstance(kwargs.pop("transport"), model_http.ModelTransport)
+        assert not kwargs["trust_env"] and not kwargs["follow_redirects"]
         client_init(client, transport=httpx.MockTransport(lambda _request: httpx.Response(200, stream=Audio())), **kwargs)
         clients.append(client)
 

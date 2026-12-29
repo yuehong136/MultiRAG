@@ -1390,9 +1390,9 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
 @pytest.mark.parametrize("instance_url", ["", "https://office.test/xiaomi/v1/"])
 async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, instance_url: str) -> None:
     import httpx2
-    from openai import AsyncOpenAI
 
     from api.db.services.tenant_llm_service import TenantLLMService
+    from common import model_http
     from common.app_config import get_factory_llm_infos
     from core.llm import ChatModel, chat
 
@@ -1420,12 +1420,9 @@ async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any,
             json={**result, "object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]},
         )
 
-    def openai(**kwargs: Any) -> AsyncOpenAI:
-        return AsyncOpenAI(**kwargs, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)))
-
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
     monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
-    monkeypatch.setattr(chat, "AsyncOpenAI", openai)
+    monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", httpx2.MockTransport(respond).handle_async_request)
 
     endpoint = "/api/v1/providers/Xiaomi"
     available = client.get("/api/v1/providers?available=true&page_size=100").json()["data"]["items"]

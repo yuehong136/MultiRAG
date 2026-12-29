@@ -76,7 +76,7 @@ def owned_engine(tmp_path: Path) -> Iterator[Engine]:
 
 
 @pytest.fixture
-def http(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, str, Engine, ModuleType]]:
+def http(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch, owned_model_http: None) -> Iterator[tuple[TestClient, str, Engine, ModuleType]]:
     async def probe_boundary(_provider: str, _key: str, _base: str, declaration: ModelRegistration) -> dict[str, Any]:
         return {"verified": True, "model_name": declaration.model_name, "model_type": declaration.model_types[0]}
 

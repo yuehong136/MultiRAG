@@ -10,7 +10,7 @@ import requests
 
 from api.db.model_contract import DiscoveryInput
 from api.db.services.model_provider_service import catalog, discover_models
-from common import settings
+from common import model_http, settings
 from common.app_config import get_factory_llm_infos
 from core.llm import ChatModel, EmbeddingModel, ModelMeta, RerankModel, Seq2txtModel, greenpt_endpoint, model_meta
 
@@ -83,7 +83,7 @@ def test_greenpt_audio_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         response._content_consumed = True
         return response
 
-    monkeypatch.setattr(requests, "post", respond)
+    monkeypatch.setattr(model_http, "post", respond)
     adapter = Seq2txtModel[PROVIDER]("private", "green-s", base_url="https://example.invalid/gateway")
     text, tokens = adapter.transcription(audio, language="en", punctuate=True)
     assert requests_seen == [{"model": "green-s", "language": "en", "punctuate": "true"}] and text == "only spoken text" and tokens > 0

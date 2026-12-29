@@ -9,6 +9,7 @@ import pytest
 import requests
 from openai import OpenAI
 
+from common import model_http
 from common.exceptions import ModelException
 from core.llm import EmbeddingModel, embedding
 
@@ -34,7 +35,7 @@ def test_http_failures_have_safe_consistent_classification(monkeypatch: pytest.M
         calls.append(kwargs)
         return reply(status, {"error": SECRET})
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     model = EmbeddingModel[factory](SECRET, "model", base_url="http://fixture.invalid")
     with pytest.raises(ModelException) as caught:
         model.encode_queries("query") if query else model.encode(["document"])
@@ -47,7 +48,7 @@ def test_http_failures_have_safe_consistent_classification(monkeypatch: pytest.M
 
 @pytest.mark.parametrize("factory", HTTP_FACTORIES)
 def test_malformed_http_response_does_not_leak_provider_body(monkeypatch: pytest.MonkeyPatch, factory: str) -> None:
-    monkeypatch.setattr(requests, "post", lambda **kwargs: reply(200, {"error": SECRET}))
+    monkeypatch.setattr(model_http, "post", lambda **kwargs: reply(200, {"error": SECRET}))
     model = EmbeddingModel[factory](SECRET, "model", base_url="http://fixture.invalid")
     with pytest.raises(ModelException, match="Invalid embedding provider response") as caught:
         model.encode(["document"])
@@ -81,7 +82,7 @@ def test_http_transport_failure_is_retryable(monkeypatch: pytest.MonkeyPatch, fa
     def fail(**kwargs: Any) -> Any:
         raise error(SECRET)
 
-    monkeypatch.setattr(requests, "post", fail)
+    monkeypatch.setattr(model_http, "post", fail)
     model = EmbeddingModel[factory](SECRET, "model", base_url="http://fixture.invalid")
     with pytest.raises(ModelException) as caught:
         model.encode_queries("query")
@@ -128,7 +129,7 @@ def test_valid_vectors_remain_ordered_and_usage_is_preserved(monkeypatch: pytest
             entry["embedding"] = base64.b64encode(bytes([int(entry["embedding"][0]), 0])).decode()
     if factory == "HuggingFace":
         payload = [[1.0, 0.0], [2.0, 0.0]]
-    monkeypatch.setattr(requests, "post", lambda **kwargs: reply(200, payload))
+    monkeypatch.setattr(model_http, "post", lambda **kwargs: reply(200, payload))
     model_name = "jina-embeddings-v3" if factory == "Jina" else "model"
     model = EmbeddingModel[factory]("fixture", model_name, base_url="http://fixture.invalid")
     if factory == "OpenAI":
@@ -163,7 +164,7 @@ def test_jina_multivectors_keep_float32_and_input_alignment(monkeypatch: pytest.
         "data": [{"index": 1, "embedding": [3.0, 4.0], "embeddings": [[2.0, 3.0], [4.0, 5.0]]}, {"index": 0, "embedding": [1.0, 2.0], "embeddings": [[0.0, 1.0], [2.0, 3.0]]}],
         "usage": {"total_tokens": 0},
     }
-    monkeypatch.setattr(requests, "post", lambda **kwargs: reply(200, payload))
+    monkeypatch.setattr(model_http, "post", lambda **kwargs: reply(200, payload))
     vectors, tokens = embedding.JinaMultiVecEmbed("fixture", model_name).encode(["one", "two"])
     np.testing.assert_array_equal(vectors, [[1.0, 2.0], [3.0, 4.0]])
     assert vectors.dtype == np.float32 and tokens == 0
@@ -181,7 +182,7 @@ def test_contextualized_perplexity_preserves_document_and_chunk_indices(monkeypa
         calls.append(kwargs)
         return reply(200, payload)
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     vectors, tokens = embedding.PerplexityEmbed("fixture", "pplx-embed-context-v1-0.6b").encode(["one", "two"])
     np.testing.assert_array_equal(vectors, [[1.0, 0.0], [2.0, 0.0]])
     assert calls[0]["json"]["input"] == [["one"], ["two"]]
@@ -193,7 +194,7 @@ def test_empty_batch_makes_no_provider_call(monkeypatch: pytest.MonkeyPatch, fac
     def post(**kwargs: Any) -> requests.Response:
         pytest.fail("Empty embedding batch must not call provider")
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     model = EmbeddingModel[factory]("fixture", "model", base_url="http://fixture.invalid")
     vectors, tokens = model.encode([])
     assert vectors.size == 0 and tokens == 0

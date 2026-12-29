@@ -27,6 +27,8 @@ from core.llm.embedding import OpenAIEmbed
 from tests.support.registered_model import model_owner, register_model
 from tests.support.resource_journal import ResourceJournal
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 
 @dataclass
 class _Provider:

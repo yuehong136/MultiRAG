@@ -5,17 +5,16 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
-import httpx
+import httpx2 as httpx
 import numpy as np
 import pytest
 import requests
-from openai import AsyncOpenAI, OpenAI
 from sqlalchemy.orm import Session
 
 from api.db.services.tenant_llm_service import TenantLLMService
+from common import model_http
 from common.token_utils import num_tokens_from_string
-from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider, cv, embedding, rerank, sequence2txt, tts
-from core.llm import chat as chat_module
+from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider, rerank
 
 DEFAULT = "https://futurmix.ai/v1"
 
@@ -72,16 +71,8 @@ async def test_tenant_adapters_send_and_consume_protocol(monkeypatch: pytest.Mon
 
     transport = httpx.MockTransport(respond)
 
-    def sync_client(**kwargs: Any) -> OpenAI:
-        return OpenAI(**kwargs, http_client=httpx.Client(transport=transport))
-
-    def async_client(**kwargs: Any) -> AsyncOpenAI:
-        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=transport))
-
-    for module in (chat_module, cv, embedding, sequence2txt):
-        monkeypatch.setattr(module, "OpenAI", sync_client)
-    for module in (chat_module, cv):
-        monkeypatch.setattr(module, "AsyncOpenAI", async_client)
+    monkeypatch.setattr(model_http.SDKTransport, "handle_request", transport.handle_request)
+    monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", transport.handle_async_request)
 
     def model(kind: str, name: str) -> Any:
         return TenantLLMService.model_instance(db, "tenant", {"mdl_type": kind, "llm_factory": "FuturMix", "api_key": "fixture-key", "llm_name": name, "api_base": configured_url})
@@ -121,8 +112,7 @@ async def test_tenant_adapters_send_and_consume_protocol(monkeypatch: pytest.Mon
         responses.append(response)
         return response
 
-    monkeypatch.setattr(rerank.requests, "post", post)
-    monkeypatch.setattr(tts.requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     scores, tokens = model("rerank", "jina-reranker-v2-base-multilingual").similarity("query", ["first", "second"])
     np.testing.assert_array_equal(scores, [0.1, 0.9])
     assert tokens == sum(num_tokens_from_string(s) for s in ["first", "second"])

@@ -40,7 +40,7 @@ from pydantic import BaseModel, conint
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
-from common.http_client import sync_request
+from common import model_http
 from common.realtime_speech import BEST_VOICE, Reading, SpeechRefused, has_words, speaks_in_session
 from common.speech_audio import SoundEncoder
 from common.token_utils import num_tokens_from_string
@@ -115,7 +115,7 @@ class HTTPBasedTTS(Base):
         Send HTTP request to TTS service.
         """
         url = append_path_segment(self.base_url, endpoint)
-        response = requests.post(url, headers=self.headers, json=payload, stream=stream, timeout=60)
+        response = model_http.post(url, allow_private=model_http.local_driver(getattr(self, "_FACTORY_NAME", "")), headers=self.headers, json=payload, stream=stream, timeout=60)
 
         if response.status_code != 200:
             try:
@@ -179,7 +179,7 @@ class FishAudioTTS(Base):
         text = self.normalize_text(text)
         request = ServeTTSRequest(text=text, reference_id=self.ref_id)
 
-        with httpx.Client() as client:
+        with httpx.Client(transport=model_http.ModelTransport(), trust_env=False, follow_redirects=False) as client:
             try:
                 with client.stream(
                     method="POST",
@@ -347,7 +347,7 @@ class MistralTTS(HTTPBasedTTS):
             raise ValueError("Mistral speech requires a model and text")
         payload = {"model": self.model_name.strip(), "input": text, "voice_id": voice, "response_format": "mp3", "stream": False}
         try:
-            with requests.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, timeout=60, stream=True, allow_redirects=False) as response:
+            with model_http.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, timeout=60, stream=True, allow_redirects=False) as response:
                 if response.status_code != 200:
                     raise ValueError("Mistral speech request failed")
                 data = bytearray()
@@ -386,7 +386,10 @@ class OpenAICompatibleTTS(HTTPBasedTTS):
         if not text.strip() or (voice is not None and not voice.strip()):
             raise ValueError("A non-empty speech request is required")
         payload = {**self._build_payload(text, voice or self._default_voice()), "response_format": "mp3", "stream": False}
-        with httpx.Client(timeout=60, follow_redirects=False, trust_env=False) as client, client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response:
+        with (
+            httpx.Client(timeout=60, follow_redirects=False, trust_env=False, transport=model_http.ModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME))) as client,
+            client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response,
+        ):
             if response.status_code != 200 or not response.headers.get("content-type", "").lower().startswith(("audio/", "application/octet-stream")):
                 raise ValueError("Invalid compatible speech response")
             audio = bytearray()
@@ -411,7 +414,10 @@ class NewAPITTS(OpenAITTS):
 
     def tts(self, text: str, voice: str = "alloy") -> Iterator[bytes]:
         payload = self._build_payload(self.normalize_text(text), voice)
-        with httpx.Client(timeout=60, follow_redirects=False, trust_env=False) as client, client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response:
+        with (
+            httpx.Client(timeout=60, follow_redirects=False, trust_env=False, transport=model_http.ModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME))) as client,
+            client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response,
+        ):
             if response.status_code != 200 or not response.headers.get("content-type", "").startswith(("audio/", "application/octet-stream")):
                 raise ValueError("Invalid New API speech response")
             yield from response.iter_bytes()
@@ -635,7 +641,7 @@ class StepFunTTS(OpenAITTS):
         self.default_voice = os.environ.get("STEPFUN_TTS_VOICE") or "cixingnansheng"
         super().__init__(key, model_name, base_url, **kwargs)
 
-    def tts(self, text, voice=None, response_format: Literal["wav", "mp3", "flac", "opus", "pcm"] = "mp3"):
+    def tts(self, text: str, voice: str | None = None, response_format: Literal["wav", "mp3", "flac", "opus", "pcm"] = "mp3") -> Iterator[bytes | int]:
         text = self.normalize_text(text)
         if response_format not in self._SUPPORTED_RESPONSE_FORMATS:
             raise ValueError(f"Unsupported response_format={response_format!r}. Supported: {sorted(self._SUPPORTED_RESPONSE_FORMATS)}")
@@ -647,14 +653,15 @@ class StepFunTTS(OpenAITTS):
             "response_format": response_format,
         }
 
-        response = sync_request("POST", append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload)
-
-        if response.status_code != 200:
-            raise Exception(f"**Error**: {response.status_code}, {response.text}")
-
-        for chunk in response.iter_bytes():
-            if chunk:
-                yield chunk
+        with (
+            httpx.Client(transport=model_http.ModelTransport(), trust_env=False, timeout=60, follow_redirects=False) as client,
+            client.stream("POST", append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload) as response,
+        ):
+            if response.status_code != 200:
+                raise RuntimeError(f"StepFun TTS request failed (HTTP {response.status_code})")
+            for chunk in response.iter_bytes():
+                if chunk:
+                    yield chunk
 
         yield num_tokens_from_string(text)
 
@@ -685,7 +692,7 @@ class RAGconTTS(Base):
 
         payload = {"model": self.model_name, "input": text, "voice": voice}
 
-        response = requests.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, stream=stream, timeout=60)
+        response = model_http.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, stream=stream, timeout=60)
 
         try:
             if response.status_code != 200:

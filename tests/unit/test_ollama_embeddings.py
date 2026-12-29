@@ -27,6 +27,8 @@ async def test_native_embedding_and_probe_share_the_unversioned_mount(monkeypatc
         return httpx.Response(200, json={"embeddings": [[1.0, 0.5] for _ in data["input"]], "prompt_eval_count": 3})
 
     def sdk(**kwargs: Any) -> Client:
+        assert kwargs["follow_redirects"] is False and kwargs["trust_env"] is False
+        assert kwargs.pop("transport").allow_private
         client = Client(**kwargs, transport=httpx.MockTransport(respond))
         clients.append(client)
         return client

@@ -189,7 +189,7 @@ def test_vision_request_copies_nested_options_and_default(monkeypatch: pytest.Mo
         payload.setdefault("extra_body", {"sampling": []})["sampling"].append("provider")
         return SimpleNamespace(json=lambda: {"answer": "fixture"})
 
-    monkeypatch.setattr(cv.requests, "post", post)
+    monkeypatch.setattr(cv.model_http, "post", post)
     model = model_class.__new__(model_class)
     model.base_url, model.model_name, model.api_key, model.key = "https://fixture.invalid", "fixture", "fixture", "fixture"
     args = ([], False)

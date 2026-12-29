@@ -26,6 +26,8 @@ from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.tool_decorator import tool
 from tests.support.openai_http import finish_test_logging, intercept_chat
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 CALLS = [
     {"id": "call-first", "type": "function", "function": {"name": "first", "arguments": '{ "query": "中文", "n": 1 }'}},
     {"id": "call-second", "type": "function", "function": {"name": "second", "arguments": '{"query":"two"}'}},

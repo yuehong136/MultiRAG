@@ -15,6 +15,8 @@ from core.llm.chat_model.models.minimax_chat import MiniMaxChat
 from tests.support.openai_http import finish_test_logging
 from tests.support.resource_journal import ResourceJournal
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 _PRIVATE = "do-not-echo-fixture"
 _LIMIT = {"base_resp": {"status_code": 1027, "status_msg": f"frequency limit reached {_PRIVATE}"}}
 _COMPATIBLE = {"error": {"code": "rate_limit_exceeded", "message": _PRIVATE}}

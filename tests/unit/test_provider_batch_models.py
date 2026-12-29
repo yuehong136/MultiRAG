@@ -16,6 +16,8 @@ from api.db.services import model_provider_service, provider_verification
 from common import settings
 from core.llm import ChatModel, CvModel, chat, cv
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 
 @pytest.mark.parametrize("name,disabled", [("Qwen3.5-Plus", True), ("qwen3.6-plus", True), ("qwen2.5-vl", False)])
 async def test_active_qwen_cv_final_image_stream_and_video_payload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, disabled: bool) -> None:

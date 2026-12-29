@@ -15,6 +15,8 @@ import pytest
 from common.token_utils import chat_tokens_from_response
 from core.llm import ChatModel, EmbeddingModel, RerankModel
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 
 @pytest.fixture
 def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
