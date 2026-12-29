@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.routing import APIRoute
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import MutableHeaders
+from starlette.types import Message, Receive, Scope, Send
 
 from api.apps.deps import get_storage
 from api.db.db_models import CompilationVersion, get_async_db
@@ -17,6 +19,16 @@ from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_paginatio
 
 
 class CommitRoute(APIRoute):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Include exceptions resolved by FastAPI (auth and validation), even
+        # when no endpoint body is reached. Snapshot visibility can change.
+        async def private_response(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "private, no-store"
+            await send(message)
+
+        await super().handle(scope, receive, private_response)
+
     def get_route_handler(self) -> Any:
         original = super().get_route_handler()
 
@@ -27,8 +39,8 @@ class CommitRoute(APIRoute):
                 return await original(request)
             except CommitError as exc:
                 if request.method == "HEAD":
-                    return Response(status_code=exc.status, headers={"Cache-Control": "private, no-store"})
-                return JSONResponse({"code": exc.status, "message": str(exc), "data": None}, status_code=exc.status, headers={"Cache-Control": "private, no-store"})
+                    return Response(status_code=exc.status)
+                return JSONResponse({"code": exc.status, "message": str(exc), "data": None}, status_code=exc.status)
 
         return handle
 
