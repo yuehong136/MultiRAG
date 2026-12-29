@@ -27,6 +27,7 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 	}
 
 	baseURL := strings.TrimRight(serverURL, "/")
+	client := pdfHTTPClient(baseURL, common.GetEnv(common.EnvDoclingServerURL))
 	auth := ""
 	if apiKey != "" {
 		auth = "Bearer " + apiKey
@@ -60,7 +61,7 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 			return ParseResult{Err: err}
 		}
 		url := baseURL + candidate.endpoint
-		resp, err := postPDFJSON(ctx, url, auth, candidate.body())
+		resp, err := postPDFJSON(ctx, client, url, auth, candidate.body())
 		if err != nil {
 			lastErr = fmt.Errorf("%s: %w", candidate.endpoint, err)
 			continue

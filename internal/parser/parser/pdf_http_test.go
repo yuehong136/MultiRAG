@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"multirag/internal/utility"
 )
 
 type pdfTransport func(*http.Request) (*http.Response, error)
@@ -18,13 +20,15 @@ func (f pdfTransport) RoundTrip(req *http.Request) (*http.Response, error) { ret
 func TestPDFSoMarkUnconfiguredNeverSends(t *testing.T) {
 	t.Setenv("SOMARK_BASE_URL", "")
 	t.Setenv("SOMARK_API_KEY", "test-secret")
-	original := pdfHTTPClient
-	t.Cleanup(func() { pdfHTTPClient = original })
 	var calls atomic.Int32
-	pdfHTTPClient = &http.Client{Transport: pdfTransport(func(*http.Request) (*http.Response, error) {
-		calls.Add(1)
-		return nil, errors.New("network must not be used")
-	})}
+	for _, client := range []*http.Client{utility.GetSSRFHTTPClient(), utility.GetSchemeSafeHTTPClient()} {
+		original := client.Transport
+		t.Cleanup(func() { client.Transport = original })
+		client.Transport = pdfTransport(func(*http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return nil, errors.New("network must not be used")
+		})
+	}
 	p := NewPDFParser()
 	p.ParseMethod = "SoMark"
 	if res := p.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock")); res.Err == nil || !strings.Contains(res.Err.Error(), "somark_base_url") || calls.Load() != 0 {
@@ -88,5 +92,25 @@ func TestPDFMinerUWaitsForCompletedTask(t *testing.T) {
 	p.OutputFormat = "markdown"
 	if res := p.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF")); res.Err != nil || res.Markdown != "A\n\nB" || calls.Load() != 3 {
 		t.Fatalf("pending result handling: %q %v, calls=%d", res.Markdown, res.Err, calls.Load())
+	}
+}
+
+func TestPDFHTTPClientDeploymentSelection(t *testing.T) {
+	for _, tc := range []struct {
+		base, configured string
+		local            bool
+	}{
+		{"http://service/parse", "", false},
+		{"http://service/parse", "http://service/", false},
+		{"http://service/parse", " http://service/parse/ ", true},
+	} {
+		client := pdfHTTPClient(tc.base, tc.configured)
+		want := utility.GetSSRFHTTPClient().Transport
+		if tc.local {
+			want = utility.GetSchemeSafeHTTPClient().Transport
+		}
+		if client.Transport != want || client.Timeout != pdfHTTPTimeout || client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+			t.Fatal("document provider policy lost")
+		}
 	}
 }

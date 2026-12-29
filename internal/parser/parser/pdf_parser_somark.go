@@ -108,7 +108,7 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 		return "", fmt.Errorf("parser: SoMark request: %w", err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := doPDFRequest(pdfHTTPClient, req)
+	resp, err := doPDFRequest(pdfHTTPClient(baseURL, common.GetEnv(common.EnvSOMarkBaseURL)), req)
 	if err != nil {
 		return "", fmt.Errorf("parser: SoMark submit: %w", err)
 	}
@@ -149,7 +149,7 @@ func soMarkPoll(ctx context.Context, baseURL, taskID, apiKey string) (map[string
 		return nil, fmt.Errorf("parser: SoMark poll request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := doPDFRequest(pdfHTTPClient, req)
+	resp, err := doPDFRequest(pdfHTTPClient(baseURL, common.GetEnv(common.EnvSOMarkBaseURL)), req)
 	if err != nil {
 		return nil, fmt.Errorf("parser: SoMark poll: %w", err)
 	}
