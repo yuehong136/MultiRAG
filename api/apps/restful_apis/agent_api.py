@@ -21,6 +21,7 @@ from uuid import uuid4
 import jwt
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, Field, field_validator
 from sqlalchemy import delete, func, select, update
@@ -1756,100 +1757,53 @@ async def trace(
 @router.get("/agents/{canvas_id}/sessions", summary="获取Canvas会话列表", response_description="成功获取会话列表", dependencies=[Depends(parse_pagination)])
 async def sessions(
     canvas_id: str,
-    user_id: str | None = Query(None, description="用户ID筛选"),
-    exp_user_id: str | None = Query(None, description="实验用户ID筛选"),
+    request: Request,
+    session_id: str | None = Query(None, alias="id", description="会话 ID 精确匹配"),
+    user_id: str | None = Query(None, description="会话用户 ID"),
     page: PageQuery = 1,
     page_size: PageSizeQuery = 30,
     orderby: str = Query("update_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
-    keywords: str | None = Query(None, description="搜索关键词"),
+    keywords: str | None = Query(None, description="匹配会话 ID 或已保存的名称"),
     from_date: str | None = Query(None, description="开始日期"),
     to_date: str | None = Query(None, description="结束日期"),
-    dsl: bool = Query(True, description="是否包含DSL"),
+    dsl: bool = Query(True, description="是否包含 DSL"),
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
     canvas: UserCanvas = Depends(_require_canvas_access),
 ) -> JSONResponse:
-    """
-    获取Canvas的会话历史
-
-    概要：查询指定Canvas的所有对话会话，支持多维度筛选和分页。
-
-    参数：
-    - **canvas_id**: Canvas ID
-    - **user_id**: 用户ID，筛选特定用户的会话
-    - **page**: 页码
-    - **page_size**: 每页数量
-    - **orderby**: 排序字段
-    - **desc**: 是否降序
-    - **keywords**: 搜索关键词
-    - **from_date**: 开始日期
-    - **to_date**: 结束日期
-    - **dsl**: 是否包含DSL配置
-
-    返回：
-    - dict: 包含以下字段
-        - total: 总会话数
-        - sessions: 会话列表
-
-    会话信息包含：
-    - session_id: 会话ID
-    - user_id: 用户ID
-    - message: 消息历史
-    - dsl: Canvas配置（可选）
-    - create_time: 创建时间
-    - update_time: 更新时间
-
-    功能：
-    1. 验证Canvas访问权限
-    2. 根据条件筛选会话
-    3. 分页返回结果
-
-    权限要求：
-    - 用户必须是Canvas的所有者
-
-    筛选条件：
-    - 按用户筛选
-    - 按时间范围筛选
-    - 关键词搜索
-
-    异常处理：
-    - 如果无权限，返回 OPERATING_ERROR
-
-    注意：
-    - dsl字段可能较大，按需获取
-    - 支持日期范围查询
-    """
-
-    if exp_user_id:
-        sess = await db.run_sync(lambda session: API4ConversationService.get_names(session, canvas_id, exp_user_id))  # TODO(async-phase4)
-        return get_json_result(data={"total": len(sess), "sessions": sess})
-
-    include_dsl = dsl
-
+    """返回当前页 data 和符合筛选条件的总数 total。所有者可见详细日志，成员仅可见本人会话的 ID 和名称。"""
+    query = request.query_params
+    controls = ("id", "user_id", "keywords", "from_date", "to_date", "orderby", "desc", "dsl")
+    if "exp_user_id" in query or any(len(query.getlist(key)) > 1 for key in controls):
+        return get_data_error_result(retmsg="Invalid session query parameter.")
+    if orderby not in {"id", "name", "create_time", "create_date", "update_time", "update_date", "tokens", "duration", "round", "thumb_up"}:
+        return get_data_error_result(retmsg="Invalid session order.")
+    if any(key in query and query[key] not in {"true", "false", "True", "False"} for key in ("desc", "dsl")):
+        return get_data_error_result(retmsg="Invalid session flag.")
+    owner = canvas.user_id == user.platform_user_id
     try:
-        total, sess = await db.run_sync(  # TODO(async-phase4)
-            lambda session: API4ConversationService.get_list(
-                session,
-                canvas_id,
-                user.id,
-                page,
-                page_size,
-                orderby,
-                desc,
-                None,
-                user_id,
-                include_dsl,
-                keywords or "",
-                from_date,
-                to_date,
-                exp_user_id=exp_user_id,
-                source="agent",
-            )
+        count, rows = API4ConversationService.page_queries(
+            canvas_id,
+            page,
+            page_size,
+            orderby,
+            desc,
+            session_id=session_id,
+            user_id=user_id,
+            include_dsl=dsl,
+            keywords=keywords or "",
+            from_date=from_date,
+            to_date=to_date,
+            source="agent",
+            runner_id=None if owner else user.platform_user_id,
         )
-        return get_json_result(data={"total": total, "sessions": [_normalize_agent_session(item) for item in sess]})
-    except Exception as e:
-        return server_error_response(e)
+    except (ValueError, OverflowError):
+        return get_data_error_result(retmsg="Invalid session date range.")
+    total = (await db.execute(count)).scalar_one()
+    records = (await db.execute(rows)).mappings()
+    items = [_normalize_agent_session(dict(row)) if owner else dict(row) for row in records]
+    return JSONResponse(content=jsonable_encoder({"code": RetCode.SUCCESS, "message": "success", "data": items, "total": total}))
 
 
 @router.post("/agents/{canvas_id}/sessions", summary="创建Canvas会话", response_description="成功创建会话")
@@ -1921,8 +1875,11 @@ async def get_session(
     返回：
     - dict: 会话的完整信息
     """
-    conv = await db.get(API4Conversation, session_id)
-    if conv is None or conv.dialog_id != canvas_id or conv.source != "agent":
+    query = select(API4Conversation).where(API4Conversation.id == session_id, API4Conversation.dialog_id == canvas_id, API4Conversation.source == "agent")
+    if canvas.user_id != user.platform_user_id:
+        query = query.where(API4ConversationService.runner_scope(user.platform_user_id))
+    conv = await db.scalar(query)
+    if conv is None:
         return get_data_error_result(retmsg="Session not found.")
     return get_json_result(data=_normalize_agent_session(conv.to_dict()))
 

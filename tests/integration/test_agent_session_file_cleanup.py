@@ -9,7 +9,7 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import AgentExecutionOrigin, API4Conversation, Conversation, Dialog, UserCanvas
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, Conversation, Dialog, UserCanvas, UserTenant
 from api.db.services.agent_execution_service import snapshot_digest
 from api.db.services.file_service import FileService
 from api.db.services.runtime_attachment_service import GENERATED_FILES
@@ -246,3 +246,22 @@ def test_only_who_may_delete_reaches_a_session_or_a_file(agent_files_api: dict[s
     # A session is deleted through its own Agent only.
     assert delete_session(env, agent(env), session_id)["retcode"] != 0
     assert state(env)[1:] == before[1:]
+
+
+def test_member_cannot_delete_another_runners_files(agent_files_api: dict[str, Any]) -> None:
+    env = agent_files_api
+    agent_id = agent(env)
+    owner, member = env["owners"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == agent_id).values(permission="team"))
+        db.add(UserTenant(id=uuid4().hex, user_id=member, tenant_id=owner, role="normal", invited_by=owner, status="1"))
+        db.commit()
+    image = made(env)
+    session_id = session(env, agent_id, turn([], [image]), origin=True)
+    before = state(env)
+    assert delete_session(env, agent_id, session_id, login=1)["retcode"] == RetCode.DATA_ERROR
+    assert state(env) == before
+    assert read_object(env["storage"], env["bucket"], f"{image['created_by']}-downloads/{image['id']}") == PNG
+    owned = session(env, agent_id, [], runner=1, origin=True)
+    assert delete_session(env, agent_id, owned, login=1)["retcode"] == 0
+    assert state(env) == before
