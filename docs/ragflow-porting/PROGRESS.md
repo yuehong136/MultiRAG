@@ -3,6 +3,12 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-30 · 第三十批本地组合验收
+
+[第三十批](batch-after-e290a0d4.md)从 `3e7cfbe052555fe751dfb4dc4cfee00640dd57ac` 到 `b59d6e8ba10fff5d47cb0fd2ca8724e974444ac6`，共 20 项、74 个子项。累计连续本地验收 600 项、1537 个子项，421 项核对固定 Web。受验后端 `08b384e8c3eb7e88008c631890728d4afef68b56`，固定 Web `d3e015695f79d8989e2cb3486dc3477baac8c67c`。
+
+完成 RAPTOR 分组与预算调整、画布版本导出、模型发现与能力编辑、分块及批量索引。隔离服务验证和保留的既有失败见批次记录。
+
 ## 2026-12-30 · 第二十九批本地组合验收
 
 [第二十九批](batch-after-a1a79ab9.md)从 `62457075d4c4013ce1db706d357eb5fbfe1a7113` 到 `e290a0d476bc60e335d6dfa7a51ed2d7d95de75c`，共 20 项、63 个子项。累计连续本地验收 580 项、1463 个子项，408 项核对固定 Web。受验后端 `692249d42dec997cfd8d58fabb5067442d91d1dd`，固定 Web `eb4d807dd3916a25520f2bbcd6152e373d36e052`。
