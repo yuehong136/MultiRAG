@@ -15,7 +15,7 @@ import (
 )
 
 func TestUnifiedChatProviderWire(t *testing.T) {
-	for _, provider := range []string{"Groq", "NVIDIA", "LongCat", "SILICONFLOW", "302.AI", "Tongyi-Qianwen", "Astraflow", "Avian", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible"} {
+	for _, provider := range []string{"Groq", "NVIDIA", "LongCat", "SILICONFLOW", "302.AI", "Tongyi-Qianwen", "Astraflow", "Avian", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible", "OrcaRouter", "PPIO", "Qiniu", "Perplexity", "RAGcon", "StepFun", "Upstage", "TokenHub", "TokenPony", "TogetherAI", "vLLM", "Xinference", "xAI", "VolcEngine", "Xiaomi", "XunFei Spark", "Zhipu-AI"} {
 		t.Run(provider, func(t *testing.T) {
 			var received atomic.Int32
 			azure := provider == "Azure-OpenAI"
@@ -39,6 +39,10 @@ func TestUnifiedChatProviderWire(t *testing.T) {
 					if r.URL.RequestURI() != "/selected/deployments/bound/chat/completions?api-version=2024-10-21" || r.Header.Get("Authorization") != "" || r.Header.Get("api-key") != "fixture" || req.Model != "" {
 						t.Error("wrong Azure endpoint or authentication")
 					}
+				} else if provider == "Xiaomi" {
+					if r.URL.Path != path || r.Header.Get("api-key") != "fixture" || r.Header.Get("Authorization") != "" || req.Model != "bound" {
+						t.Error("wrong Xiaomi endpoint or authentication")
+					}
 				} else if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer fixture" || req.Model != "bound" {
 					t.Error("changed endpoint, credential or selected model")
 				}
@@ -50,6 +54,9 @@ func TestUnifiedChatProviderWire(t *testing.T) {
 					if len(req.Tools) > 0 {
 						fmt.Fprintln(w, `data: {"id":"bound-tool","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"search","arguments":"{\"q\":"}}]}}]}`)
 						fmt.Fprintln(w, "\n"+`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":1}}`)
+					} else if provider == "TokenPony" {
+						fmt.Fprintln(w, `data: {"id":"bound-text","choices":[{"index":0,"delta":{"content":"answer"}}]}`)
+						fmt.Fprintln(w, "\n"+`data: {"finish_reason":"stop"}`)
 					} else {
 						fmt.Fprintln(w, `data: {"id":"bound-text","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":{"total_tokens":1}}`)
 					}
@@ -74,6 +81,10 @@ func TestUnifiedChatProviderWire(t *testing.T) {
 			input := []Message{{Role: "user", Content: "question"}}
 			for _, tools := range []bool{false, true} {
 				config := &ChatConfig{collectUsage: true}
+				if provider == "Zhipu-AI" {
+					enabled := true
+					config.Thinking = &enabled
+				}
 				id := "bound-text"
 				if tools {
 					config.Tools = []map[string]any{{"type": "function", "function": map[string]any{"name": "search"}}}
@@ -130,7 +141,7 @@ func TestUnifiedChatProviderWire(t *testing.T) {
 }
 
 func TestUnifiedChatRejectsBrokenUsageAndHTTPFailure(t *testing.T) {
-	for _, provider := range []string{"SILICONFLOW", "Tongyi-Qianwen", "Groq", "CometAPI", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible"} {
+	for _, provider := range []string{"SILICONFLOW", "Tongyi-Qianwen", "Groq", "CometAPI", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible", "OrcaRouter", "PPIO", "Qiniu", "Perplexity", "RAGcon", "StepFun", "Upstage", "TokenHub", "TokenPony", "TogetherAI", "vLLM", "Xinference", "xAI", "VolcEngine", "Xiaomi", "XunFei Spark", "Zhipu-AI"} {
 		t.Run(provider, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct{ Stream bool }
@@ -302,6 +313,40 @@ data: [DONE]
 			}, nil, nil, tc.parser)
 			if err != nil || reasoning.String() != tc.expected || answer.String() != "answer[DONE]" {
 				t.Fatal("reasoning fields duplicated", err, answer.String(), reasoning.String())
+			}
+		})
+	}
+}
+
+func TestUnifiedChatRootTerminal(t *testing.T) {
+	for _, tt := range []struct {
+		name, wire           string
+		requireDone, success bool
+	}{
+		{"standalone", `data: {"finish_reason":"stop","usage":{"total_tokens":7}}`, false, true},
+		{"empty choices", `data: {"choices":[],"finish_reason":"stop","usage":{"total_tokens":7}}`, false, true},
+		{"root stop then usage", `data: {"finish_reason":"stop"}` + "\n\n" + `data: {"choices":[],"usage":{"total_tokens":7}}`, false, true},
+		{"failure", `data: {"finish_reason":"stop","error":{"message":"internal"}}`, false, false},
+		{"filter", `data: {"finish_reason":"content_filter"}`, false, false},
+		{"truncated", `data: {"choices":[{"delta":{"content":"prefix"}}]}`, false, false},
+		{"requires sentinel", `data: {"finish_reason":"stop"}`, true, false},
+		{"bad usage", `data: {"finish_reason":"stop","usage":{"total_tokens":-2}}`, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var done int
+			usage := common.ModelUsage{}
+			err := HandleStreamingResponse(strings.NewReader(tt.wire+"\n\n"), &APIConfig{Context: t.Context()}, tt.requireDone, func(text, _ *string) error {
+				if text != nil && *text == "[DONE]" {
+					done++
+				}
+				return nil
+			}, &ChatConfig{collectUsage: true}, &usage, OpenAIParserConfig)
+			if tt.success {
+				if err != nil || done != 1 || !usage.Reported || usage.TotalTokens != 7 {
+					t.Fatal("missing terminal", err, done, usage)
+				}
+			} else if err == nil || done != 0 || usage.Reported {
+				t.Fatal("invalid stream published success", err, done, usage)
 			}
 		})
 	}

@@ -1538,7 +1538,7 @@ class PerplexityEmbed(Base):
     def __init__(self, key, model_name="pplx-embed-v1-0.6b", base_url="https://api.perplexity.ai"):
         if not base_url:
             base_url = "https://api.perplexity.ai"
-        self.base_url = base_url.rstrip("/")
+        self.base_url = base_url.rstrip("/").removesuffix("/v1")
         self.api_key = key
         self.model_name = model_name
         self.headers = {

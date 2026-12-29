@@ -5,6 +5,12 @@
 [`chat_model/base.py`](./chat_model/base.py) 与 `chat_model/models/` 仍提供同步入口。
 排查模型行为时先确认实际注册和调用方，不只按模型文件名定位。
 
+## Perplexity 连接
+
+同一连接可以选择 Sonar 对话和 `pplx-embed` 向量模型。自定义地址可以保留反向代理前缀，
+末尾的 `/v1` 只使用一次。普通对话、流式对话和工具调用都使用 `/v1/sonar`。
+向量仍按模型类型使用 `/v1/embeddings` 或 `/v1/contextualizedembeddings`，并将 `base64_int8` 向量解码为浮点数。
+
 ## GreenPT 连接
 
 在模型提供商中选择 [GreenPT](https://greenpt.ai)，填写 API 密钥。默认端点是 `https://api.greenpt.ai/v1`。专有连接可以使用带前缀的根地址或 `/v1` 地址。模型发现只读取目录，展示的六个预设不代表当前账号已有权限。选择要用的模型后再验证和保存，验证会发起真实模型调用，可能产生费用。
@@ -465,6 +471,10 @@ Redis 失败按原路径合成，损坏缓存、空音频、非法音频块及�
 
 ## 模型发现
 
+Jina 通过 `/v1/models` 读取公开目录，通义千问通过所选区域的 `/compatible-mode/v1/models` 读取账号可用的模型。
+两者按响应的 `data[].id` 登记，保留命名空间和原有版本后缀。目录中的展示名称和所有者不参与组装模型 ID。
+已知 ID 使用内置能力和上下文上限，未识别的模型可以在添加前修改声明。
+
 自建 Hugging Face TEI / TGI 时，在模型提供商中输入服务根地址，可以保留反向代理前缀。
 “查找模型”只读取该服务的 `GET /info`，不会执行推理。TEI 的 embedding 和 reranker
 分别对应嵌入、重排，TGI 对应聊天。未启用鉴权的目录可留空密钥，实际验证和保存按连接要求填写。
@@ -495,7 +505,9 @@ RAGcon 默认使用 `https://connect.ragcon.com/v1`，从远端获取候选，�
 - `GET /model-catalog` 只读连接所在区域的内置列表，返回候选、版本和是否支持远程发现。
 - `POST /model-catalog` 使用空对象，服务端用已保存的地址和凭据获取厂商声明。合并时同名保留内置声明，
   以免厂商只返回 ID 时用推断值替换能力或上下文长度。远程失败返回 502，页面可切回内置列表。
-- `POST /model-imports` 接受上次预览的 `version`、`remote` 和去重的 `model_names`。
+- `POST /model-imports` 接受上次预览的 `version`、`remote` 和 `models`。每个声明包含不可修改的 `model_name`、
+  `model_types`、`max_tokens` 和 `is_tools`，名称必须在本次目录中且不得重复。
+  编辑未勾选的候选只会产生本地草稿，勾选后确认添加才会提交。切换连接或来源时清除草稿。
   服务端按相同来源重新读取，远程模式会再次请求厂商。连接或目录变化返回 409，需刷新后重新确认。
   同一事务只新增缺少的模型，返回 `added` 与 `skipped`。已停用的同名模型也跳过，保留原 ID、参数和默认引用。
 

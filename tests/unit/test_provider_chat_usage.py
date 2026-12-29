@@ -40,7 +40,7 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path.endswith("/messages"):
                 authenticated = self.headers.get("x-api-key") == "local-key"
-            elif "/deployments/" in self.path:
+            elif "/deployments/" in self.path or getattr(state, "api_key_header", False):
                 authenticated = self.headers.get("api-key") == "local-key" and "Authorization" not in self.headers
             else:
                 authenticated = self.headers.get("Authorization") == "Bearer local-key"
@@ -81,6 +81,8 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
                         {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}},
                         {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8, "completion_tokens_details": {"reasoning_tokens": 2}}},
                     ]
+                if getattr(state, "root_finish", None):
+                    events[-2] = {"finish_reason": state.root_finish}
                 if "/deployments/" in self.path and "stream_options" not in payload:
                     events = [{k: v for k, v in event.items() if k != "usage"} for event in events if event["choices"]]
                 body = "".join("data: " + json.dumps({**base, **event}) + "\n\n" for event in events)
@@ -189,6 +191,19 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
         "BaiChuan",
         "Groq",
         "StepFun",
+        "Perplexity",
+        "Qiniu",
+        "Upstage",
+        "TogetherAI",
+        "TokenHub",
+        "TokenPony",
+        "RAGcon",
+        "Xinference",
+        "Xiaomi",
+        "XunFei Spark",
+        "ZHIPU-AI",
+        "VLLM",
+        "xAI",
         "LongCat",
         "NovitaAI",
         "OrcaRouter",
@@ -224,7 +239,8 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
     ],
 )
 async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None:
-    model = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
+    usage_provider.api_key_header = factory == "Xiaomi"
+    model = ChatModel[factory]("local-key", "sonar" if factory == "Perplexity" else "chat", usage_provider.url, provider=factory, max_retries=0)
     history = [{"role": "user", "content": "usage"}]
     usage_provider.reply = {
         "id": "ordinary",
@@ -244,11 +260,11 @@ async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None
         assert "".join(result[:-1]) == "answer"
         total = result[-1]
         assert (total, total.prompt, total.completion, total.calls) == (8, 3, 5, 1)
-        assert all(path == "/private/v1/chat/completions" and ok for path, ok, _ in usage_provider.requests)
+        expected = "/private/v1/sonar" if factory == "Perplexity" else "/private/v1/chat/completions"
+        assert all(path == expected and ok for path, ok, _ in usage_provider.requests), usage_provider.requests
         (_, _, normal), (_, _, streamed) = usage_provider.requests
         assert normal.get("stream_options") is None
-        if factory != "OrcaRouter":
-            assert streamed["stream_options"] == {"include_usage": True}
+        assert streamed["stream_options"] == {"include_usage": True}
     finally:
         if hasattr(model, "async_client"):
             await model.async_client.close()
@@ -563,3 +579,32 @@ async def test_ollama_registered_native_counters(usage_provider: Any) -> None:
     assert [body for path, _, body in requests if path.endswith("/api/show")] == [{"name": "fixture"}]
     assert len(requests) == 3
     assert all(ok and "stream_options" not in body for path, ok, body in requests if path.endswith("/api/chat"))
+
+
+@pytest.mark.parametrize("factory", ["VolcEngine", "TokenPony", "Perplexity"])
+async def test_provider_root_stop_and_nonstream_error(usage_provider: Any, factory: str) -> None:
+    model = ChatModel[factory]("local-key", "sonar" if factory == "Perplexity" else "chat", usage_provider.url, provider=factory, max_retries=0)
+    history = [{"role": "user", "content": "usage"}]
+    usage_provider.reply = {
+        "id": "failed",
+        "created": 1,
+        "object": "chat.completion",
+        "model": "chat",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "partial"}, "finish_reason": "stop"}],
+        "error": {"message": "private-provider-failure"},
+        "usage": {"total_tokens": 7},
+    }
+    try:
+        answer, count = await model.async_chat("", history)
+        assert "ERROR" in answer and "private-provider-failure" not in answer and "partial" not in answer and count == 0
+        usage_provider.root_finish = "stop"
+        result = [part async for part in model.async_chat_streamly("", history, {})]
+        assert "".join(result[:-1]) == "answer" and result[-1] == 8
+        usage_provider.root_finish = "content_filter"
+        result = [part async for part in model.async_chat_streamly("", history, {})]
+        assert "ERROR" in result[-2] and result[-1] != 8
+        assert len(usage_provider.requests) == 3
+    finally:
+        await model.async_client.close()
+        if close := getattr(model.client, "close", None):
+            close()

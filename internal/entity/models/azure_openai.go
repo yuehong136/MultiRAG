@@ -117,7 +117,7 @@ func (a *AzureOpenAIModel) adapter(deployment string, api *APIConfig) (*openAICh
 	driver := newOpenAIChatDriver(map[string]string{"default": base}, suffix, a.Name(), azureOpenAIChatBody)
 	driver.parser = OpenAIParserConfig
 	driver.parser.RequestStreamUsage = version >= "2024-09-01"
-	driver.httpClient, driver.authHeader = a.httpClient, "api-key"
+	driver.httpClient, driver.authHeader = a.httpClient, apiKeyHeader
 	driver.streamIdleTimeout, driver.strictDiscovery = a.streamIdleTimeout, true
 	driver.strictStream = true
 	driver.azureContentFilter, driver.waitForStreamEOF = true, true

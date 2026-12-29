@@ -16,9 +16,38 @@ import (
 type BaseModel struct {
 	httpClient *http.Client
 	httpError  func(*http.Response) error
+	authHeader func(http.Header, string)
 }
 
-func newJSONPostRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any) (*http.Request, error) {
+func apiKeyHeader(header http.Header, key string) {
+	header.Set("api-key", key)
+}
+
+func (b *BaseModel) applyAuth(header http.Header, apiConfig *APIConfig) {
+	if apiConfig == nil || apiConfig.APIKey == nil {
+		return
+	}
+	key := strings.TrimSpace(*apiConfig.APIKey)
+	if key == "" {
+		return
+	}
+	if b.authHeader != nil {
+		b.authHeader(header, key)
+		return
+	}
+	header.Set("Authorization", "Bearer "+key)
+}
+
+func (b *BaseModel) doGetRequest(ctx context.Context, url string, apiConfig *APIConfig) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid model endpoint")
+	}
+	b.applyAuth(req.Header, apiConfig)
+	return b.send(req)
+}
+
+func (b *BaseModel) newJSONPostRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any) (*http.Request, error) {
 	body, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -31,16 +60,12 @@ func newJSONPostRequest(ctx context.Context, url string, apiConfig *APIConfig, r
 	if reqBody["stream"] == true {
 		req.Header.Set("Accept", "text/event-stream")
 	}
-	if apiConfig != nil && apiConfig.APIKey != nil {
-		if key := strings.TrimSpace(*apiConfig.APIKey); key != "" {
-			req.Header.Set("Authorization", "Bearer "+key)
-		}
-	}
+	b.applyAuth(req.Header, apiConfig)
 	return req, nil
 }
 
 func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any) (io.ReadCloser, error) {
-	req, err := newJSONPostRequest(ctx, url, apiConfig, reqBody)
+	req, err := b.newJSONPostRequest(ctx, url, apiConfig, reqBody)
 	if err != nil {
 		return nil, err
 	}

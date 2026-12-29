@@ -21,7 +21,9 @@ type XunFeiModel struct{ *openAIChatDriver }
 
 func NewXunFeiModel(urls map[string]string, suffix URLSuffix) *XunFeiModel {
 	d := newOpenAIChatDriver(urls, suffix, "XunFei Spark", xunFeiChatBody)
+	d.parser = OpenAIParserConfig
 	d.waitForStreamEOF = true
+	d.strictDiscovery = true
 	d.rejectNonzeroCode = true
 	return &XunFeiModel{d}
 }
@@ -145,6 +147,15 @@ func (x *XunFeiModel) ListModels(ctx context.Context, api *APIConfig) ([]ListMod
 
 	if err := requestContext(api).Err(); err != nil {
 		return nil, err
+	}
+	// The hosted Spark catalog has no discovery route. A configured
+	// gateway inventory uses the same resolved key as its chat calls.
+	if x.URLSuffix.Models != "" {
+		local, err := sparkAPIConfig(api)
+		if err != nil {
+			return nil, err
+		}
+		return x.openAIChatDriver.ListModels(ctx, local)
 	}
 	names := []string{sparkModel}
 	if api != nil && api.Catalog != nil {

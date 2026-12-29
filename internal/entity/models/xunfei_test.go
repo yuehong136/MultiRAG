@@ -167,3 +167,29 @@ func TestXunFeiCatalogDiscoveryAndSelectedVerification(t *testing.T) {
 		t.Fatal("unbound X2 credential sent to another domain")
 	}
 }
+
+func TestXunFeiGatewayDiscoveryUsesTheCurrentSparkCredential(t *testing.T) {
+	received := make(chan string, 3)
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v2/models" || r.Header.Get("api-key") != "" {
+			t.Error("wrong request")
+		}
+		received <- r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"data":[{"id":"custom"}]}`)
+	}))
+	d := NewXunFeiModel(map[string]string{"default": server.URL}, URLSuffix{Models: "v2/models"})
+	for _, item := range []struct{ stored, header string }{
+		{`{"spark_app_id":"a","spark_api_key":"k","spark_api_secret":"s","spark_api_password":"p"}`, "Bearer p"},
+		{"new", "Bearer new"},
+	} {
+		cfg := &APIConfig{APIKey: &item.stored}
+		rows, err := d.ListModels(t.Context(), cfg)
+		if err != nil || len(rows) != 1 || rows[0].Name != "custom" || len(received) != 1 || <-received != item.header {
+			t.Fatal("wrong discovery or credential", err)
+		}
+	}
+	bad := `{"spark_api_password":"partial"}`
+	if _, err := d.ListModels(t.Context(), &APIConfig{APIKey: &bad}); err == nil || len(received) != 0 {
+		t.Fatal("invalid credential used")
+	}
+}

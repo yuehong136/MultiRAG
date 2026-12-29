@@ -24,9 +24,6 @@ func qiniuChatBody(name string, messages []Message, config *ChatConfig, stream b
 	if err != nil {
 		return nil, err
 	}
-	if stream {
-		body["stream_options"] = map[string]bool{"include_usage": true}
-	}
 	applyQiniuThinkingConfig(body, name, config)
 	return body, nil
 }

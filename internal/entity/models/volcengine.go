@@ -5,12 +5,10 @@
 package models
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -21,23 +19,20 @@ import (
 )
 
 // VolcEngine implements Ark chat, discovery and text input to multimodal embedding.
-type VolcEngine struct {
-	*DummyModel
-	httpClient *http.Client
-}
+type VolcEngine struct{ *openAIChatDriver }
 
 func NewVolcEngine(baseURL map[string]string, suffix URLSuffix) *VolcEngine {
-	return &VolcEngine{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}}
+	d := newOpenAIChatDriver(baseURL, suffix, "volcengine", volcEngineBody)
+	d.parser = OpenAIParserConfig
+	d.fragmentedToolIDs = true
+	d.requireStreamDone = true
+	return &VolcEngine{d}
 }
-func (v *VolcEngine) Name() string { return "volcengine" }
 
 func volcEngineBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
 	body, err := boundChatBody(name, messages, config, stream)
 	if err != nil {
 		return nil, err
-	}
-	if stream {
-		body["stream_options"] = map[string]bool{"include_usage": true}
 	}
 	if config == nil || config.Thinking == nil {
 		return body, nil
@@ -104,100 +99,6 @@ func volcEngineCredentials(stored string) (key, endpoint string, err error) {
 		return "", "", invalid
 	}
 	return key, endpoint, nil
-}
-
-func (v *VolcEngine) request(method, suffix string, config *APIConfig, body map[string]any) (*http.Response, error) {
-	if config == nil || config.APIKey == nil || strings.TrimSpace(*config.APIKey) == "" {
-		return nil, fmt.Errorf("volcengine: API key is required")
-	}
-	if suffix == "" {
-		return nil, fmt.Errorf("volcengine: endpoint suffix is missing")
-	}
-	baseURL, err := resolveModelBaseURL(v.BaseURL, config.Region)
-	if err != nil {
-		return nil, err
-	}
-	key, endpoint, err := volcEngineCredentials(*config.APIKey)
-	if err != nil {
-		return nil, err
-	}
-	// A deployment is a chat alias only. Embedding and discovery use the
-	// catalog ID even when this instance also serves chat.
-	if endpoint != "" && body["messages"] != nil {
-		body["model"] = endpoint
-	}
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		reader = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(requestContext(config), method, joinModelURL(baseURL, suffix), reader)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := v.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("volcengine request: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("volcengine request failed (HTTP %d)", resp.StatusCode)
-	}
-	return resp, nil
-}
-
-func (v *VolcEngine) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	apiConfig = apiConfig.withContext(ctx)
-
-	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
-	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
-	defer cancelCall()
-	body, err := volcEngineBody(name, messages, config, false)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := v.request(http.MethodPost, v.URLSuffix.Chat, apiConfig, body)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if config != nil && config.Tools != nil {
-		return decodeBoundToolResponse(resp.Body, apiConfig)
-	}
-	reply, err = decodeLegacyChatResponse(resp.Body)
-	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	return reply, err
-}
-
-func (v *VolcEngine) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	apiConfig = apiConfig.withContext(ctx)
-
-	results := resetToolStream(config, modelUsage)
-	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
-	defer cancelCall()
-	if sender == nil {
-		return fmt.Errorf("stream sender is required")
-	}
-	body, err := volcEngineBody(name, messages, config, true)
-	if err != nil {
-		return err
-	}
-	resp, err := v.request(http.MethodPost, v.URLSuffix.Chat, apiConfig, body)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	decoder := legacyChatDecoder{fragmentedIDs: true}
-	return decoder.stream(resp.Body, apiConfig, config == nil || config.Tools == nil, sender, results, modelUsage)
 }
 
 // Missing modalities are allowed on legacy ID-only inventories. Explicit nulls

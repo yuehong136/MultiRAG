@@ -732,6 +732,15 @@ class Base(_AsyncToolChat):
         if self._thinking_alias and isinstance(thought := getattr(part, "thinking", None), str) and not (getattr(part, "reasoning_content", None) or getattr(part, "reasoning", None)):
             part.reasoning_content = thought
 
+    async def _create_completion(self, client: Any, **request: Any) -> Any:
+        result = await self._send_completion(client, **request)
+        if not request.get("stream") and getattr(result, "error", None) is not None:
+            raise ValueError("Model provider rejected the response")
+        return result
+
+    async def _send_completion(self, client: Any, **request: Any) -> Any:
+        return await client.chat.completions.create(**request)
+
     def _set_stream_usage(self, options: dict[str, Any]) -> None:
         if self._request_stream_usage:
             options["stream_options"] = {**(options.get("stream_options") or {}), "include_usage": True}
@@ -741,6 +750,14 @@ class Base(_AsyncToolChat):
         # closing the socket without a final choice must not commit partial tools.
         finished = False
         async for chunk in response:
+            if getattr(chunk, "error", None) is not None:
+                raise ValueError("Model provider rejected the stream")
+            if root_finish := getattr(chunk, "finish_reason", None):
+                if root_finish not in {"stop", "length", "tool_calls"}:
+                    raise ValueError("Model provider rejected the stream")
+                finished = True
+                if not getattr(chunk, "choices", None):
+                    chunk.choices = []
             if getattr(chunk, "choices", None):
                 if self._require_finish_reason and chunk.choices[0].finish_reason:
                     finished = True
@@ -806,7 +823,7 @@ class Base(_AsyncToolChat):
 
         request_kwargs = chat_template_request_options(self.model_name, {**request_kwargs, "chat_template_kwargs": kwargs.get("chat_template_kwargs")})
         self._set_stream_usage(request_kwargs)
-        response = await self.async_client.chat.completions.create(**request_kwargs)
+        response = await self._create_completion(self.async_client, **request_kwargs)
 
         usage = kwargs.get("_usage") or _StreamUsage()
         async with response:
@@ -893,7 +910,7 @@ class Base(_AsyncToolChat):
             self._set_stream_usage(options)
         if allow_tools:
             options.update(tools=self.tools, tool_choice="auto")
-        response = await self._tool_client().chat.completions.create(model=self.model_name, messages=self._outbound_history(history), **options)
+        response = await self._create_completion(self._tool_client(), model=self.model_name, messages=self._outbound_history(history), **options)
         if stream:
             async with response:
                 yield self._stream_chunks(response)
@@ -925,7 +942,7 @@ class Base(_AsyncToolChat):
             kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
         with_reasoning = kwargs.pop("with_reasoning", True)
         request_options = chat_template_request_options(self.model_name, {**gen_conf, **kwargs})
-        response = await self.async_client.chat.completions.create(model=self.model_name, messages=self._outbound_history(history), **request_options)
+        response = await self._create_completion(self.async_client, model=self.model_name, messages=self._outbound_history(history), **request_options)
 
         tokens = _response_tokens(response)
         if not response.choices or not response.choices[0].message:
@@ -933,7 +950,7 @@ class Base(_AsyncToolChat):
         message = response.choices[0].message
         self._normalize_part(message)
         ans = (message.content or "").strip()
-        if with_reasoning and getattr(self, "_FACTORY_NAME", None) in ("Jina", "Mistral"):
+        if with_reasoning and getattr(self, "_FACTORY_NAME", None) in ("Jina", "Mistral", "Perplexity"):
             if thought := getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None):
                 ans = f"<think>{thought}</think>{ans}"
         if response.choices[0].finish_reason == "length":
@@ -956,6 +973,7 @@ class Base(_AsyncToolChat):
 
 
 class XinferenceChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "Xinference"
 
     def __init__(self, key=None, model_name="", base_url="", **kwargs):
@@ -1467,7 +1485,6 @@ class OpenAI_APIChat(Base):
 
 
 class VLLMChat(OpenAI_APIChat):
-    _request_stream_usage = False
     _FACTORY_NAME = "VLLM"
 
 
@@ -1486,8 +1503,32 @@ class NewAPIChat(Base):
         self.async_client.max_retries = 0
 
 
+class PerplexityChat(Base):
+    """Sonar uses the OpenAI response format on its own endpoint."""
+
+    _request_stream_usage = True
+    _FACTORY_NAME = "Perplexity"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url or "https://api.perplexity.ai/v1", **kwargs)
+
+    async def _send_completion(self, client: Any, **request: Any) -> Any:
+        from openai.types.chat import ChatCompletion, ChatCompletionChunk
+
+        # Keep transport options outside the model payload, just as the SDK does.
+        body = {**(request.pop("extra_body", None) or {}), **request}
+        options = {key.removeprefix("extra_"): body.pop(key) for key in ("extra_headers", "extra_query", "timeout") if key in body}
+        return await client.post("/sonar", body=body, options=options, cast_to=ChatCompletion, stream=bool(body.get("stream")), stream_cls=openai.AsyncStream[ChatCompletionChunk])
+
+
 class Xiaomi(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "Xiaomi"
+
+    async def _send_completion(self, client: Any, **request: Any) -> Any:
+        headers = {name: value for name, value in (request.get("extra_headers") or {}).items() if name.lower() not in {"authorization", "api-key"}}
+        request["extra_headers"] = {**headers, "api-key": client.api_key, "Authorization": openai.Omit()}
+        return await super()._send_completion(client, **request)
 
     def __init__(self, key: str, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         if not base_url:
@@ -1593,6 +1634,7 @@ class ReplicateChat(Base):
 
 
 class SparkChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "XunFei Spark"
     _maas_endpoint = "https://maas-api.cn-huabei-1.xf-yun.com/v2"
     _spark_endpoint = "https://spark-api-open.xf-yun.com"
@@ -1842,6 +1884,7 @@ class GoogleChat(Base):
 
 
 class TokenPonyChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "TokenPony"
 
     def __init__(self, key, model_name, base_url="https://ragflow.vip-api.tokenpony.cn/v1", **kwargs):
@@ -2165,7 +2208,7 @@ class LiteLLMBase(_AsyncToolChat):
             ans = (message.content or "").strip()
             if ans and response.choices[0].finish_reason == "length":
                 ans = self._length_stop(ans)
-            if with_reasoning and self.provider in {SupportedLiteLLMProvider.StepFun, SupportedLiteLLMProvider.LongCat, SupportedLiteLLMProvider.Groq}:
+            if with_reasoning and self.provider in {SupportedLiteLLMProvider.StepFun, SupportedLiteLLMProvider.LongCat, SupportedLiteLLMProvider.Groq, SupportedLiteLLMProvider.Upstage}:
                 if thought := self._reasoning_text(message):
                     ans = f"<think>{thought}</think>{ans}"
             return ans, tokens
@@ -2173,7 +2216,7 @@ class LiteLLMBase(_AsyncToolChat):
     def _reasoning_text(self, message: Any) -> str:
         reasoning = getattr(message, "reasoning", None)
         content = getattr(message, "reasoning_content", None)
-        if self.provider in {SupportedLiteLLMProvider.StepFun, SupportedLiteLLMProvider.OpenRouter}:
+        if self.provider in {SupportedLiteLLMProvider.StepFun, SupportedLiteLLMProvider.OpenRouter, SupportedLiteLLMProvider.Upstage}:
             return reasoning or content or ""
         return content or reasoning or ""
 
@@ -2271,7 +2314,16 @@ class LiteLLMBase(_AsyncToolChat):
                 completion_args.pop("stream_options", None)
             # LiteLLM drops the usage option on these OpenAI-compatible
             # adapters unless it is included in the request's allowlist.
-            if self.provider in {SupportedLiteLLMProvider.Nvidia, SupportedLiteLLMProvider.DeepInfra}:
+            if self.provider in {
+                SupportedLiteLLMProvider.Nvidia,
+                SupportedLiteLLMProvider.DeepInfra,
+                SupportedLiteLLMProvider.OrcaRouter,
+                SupportedLiteLLMProvider.TokenHub,
+                SupportedLiteLLMProvider.TogetherAI,
+                SupportedLiteLLMProvider.xAI,
+                SupportedLiteLLMProvider.Upstage,
+                SupportedLiteLLMProvider.ZHIPU_AI,
+            }:
                 completion_args["allowed_openai_params"] = ["stream_options"]
         if tools and self.tools:
             choice = "auto"
@@ -2401,6 +2453,7 @@ class RAGconChat(Base):
     Default Base URL: https://connect.ragcon.com/v1
     """
 
+    _request_stream_usage = True
     _FACTORY_NAME = "RAGcon"
 
     def __init__(self, key, model_name, base_url=None, **kwargs):

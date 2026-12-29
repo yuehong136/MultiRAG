@@ -19,7 +19,7 @@ func (m *ChatModel) OpenAIChatBaseURL() (string, error) {
 	switch driver := m.ModelDriver.(type) {
 	case interface{ openAIChatBinding() *openAIChatDriver }:
 		d := driver.openAIChatBinding()
-		if d == nil || d.DummyModel == nil || d.authHeader != "" {
+		if d == nil || d.DummyModel == nil || d.authHeader != nil || d.provider == "volcengine" {
 			return "", unavailable
 		}
 		urls, suffix = d.BaseURL, d.URLSuffix.Chat
