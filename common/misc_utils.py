@@ -127,46 +127,26 @@ def convert_bytes(size_in_bytes: int) -> str:
         return f"{size:.2f} {units[i]}"
 
 
-def once(func):
-    """
-    A thread-safe decorator that ensures the decorated function runs exactly once,
-    caching and returning its result for all subsequent calls. This prevents
-    race conditions in multi-thread environments by using a lock to protect
-    the execution state.
-
-    Args:
-        func (callable): The function to be executed only once.
-
-    Returns:
-        callable: A wrapper function that executes `func` on the first call
-                  and returns the cached result thereafter.
-
-    Example:
-        @once
-        def compute_expensive_value():
-            print("Computing...")
-            return 42
-
-        # First call: executes and prints
-        # Subsequent calls: return 42 without executing
-    """
+def once[T, **P](func: Callable[P, T]) -> Callable[P, T]:
+    """Serialize calls and cache the first successful result, including None."""
     executed = False
-    result = None
+    result: T
     lock = threading.Lock()
 
-    def wrapper(*args, **kwargs):
+    @functools.wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
         nonlocal executed, result
         with lock:
             if not executed:
-                executed = True
                 result = func(*args, **kwargs)
-        return result
+                executed = True
+            return result
 
     return wrapper
 
 
 @once
-def pip_install_torch():
+def pip_install_torch() -> None:
     device = os.getenv("DEVICE", "cpu")
     if device == "cpu":
         return
