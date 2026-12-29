@@ -23,7 +23,7 @@ func TestDialogSelectScope(t *testing.T) {
 	if err != nil || strings.Contains(q, "kb_id") || !strings.Contains(q, `where "doc_id" = 'd1'`) {
 		t.Fatal(q, err)
 	}
-	for _, stmt := range []string{"SELECT * FROM multirag_other", "SELECT * FROM multirag_owner JOIN x", "SELECT (SELECT 1) FROM multirag_owner", "SELECT * FROM multirag_owner; DELETE FROM multirag_owner"} {
+	for _, stmt := range []string{"SELECT 'foreign' AS doc_id FROM multirag_owner", "SELECT * FROM multirag_other", "SELECT * FROM multirag_owner JOIN x", "SELECT (SELECT 1) FROM multirag_owner", "SELECT * FROM multirag_owner; DELETE FROM multirag_owner"} {
 		if _, err := DialogSelect(stmt, table, []string{"k"}, []string{"d"}, false); err == nil {
 			t.Fatal(stmt)
 		}

@@ -15,6 +15,7 @@ from api.service.semantic_layer_service import text_embedding_service as semanti
 from api.service.semantic_layer_service.models import OwnerType, SemanticElementType, SemanticTextData
 from common.config_utils import CONFIGS
 from common.doc_store.doc_store_base import OrderByExpr
+from common.doc_store.retrieval_sql import scoped_select, source_select
 from core.utils.milvus_conn import MilvusConnection
 
 
@@ -43,6 +44,7 @@ def test_table_aggregate_scans_all_rows(sdk_store: tuple[Any, MilvusClient, str]
     schema.add_field("row_number", DataType.INT64, is_primary=True)
     schema.add_field("vector", DataType.FLOAT_VECTOR, dim=2)
     schema.add_field("doc_id", DataType.VARCHAR, max_length=64)
+    schema.add_field("kb_id", DataType.VARCHAR, max_length=64)
     schema.add_field("docnm_kwd", DataType.VARCHAR, max_length=64)
     schema.add_field("chunk_data", DataType.JSON)
     schema.add_field("note", DataType.VARCHAR, nullable=True, max_length=128)
@@ -51,13 +53,25 @@ def test_table_aggregate_scans_all_rows(sdk_store: tuple[Any, MilvusClient, str]
     owner = "O'Brien LIMIT 3 AND 中文"
     for start in range(0, 17_000, 1000):
         rows = [
-            {"row_number": i, "vector": [float(i), 0.0], "doc_id": owner if i < 10 else "other", "docnm_kwd": "doc", "chunk_data": {"n": 1}, "note": "" if i == 0 else None}
+            {
+                "row_number": i,
+                "kb_id": "visible" if i < 6 else "hidden",
+                "vector": [float(i), 0.0],
+                "doc_id": owner if i < 10 else "other",
+                "docnm_kwd": "doc",
+                "chunk_data": {"n": 1, "kb_id": "spreadsheet", "doc_id": "spoofed"},
+                "note": "" if i == 0 else None,
+            }
             for i in range(start, start + 1000)
         ]
         assert store.get_client().upsert(name, rows)["upsert_count"] == len(rows)
     assert reader.query(name, output_fields=["count(*)"], consistency_level="Strong")[0]["count(*)"] == 17_000
     assert store.sql(f"SELECT COUNT(*) AS n FROM {name}", 1, "json") == {"rows": [[17_000]], "columns": [{"name": "n"}]}
     assert store.sql(f'SELECT SUM(chunk_data["n"]) AS n FROM {name}', 1, "json") == {"rows": [[17_000]], "columns": [{"name": "n"}]}
+    scoped = scoped_select(f"SELECT SUM(chunk_data[\"n\"]) AS n FROM {name} WHERE row_number >= 0 OR doc_id = 'other'", name, ["visible", "second"], [owner, "missing"], milvus=True)
+    assert store.sql(scoped, 1, "json")["rows"] == [[6]]
+    cited = source_select(scoped, name, "docnm_kwd", True, milvus=True)
+    assert store.sql(cited, 20, "json")["rows"] == [[owner, "doc", "visible"]] * 6
     escaped_owner = owner.replace("'", "''")
     sql = f"SELECT COUNT(*) AS n FROM {name} WHERE doc_id = '{escaped_owner}' AND row_number >= 1 AND row_number <= 7 AND row_number <> 3 AND note IS NULL"
     assert store.sql(sql, 1, "json")["rows"] == [[6]]

@@ -414,8 +414,8 @@ class MilvusConnectionBase(DocStoreConnection):
             if simple_count:
                 count = conn.query(collection_name, filter=filter_expr, output_fields=["count(*)"])[0]["count(*)"]
                 return {"rows": [[count]], "columns": [{"name": simple_count.group(1) or "COUNT(*)"}]} if format == "json" else [[count]]
-            # Always fetch chunk_data + doc_id + docnm_kwd for table parser queries
-            output_fields = ["chunk_data", "doc_id", "docnm_kwd"]
+            # Project the authorized dataset with its documents for cross-dataset citations.
+            output_fields = ["chunk_data", "doc_id", "docnm_kwd", "kb_id"]
             if has_aggregate:
                 # Aggregate queries need all matching rows; use iterator to bypass 16384 limit
                 results = self._query_all(conn, collection_name, filter_expr or "", output_fields)
@@ -432,7 +432,9 @@ class MilvusConnectionBase(DocStoreConnection):
             if "chunk_data" in df.columns:
                 json_expanded = df["chunk_data"].apply(lambda v: v if isinstance(v, dict) else (json.loads(v) if isinstance(v, str) and v else {}))
                 json_df = pd.json_normalize(json_expanded)
-                df = pd.concat([df.drop(columns=["chunk_data"]), json_df], axis=1)
+                # A spreadsheet header cannot replace source identity.
+                physical = df.drop(columns=["chunk_data"])
+                df = pd.concat([physical, json_df.drop(columns=physical.columns.intersection(json_df.columns))], axis=1)
 
             # --- Handle aggregation in Python ---
             if has_aggregate:

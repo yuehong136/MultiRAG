@@ -36,6 +36,8 @@ def test_scope_combines_model_expression_and_preserves_literal() -> None:
         source_select(query, "chunks", "docnm_kwd", True)
         == "SELECT DISTINCT doc_id, docnm_kwd, kb_id FROM chunks WHERE ((value = 'MiX' OR kb_id = 'other') AND kb_id = 'mine') AND doc_id IN ('one', 'two') LIMIT 20"
     )
+    with pytest.raises(ValueError, match="source column"):
+        scoped_select("SELECT 'foreign' AS doc_id FROM chunks", "chunks", ["mine"], ["mine-doc"])
     with pytest.raises(ValueError, match="Empty document"):
         scoped_select("SELECT id FROM chunks", "chunks", ["mine"], [])
 

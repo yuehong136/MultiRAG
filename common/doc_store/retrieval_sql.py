@@ -43,6 +43,9 @@ def table_select(statement: str, table: str) -> exp.Select:
             raise ValueError("Unsupported table retrieval function")
         if isinstance(node, exp.Column) and (node.db or node.catalog or (node.table and node.table != relation.alias_or_name)):
             raise ValueError("Unexpected column qualifier")
+        if isinstance(node, exp.Alias) and node.alias.lower() in {"doc_id", "docnm_kwd", "docnm", "kb_id", "kb_id_kwd"}:
+            if not isinstance(node.this, exp.Column) or node.this.name.lower() != node.alias.lower():
+                raise ValueError("Invalid source column alias")
         if isinstance(node, exp.TableAlias) and node.columns:
             raise ValueError("Renaming source columns is unsupported")
     return query

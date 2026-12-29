@@ -90,6 +90,13 @@ func parseTableSelect(query, table string, aliases map[string]string) (*sqlparse
 			default:
 				return false, fmt.Errorf("unsupported cast type")
 			}
+		case *sqlparser.AliasedExpr:
+			switch n.As.Lowered() {
+			case "doc_id", "docnm_kwd", "docnm", "kb_id", "kb_id_kwd":
+				if col, ok := n.Expr.(*sqlparser.ColName); !ok || col.Name.Lowered() != n.As.Lowered() {
+					return false, fmt.Errorf("invalid source column alias")
+				}
+			}
 		case *sqlparser.FuncExpr:
 			if !n.Qualifier.IsEmpty() {
 				return false, fmt.Errorf("qualified functions are unsupported")
