@@ -42,6 +42,9 @@ class _PipelineBundle(LLMBundle):
         self.db = None
         self.max_length = 1024
 
+    def clone(self) -> _PipelineBundle:
+        return _PipelineBundle()
+
     def chat(
         self,
         system: str,

@@ -248,20 +248,23 @@ def _research_tools(
         else None
     )
     tables = [kb for kb in kbs if (getattr(kb, "parser_config", None) or {}).get("field_map")]
-    sql = None
-    if field_map and tables and not dialog.meta_data_filter and not filter_exp and attachments is None:
-        sql = partial(
-            use_sql,
+
+    async def research_sql(question: str) -> dict[str, Any] | None:
+        return await use_sql(
+            question,
             field_map=field_map,
             tenant_id=[kb.tenant_id for kb in tables],
             kb_names=[kb.name for kb in tables],
-            chat_mdl=chat_mdl,
+            chat_mdl=reasoner.chat_mdl,
             kb_ids=[kb.id for kb in tables],
             research=True,
         )
-    return RAGTools(
+
+    sql = research_sql if field_map and tables and not dialog.meta_data_filter and not filter_exp and attachments is None else None
+    reasoner = RAGTools(
         chat_mdl, dialog.prompt_config, lookup, reader_id=dialog.tenant_id, internet_enabled=use_web_search, messages=messages, sql=sql, compilation={key: value[1] for key, value in sources.items()}
     )
+    return reasoner
 
 
 def _research_knowledge(kbinfos: dict[str, Any], max_tokens: int) -> list[str]:

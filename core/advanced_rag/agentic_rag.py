@@ -227,7 +227,19 @@ class RAGTools:
     async def _research(self, question: str, query: str) -> None:
         from .agentic_rag_graph import run_agentic_rag
 
-        await run_agentic_rag(self, question, query)
+        # Clone at the start of the async turn. Scoped document views borrow
+        # this unbound model. Only native claims need another private binding.
+        original = self.chat_mdl
+        isolate = getattr(original, "isolated", None)
+        if not callable(isolate):
+            await run_agentic_rag(self, question, query)
+            return
+        async with isolate() as research_model:
+            self.chat_mdl = research_model
+            try:
+                await run_agentic_rag(self, question, query)
+            finally:
+                self.chat_mdl = original
 
     async def research(self, chunk_info: Row, question: str, query: str, depth: int = 3, callback: Progress | None = None) -> None:
         self._search_cache.clear()

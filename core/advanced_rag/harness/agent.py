@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from copy import copy
 from typing import Any
 
 from ..agentic_rag import RAGTools
@@ -133,14 +132,11 @@ class ResearchToolSession:
 
 
 async def _research_native(tools: RAGTools, session: ResearchToolSession, data: Row) -> None:
-    # The transport stays owned by the request's LLMBundle. Binding on that
-    # shared object would leak claim-specific tools into concurrent calls and
-    # the final answer, overwriting application tool sessions.
-    local = copy(tools.chat_mdl)
-    local.mdl = copy(tools.chat_mdl.mdl)
-    local.mdl.max_rounds = tools.mode.max_agent_cycles - 1
-    local.bind_tools(session, session.schemas)
-    await tools.ask(RESEARCH_AGENT, data, native=local)
+    # Each concurrent claim owns its transport and tool binding, including on cancellation.
+    async with tools.chat_mdl.isolated() as local:
+        local.mdl.max_rounds = tools.mode.max_agent_cycles - 1
+        local.bind_tools(session, session.schemas)
+        await tools.ask(RESEARCH_AGENT, data, native=local)
     if session.failure is not None:
         raise session.failure
 
@@ -163,10 +159,11 @@ async def research_agent_loop(tools: RAGTools, claim: ClaimTarget, hint: str) ->
     data: dict[str, Any] = {"claim": claim.question, "query": claim.query, "navigation_hint": hint, "evidence": tools.excerpts()[:5]}
     provider = getattr(tools.chat_mdl, "mdl", None)
     if session.names:
-        # A vision wrapper owns a nested tool model. A shallow copy cannot
-        # provide a private binding for that model, so use JSON actions there.
+        # A vision wrapper delegates to another model with its own round
+        # budget. Keep JSON actions unless the claim can enforce that budget.
         if (
             not hasattr(provider, "_tool_chat_model")
+            and callable(getattr(tools.chat_mdl, "isolated", None))
             and getattr(tools.chat_mdl, "is_tools", False)
             and callable(getattr(provider, "async_chat_with_tools", None))
             and callable(getattr(provider, "bind_tools", None))
