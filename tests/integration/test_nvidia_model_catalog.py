@@ -76,7 +76,8 @@ def test_authorized_nvidia_catalog_and_explicit_import(http: tuple[Any, ...], mo
         assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
         catalog = result.json()["data"]
         assert [(item["model_name"], item["model_types"], item["max_tokens"]) for item in catalog["items"]] == [(known, ["chat"], 131072), (added, ["embedding"], 8192)]
-        selection = {"remote": True, "version": catalog["version"], "model_names": [added]}
+        model = {"model_name": added, "model_types": ["embedding"], "max_tokens": 8192}
+        selection = {"remote": True, "version": catalog["version"], "models": [model]}
         for mode in ("empty", "deny"):
             failed = client.post(url, json={})
             assert failed.status_code == 502 and "nim-test-credential" not in failed.text
@@ -84,7 +85,7 @@ def test_authorized_nvidia_catalog_and_explicit_import(http: tuple[Any, ...], mo
         rows.append({"id": "external/change"})
         assert client.post(path + "/model-imports", json=selection).status_code == 409
         rows.pop()
-        assert client.post(path + "/model-imports", json={**selection, "model_names": [added, "wrong/id"]}).status_code == 400
+        assert client.post(path + "/model-imports", json={**selection, "models": [model, {**model, "model_name": "wrong/id"}]}).status_code == 400
         assert snapshot() == before
         assert client.post(path + "/model-imports", json=selection).status_code == 200
         assert client.post(path + "/model-imports", json=selection).json()["data"]["skipped"] == [added]

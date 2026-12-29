@@ -96,14 +96,16 @@ class DiscoveredModel(ModelRegistration):
 class ModelImportInput(ModelInput):
     version: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
     remote: StrictBool
-    model_names: list[Annotated[StrictStr, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=2000)
+    models: list[ModelRegistration] = Field(min_length=1, max_length=2000)
 
-    @field_validator("model_names")
+    @field_validator("models")
     @classmethod
-    def distinct_names(cls, names: list[str]) -> list[str]:
-        if len(names) != len(set(names)):
+    def validate_selection(cls, models: list[ModelRegistration]) -> list[ModelRegistration]:
+        if len(models) != len({model.model_name for model in models}):
             raise ValueError("Duplicate model selection")
-        return names
+        if any(model.extra.keys() & {"thinking", "is_tools"} for model in models):
+            raise ValueError("Catalog features cannot be supplied as model options")
+        return models
 
 
 class ConnectionCandidate(ModelInput):

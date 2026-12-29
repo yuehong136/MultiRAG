@@ -2646,12 +2646,22 @@ def test_instance_catalog_is_additive_scoped_and_atomic(http: tuple[Any, ...], m
     assert refreshed.status_code == 200 and refreshed.headers["cache-control"] == "no-store"
     catalog = refreshed.json()["data"]
     assert catalog["total"] == 3 and catalog["version"] != original["version"]
-    selection = {"model_names": ["org/voice", "catalog-chat", "new-chat"], "version": catalog["version"], "remote": False}
+    models = [
+        {"model_name": "org/voice", "model_types": ["tts"], "max_tokens": 0},
+        {"model_name": "catalog-chat", "model_types": ["embedding"], "max_tokens": 42},
+        {"model_name": "new-chat", "model_types": ["chat", "image2text"], "max_tokens": 65536, "is_tools": False},
+    ]
+    names = [model["model_name"] for model in models]
+    selection = {"models": models, "version": catalog["version"], "remote": False}
     url = path + "/model-imports"
     assert client.post(url, json={**selection, "version": original["version"]}).status_code == 409
     assert client.post(url.replace(first["id"], second["id"]), json=selection).status_code == 409
-    assert client.post(url, json={**selection, "model_names": ["org/voice", "unknown"]}).status_code == 400
-    assert client.post(url, json={**selection, "model_names": ["org/voice", "org/voice"]}).status_code == 422
+    assert client.post(url, json={"model_names": names, "version": catalog["version"], "remote": False}).status_code == 422
+    assert client.post(url, json={**selection, "models": [models[0], {**models[1], "model_name": "unknown"}]}).status_code == 400
+    assert client.post(url, json={**selection, "models": [models[0], models[0]]}).status_code == 422
+    assert client.post(url, json={**selection, "models": [models[0], {**models[2], "max_tokens": -1}]}).status_code == 422
+    assert client.post(url, json={**selection, "models": [models[0], {**models[2], "model_types": ["video_generation"]}]}).status_code == 400
+    assert client.post(url, json={**selection, "models": [{**models[0], "extra": {"thinking": True}}]}).status_code == 422
     with engine.begin() as db:
         db.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models ADD CONSTRAINT reject_one CHECK (model_name <> 'new-chat')"))
     assert client.post(url, json=selection).status_code == 409
@@ -2664,12 +2674,13 @@ def test_instance_catalog_is_additive_scoped_and_atomic(http: tuple[Any, ...], m
     assert result.json()["data"]["skipped"] == ["catalog-chat"]
     assert [(item["name"], item["extra"]["verify"]) for item in result.json()["data"]["added"]] == [("org/voice", "unknown"), ("new-chat", "unknown")]
     replay = client.post(url, json=selection).json()["data"]
-    assert replay["added"] == [] and replay["skipped"] == selection["model_names"]
+    assert replay["added"] == [] and replay["skipped"] == names
     with Session(engine) as db:
         rows = {row.model_name: row for row in db.scalars(select(TenantModel).where(TenantModel.instance_id == first["id"]))}
-        assert set(rows) == set(selection["model_names"])
+        assert set(rows) == set(names)
         assert rows["org/voice"].max_tokens == 0 and rows["org/voice"].model_types == ["tts"]
-        assert rows["new-chat"].max_tokens == 100000 and rows["new-chat"].is_tools
+        assert rows["new-chat"].max_tokens == 65536 and not rows["new-chat"].is_tools
+        assert set(rows["new-chat"].model_types) == {"chat", "image2text"} and rows["new-chat"].extra["thinking"] is True
         assert rows["catalog-chat"].id == existing["id"] and rows["catalog-chat"].status == "inactive"
         assert rows["catalog-chat"].max_tokens == 8192 and rows["catalog-chat"].is_tools
         assert db.get(Tenant, owner).tenant_llm_id == existing["id"]
@@ -2718,7 +2729,7 @@ def test_saved_model_discovery_uses_owned_connection_and_no_inference(http: tupl
         assert response.headers["cache-control"] == "no-store" and calls == ["/v1/models"]
         catalog = response.json()["data"]
         assert [(item["model_name"], item["model_types"], item["source"]) for item in catalog["items"]] == [("known", ["tts"], "static"), ("org/embed", ["embedding"], "remote")]
-        selection = {"remote": True, "version": catalog["version"], "model_names": ["org/embed"]}
+        selection = {"remote": True, "version": catalog["version"], "models": [{"model_name": "org/embed", "model_types": ["embedding"], "max_tokens": 123}]}
         data.append({"id": "changed"})
         assert client.post(path + "/model-imports", json=selection).status_code == 409
         data.pop()
@@ -3797,7 +3808,7 @@ def test_huggingface_inference_discovery_and_scoped_import(http: tuple[Any, ...]
         assert inventory.status_code == 200 and secret not in inventory.text and inventory.headers["cache-control"] == "no-store"
         entry = inventory.json()["data"]
         assert [model["model_name"] for model in entry["items"]] == ["org/other"]
-        selection = {"remote": True, "version": entry["version"], "model_names": ["org/other"]}
+        selection = {"remote": True, "version": entry["version"], "models": [{"model_name": "org/other", "model_types": ["embedding"], "max_tokens": 512}]}
         with monkeypatch.context() as override:
             override.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=uuid4().hex))
             assert client.post(catalog, json={}).status_code == 404
