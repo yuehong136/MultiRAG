@@ -167,7 +167,7 @@ func (s *FileCommitService) Resolve(ctx context.Context, db *gorm.DB, prefix, id
 			return nil, snapshotError(409, "Dataset folder mapping is missing or ambiguous")
 		}
 		folder = rows[0]
-	} else if prefix == "folders" || prefix == "workspaces" || prefix == "workspace" {
+	} else if prefix == "workspaces" {
 		err := db.Where("id = ?", id).First(&folder).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, snapshotError(404, "Workspace not found")
@@ -891,7 +891,7 @@ func (s *FileCommitService) Versions(ctx context.Context, user, id string) ([]ma
 	}
 	result := []map[string]any{}
 	for _, r := range records {
-		if _, err := s.Resolve(ctx, db, "folders", r.FolderID, user, false, false); err != nil {
+		if _, err := s.Resolve(ctx, db, "workspaces", r.FolderID, user, false, false); err != nil {
 			var e *FileCommitError
 			if errors.As(err, &e) && (e.Status == 403 || e.Status == 404) {
 				continue
@@ -914,7 +914,7 @@ func (s *FileCommitService) Versions(ctx context.Context, user, id string) ([]ma
 			}
 			return nil, err
 		}
-		if _, err := s.Resolve(ctx, db, "folders", f.ParentID, user, false, false); err != nil {
+		if _, err := s.Resolve(ctx, db, "workspaces", f.ParentID, user, false, false); err != nil {
 			return nil, err
 		}
 	}

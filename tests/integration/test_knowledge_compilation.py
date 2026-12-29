@@ -70,12 +70,17 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
         membership=TenantMembershipEvidence(platform_user_id=current[0], tenant_id=current[0]),
         authentication=AuthenticationContext(source=AuthenticationSource.WEB_SESSION, assurance=IdentityAssurance.AUTHENTICATED, validated_at=datetime.now(UTC)),
     )
-    groups = "/api/v1/compilation_template_groups"
+    groups = "/api/v1/compilation-template-groups"
     base = f"/api/v1/datasets/{dataset}"
     url = base + "/artifacts/concept/mars"
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            templates = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
+            for retired_probe in ("/any_artifact", "/any_skill", "/artifacts_topics"):
+                assert (await client.get(base + retired_probe)).status_code == 404
+            for resource in ("/artifacts", "/skills"):
+                missing = await client.head(base + resource)
+                assert missing.status_code == 404 and missing.content == b"" and missing.headers["Cache-Control"] == "private, no-store"
+            templates = (await client.get("/api/v1/compilation-templates/builtins")).json()["data"]
             assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
             configs = {item["kind"]: item["config"] for item in templates}
             assert {kind for kind, cfg in configs.items() if cfg.get("rechunk_rules")} == {"knowledge_graph", "timeline", "page_index", "mind_map", "session_graph", "session_essence"}
@@ -111,7 +116,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             retained = (await client.put(f"{groups}/{legacy_group}", json={"name": "Previous", "templates": [{**retired, "id": legacy_child}]})).json()["data"]
             assert retained["templates"][0]["id"] == legacy_child and retained["templates"][0]["kind"] == "empty"
             assert (await client.delete(f"{groups}/{legacy_group}")).json()["code"] == 0
-            presets = (await client.get("/api/v1/compilation_templates/wiki_presets")).json()["data"]
+            presets = (await client.get("/api/v1/compilation-templates/wiki-presets")).json()["data"]
             assert [row["id"] for row in presets] == ["brand", "engineering", "general", "market", "product", "user_interview"]
             preset = presets[1]
             assert all(set(row) == {"id", "topic", "instruction", "example"} for row in presets)
@@ -230,6 +235,10 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
 
             assert (await client.delete(f"{groups}/{group_id}")).json()["code"] != 0
             assert (await client.get(url)).json()["data"]["content_md_rendered"] == "Mars"
+            present = await client.head(base + "/artifacts")
+            assert present.status_code == 200 and present.content == b"" and present.headers["Cache-Control"] == "private, no-store"
+            topics = (await client.get(base + "/artifacts/topics")).json()["data"]
+            assert topics["total"] == 1 and topics["items"][0]["topic"] == "Solar System"
             filtered = (await client.get(base + "/artifacts", params={"topic": " Solar System ", "page_type": "concept"})).json()["data"]
             assert filtered["total"] == 1 and filtered["items"][0]["topic"] == "Solar System"
             for params in ({"topic": "Solar"}, {"topic": "Solar System", "page_type": "entity"}):
@@ -258,13 +267,14 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert (await client.get(base + "/commits", params={"slug": "concept/absent"})).json()["data"]["total"] == 0
             latest = (await client.get(base + "/commits/" + revisions["commits"][0]["id"])).json()["data"]
             assert "-Mars" in latest["diff"] and latest["content_after"] == response["content_md_rendered"]
-            assert len((await client.get(f"/api/v1/files/{page}/versions")).json()["data"]) == 2
+            assert len((await client.get(f"/api/v1/workspace-files/{page}/versions")).json()["data"]) == 2
             readback = stored()
             assert len(readback) == 1 and readback[0]["pk"] not in prior["parts"]
             assert list(readback[0]["q_2_vec"]) == [0.0, 1.0]
             current[0] = uuid4().hex
             assert (await client.get(base + "/commits")).status_code == 404
-            assert (await client.get(base + "/artifacts_topics")).status_code == 404
+            assert (await client.get(base + "/artifacts/topics")).status_code == 404
+            assert (await client.head(base + "/artifacts")).status_code == 404
             assert (await client.delete(base + "/artifacts")).status_code == 404
             current[0] = tenant
             with Session(env["engine"]) as db:
@@ -278,6 +288,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 db.commit()
             assert (await client.get(url)).json()["data"]["content_md_rendered"] == latest["content_after"]
             assert (await client.delete(base + "/artifacts")).json()["data"]["deleted"] == {"wiki_page": 1}
+            assert (await client.head(base + "/artifacts")).status_code == 404
             assert (await client.get(url)).status_code == 404
             with Session(env["engine"]) as db:
                 assert db.scalar(select(CompilationRow.id)) is None
@@ -986,7 +997,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
 
     app.dependency_overrides[get_async_db] = session
     app.dependency_overrides[async_current_tenant_id] = lambda: actor[0]
-    groups = "/api/v1/compilation_template_groups"
+    groups = "/api/v1/compilation-template-groups"
     path = f"/api/v1/datasets/{kb}/documents/{doc}/structure/graph"
     children = [{"name": title, "kind": kind, "config": {"global_rules": title}} for title, kind in zip(titles, kinds, strict=True)]
     index = CompilationIndex(owner, kb, name)
@@ -999,7 +1010,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            builtins = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
+            builtins = (await client.get("/api/v1/compilation-templates/builtins")).json()["data"]
             children[2]["config"] = next(item["config"] for item in builtins if item["id"] == "page_index")
             assert "source-grounded" in children[2]["config"]["entity"]["description"]
             assert [f["type"] for f in children[2]["config"]["entity"]["fields"]] == ["title", "fact", "conclusion"]

@@ -142,7 +142,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		}
 		return w.Code, result
 	}
-	base := "/folders/" + cfg.Folder
+	base := "/workspaces/" + cfg.Folder
 	for _, suffix := range []string{"/commits", "/commits/" + cfg.First, "/commits/" + cfg.First + "/tree", "/commits/" + cfg.First + "/files/" + cfg.File + "/content", "/commits/diff?from=" + cfg.First + "&to=" + cfg.First, "/changes"} {
 		status, result := call("GET", base+suffix, cfg.User, "")
 		if status != 200 || result["code"] != float64(0) {
@@ -162,7 +162,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal(status)
 	}
 	ctx := context.Background()
-	folder, err := svc.Resolve(ctx, db, "folders", cfg.Folder, cfg.User, false, false)
+	folder, err := svc.Resolve(ctx, db, "workspaces", cfg.Folder, cfg.User, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	}
 	content := "go replacement"
 	req := entity.CreateFileCommit{Message: "go replacement", Files: []entity.FileChange{{FileID: cfg.File, Operation: "modify", Content: &content}}, ParentID: &cfg.First, ParentSpecified: true}
-	commit, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, req)
+	commit, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	bad := "bad"
 	req.Files[0].Content = &bad
 	req.ParentID = &commit.ID
-	if _, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, req); err == nil {
+	if _, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, req); err == nil {
 		t.Fatal("ignored storage failure")
 	}
 	store.fail = false
@@ -206,7 +206,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	store.failRemoveWorking = true
 	req.Files[0].Content = &bad
 	req.ParentID = &commit.ID
-	if _, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, req); err == nil {
+	if _, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, req); err == nil {
 		t.Fatal("cleanup fault hidden")
 	}
 	store.failWorking = false
@@ -237,7 +237,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	}
 	ordinaryID := strings.ReplaceAll(uuid.NewString(), "-", "")
 	ordinaryName, ordinaryBytes := "ordinary.txt", "history survives ordinary Files"
-	ordinaryCommit, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "ordinary lifecycle", Files: []entity.FileChange{{FileID: ordinaryID, Operation: "add", FileName: &ordinaryName, Content: &ordinaryBytes}}})
+	ordinaryCommit, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "ordinary lifecycle", Files: []entity.FileChange{{FileID: ordinaryID, Operation: "add", FileName: &ordinaryName, Content: &ordinaryBytes}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "concurrent", Files: []entity.FileChange{}, ParentID: &headID, ParentSpecified: true})
+			_, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "concurrent", Files: []entity.FileChange{}, ParentID: &headID, ParentSpecified: true})
 			results <- err
 		}()
 	}
@@ -294,7 +294,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal(success, conflict)
 	}
 	// Deleted live row must leave both Go and Python historical bytes readable.
-	deleted, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "go delete", Files: []entity.FileChange{{FileID: cfg.File, Operation: "delete"}}})
+	deleted, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "go delete", Files: []entity.FileChange{{FileID: cfg.File, Operation: "delete"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -392,7 +392,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 				t.Fatal("foreign JWT read another tenant's snapshot")
 			}
 		}
-		status, _ = call(t, foreign, http.MethodGet, "/api/v1/files/"+fileID+"/versions", nil)
+		status, _ = call(t, foreign, http.MethodGet, "/api/v1/workspace-files/"+fileID+"/versions", nil)
 		if status != http.StatusNotFound || after22SharedSQLFingerprint(t, env.Read) != before || !reflect.DeepEqual(env.ObjectKeys(t), keys) {
 			t.Fatal("foreign snapshot denial leaked versions or changed SQL/objects")
 		}
@@ -452,7 +452,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			t.Fatal(absent)
 		}
 		var versions []map[string]any
-		versionsPath := "/api/v1/files/" + page + "/versions"
+		versionsPath := "/api/v1/workspace-files/" + page + "/versions"
 		get(versionsPath, &versions)
 		digest := sha256.Sum256([]byte(saved))
 		if len(versions) != 2 || versions[0]["commit_id"] != second || versions[0]["hash"] != hex.EncodeToString(digest[:]) || versions[1]["commit_id"] != first {

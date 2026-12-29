@@ -190,7 +190,7 @@ class FileCommitService:
             if len(folders) != 1:
                 raise CommitError(409, "Dataset folder mapping is missing or ambiguous")
             identity = folders[0].id
-        elif prefix not in {"folders", "workspaces", "workspace"}:
+        elif prefix != "workspaces":
             raise CommitError(404, "Workspace not found")
         target_folder = await self.db.get(File, identity)
         if target_folder is None:
@@ -480,7 +480,7 @@ class FileCommitService:
         result = []
         for commit, item in records:
             try:
-                await self.resolve("folders", commit.folder_id, tenant, user)
+                await self.resolve("workspaces", commit.folder_id, tenant, user)
             except CommitError as exc:
                 if exc.status in {403, 404}:
                     continue
@@ -499,5 +499,5 @@ class FileCommitService:
             row = await self.db.get(File, file_id)
             if row is None:
                 raise CommitError(404, "File not found")
-            await self.resolve("folders", row.parent_id, tenant, user)
+            await self.resolve("workspaces", row.parent_id, tenant, user)
         return result

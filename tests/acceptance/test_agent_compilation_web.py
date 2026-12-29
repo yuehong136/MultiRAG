@@ -19,7 +19,7 @@ from tests.support.agent_tags import seed_agent, tags_http_api
 from tests.support.database import scratch_database
 from tests.support.product_acceptance import product_web_server
 
-GROUP_PATH = "/api/v1/compilation_template_groups"
+GROUP_PATH = "/api/v1/compilation-template-groups"
 TYPE = "compilation_template_group"
 
 
