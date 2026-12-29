@@ -27,7 +27,7 @@ type MistralOCRModel struct {
 }
 
 func NewMistralOCRModel(urls map[string]string, suffix URLSuffix) *MistralOCRModel {
-	return &MistralOCRModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: providerModelTransport, CheckRedirect: rejectModelRedirect}}
+	return &MistralOCRModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 
 func (*MistralOCRModel) Name() string { return "mistral_ocr" }

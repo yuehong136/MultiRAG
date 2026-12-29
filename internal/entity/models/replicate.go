@@ -24,7 +24,7 @@ type ReplicateModel struct {
 }
 
 func NewReplicateModel(urls map[string]string, suffix URLSuffix) *ReplicateModel {
-	return &ReplicateModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: providerModelTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, time.Second}
+	return &ReplicateModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: hostedModelTransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, time.Second}
 }
 
 func (r *ReplicateModel) Name() string { return "replicate" }

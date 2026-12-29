@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm"
 
 	"multirag/internal/common"
+	"multirag/internal/testsupport/modelhttp"
 
 	"bytes"
 	"context"
@@ -71,7 +72,9 @@ func TestMain(m *testing.M) {
 	if tokenizerPoolInitErr != nil {
 		fmt.Fprintf(os.Stderr, "tokenizer pool init failed (tests will skip tokenize-dependent cases): %v\n", tokenizerPoolInitErr)
 	}
-	os.Exit(m.Run())
+	cleanup := modelhttp.RouteFixtures()
+	defer cleanup()
+	m.Run()
 }
 
 func requireTokenizerPool(t *testing.T) {

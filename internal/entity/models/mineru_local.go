@@ -22,7 +22,7 @@ type MinerULocalModel struct {
 }
 
 func NewMinerULocalModel(urls map[string]string, suffix URLSuffix) *MinerULocalModel {
-	return &MinerULocalModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: providerModelTransport}}
+	return &MinerULocalModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: localModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 
 func (m *MinerULocalModel) Name() string { return "mineru_local" }

@@ -23,7 +23,7 @@ func NewDeepSeekModel(baseURL map[string]string, urlSuffix URLSuffix) *DeepSeekM
 	return &DeepSeekModel{
 		BaseURL:   maps.Clone(baseURL),
 		URLSuffix: urlSuffix,
-		BaseModel: BaseModel{httpClient: &http.Client{Transport: openAIChatTransport}},
+		BaseModel: BaseModel{httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}},
 	}
 }
 

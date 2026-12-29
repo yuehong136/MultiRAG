@@ -78,7 +78,7 @@ func (g *GoogleModel) client(ctx context.Context, config *APIConfig) (*genai.Cli
 	}
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey: strings.TrimSpace(*config.APIKey), Backend: genai.BackendGeminiAPI,
-		HTTPClient:  &http.Client{Timeout: 2 * time.Minute},
+		HTTPClient:  &http.Client{Timeout: 2 * time.Minute, Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
 		HTTPOptions: genai.HTTPOptions{BaseURL: baseURL},
 	})
 	if err != nil {
@@ -484,7 +484,7 @@ func (g *GoogleModel) Embed(parent context.Context, modelName *string, texts []s
 		return nil, err
 	}
 	// Each SDK client is request-scoped; other Google calls retain their transport.
-	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: http.DefaultTransport, embeddings: true}
+	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: hostedModelTransport(), embeddings: true}
 	contents := make([]*genai.Content, len(texts))
 	for i, text := range texts {
 		contents[i] = genai.NewContentFromText(text, genai.RoleUser)
@@ -535,7 +535,7 @@ func (g *GoogleModel) ListModels(parent context.Context, apiConfig *APIConfig) (
 	if err != nil {
 		return nil, err
 	}
-	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: http.DefaultTransport}
+	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: hostedModelTransport()}
 	names := []string{}
 	seen := map[string]bool{}
 	token := ""

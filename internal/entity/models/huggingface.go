@@ -24,7 +24,20 @@ func NewHuggingFaceModel(baseURL map[string]string, suffix URLSuffix) *HuggingFa
 		suffix.Chat = "v1/chat/completions"
 	}
 	driver := newOpenAIChatDriver(baseURL, suffix, "huggingface", huggingFaceChatBody)
-	driver.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	// The router can coexist with deployment roots in a regional map.
+	// A routed /v1 instance must never inherit a local default's policy.
+	if len(baseURL) > 0 {
+		local := true
+		for _, base := range baseURL {
+			if !IsHuggingFaceInferenceRoot(base) {
+				local = false
+				break
+			}
+		}
+		if local {
+			driver.httpClient.Transport = localModelTransport()
+		}
+	}
 	return &HuggingFaceModel{driver}
 }
 

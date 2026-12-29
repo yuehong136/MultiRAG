@@ -35,7 +35,11 @@ func TestRemainingDriverPoolReuseAndCredentialIsolation(t *testing.T) {
 				fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
 			}))
 			first, second := remainingPoolDrivers(srv.URL)[provider], remainingPoolDrivers(srv.URL)[provider]
-			if first.client == second.client || first.client.Transport != openAIChatTransport || second.client.Transport != openAIChatTransport || first.client.Timeout != 0 {
+			want := hostedModelTransport()
+			if provider == "LM-Studio" {
+				want = localModelTransport()
+			}
+			if first.client == second.client || first.client.Transport != want || second.client.Transport != want || first.client.Timeout != 0 {
 				t.Fatal("pool/client lifetime")
 			}
 			for i, driver := range []ModelDriver{first.driver, second.driver} {

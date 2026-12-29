@@ -201,11 +201,10 @@ func TestLocalAIConstructorCustomDefaultTransport(t *testing.T) {
 	if d.Name() != "LocalAI" || d.httpClient.Timeout != 0 {
 		t.Fatal("constructor")
 	}
-	tr := providerHTTPTransport()
-	if tr.TLSHandshakeTimeout <= 0 || tr.ResponseHeaderTimeout <= 0 {
-		t.Fatal("transport deadline")
+	if d.httpClient.Transport != localModelTransport() {
+		t.Fatal("local transport lost")
 	}
-	tr.CloseIdleConnections()
+	d.httpClient.CloseIdleConnections()
 }
 
 func TestLocalAIStrictInferenceResults(t *testing.T) {

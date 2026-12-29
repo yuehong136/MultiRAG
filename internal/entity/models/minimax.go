@@ -24,7 +24,7 @@ func NewMinimaxModel(baseURL map[string]string, urlSuffix URLSuffix) *MinimaxMod
 	return &MinimaxModel{
 		BaseURL:    baseURL,
 		URLSuffix:  urlSuffix,
-		httpClient: &http.Client{Transport: openAIChatTransport},
+		httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
 	}
 }
 

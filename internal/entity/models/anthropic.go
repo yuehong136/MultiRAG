@@ -25,7 +25,7 @@ type AnthropicModel struct {
 }
 
 func NewAnthropicModel(urls map[string]string, suffix URLSuffix) *AnthropicModel {
-	return &AnthropicModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}}
+	return &AnthropicModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 
 func (a *AnthropicModel) Name() string { return "anthropic" }

@@ -19,7 +19,7 @@ func NewModelScopeModel(urls map[string]string, suffix URLSuffix) *ModelScopeMod
 	d.thinkingAlias = true
 	d.sseEvents = true
 	d.streamIdleTimeout = 60 * time.Second
-	d.httpClient.CheckRedirect = rejectModelRedirect
+	d.httpClient.Transport = localModelTransport()
 	return &ModelScopeModel{d}
 }
 func (m *ModelScopeModel) NewInstance(urls map[string]string) ModelDriver {

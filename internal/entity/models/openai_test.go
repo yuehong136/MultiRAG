@@ -330,8 +330,7 @@ func TestOpenAIInputAndLocalEmbedding(t *testing.T) {
 	if _, err := driver.Balance(t.Context(), api); err == nil {
 		t.Fatal("balance fabricated")
 	}
-	transport, ok := openAIChatTransport.(*http.Transport)
-	if !ok || transport.ResponseHeaderTimeout != 2*time.Minute || driver.httpClient.Timeout != 0 {
+	if driver.httpClient.Transport != hostedModelTransport() || driver.httpClient.Timeout != 0 {
 		t.Fatal("transport timeouts")
 	}
 	second := NewOpenAIModel(nil, URLSuffix{})
