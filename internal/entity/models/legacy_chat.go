@@ -67,12 +67,16 @@ type legacyChatDecoder struct {
 	fragmentedIDs bool
 	boundTools    map[string]bool
 	strictUsage   bool
+	usageParser   func(json.RawMessage) (*TokenUsage, error)
 	requestID     string
 	beforeDone    func(hasCalls bool) error
 }
 
 func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) {
 	if !d.strictUsage {
+		if d.usageParser != nil {
+			return d.usageParser(raw)
+		}
 		return extractUsageFromMap(raw), nil
 	}
 	var requestID string
@@ -82,11 +86,7 @@ func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) 
 	if requestID != "" {
 		d.requestID = requestID
 	}
-	var usage *replyUsage
-	if len(raw) > 0 && json.Unmarshal(raw, &usage) != nil {
-		return nil, fmt.Errorf("invalid token usage")
-	}
-	return usage.counts()
+	return extractOpenAIUsage(raw)
 }
 
 // Plain sampling options may be reused by concurrent callers. Only a tool
@@ -110,7 +110,7 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 }
 
 func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse, error) {
-	return new(legacyChatDecoder).decode(reader, allowTools)
+	return HandleNonStreamingResponse(reader, allowTools, ParserConfig{})
 }
 
 func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResponse, error) {
@@ -197,11 +197,7 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 // readIndexedToolStream accepts identity fragments only while their function
 // names are still incomplete. Other providers keep their own ID contracts.
 func readIndexedToolStream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, usage *common.ModelUsage) error {
-	var decoder legacyChatDecoder
-	if config != nil && config.Tools != nil {
-		decoder.boundTools = boundToolNames(config.Tools)
-	}
-	return decoder.stream(reader, api, requireDone, sender, config, usage)
+	return HandleStreamingResponse(reader, api, requireDone, sender, config, usage, ParserConfig{})
 }
 
 // IDs have no standard delimiter. Once a name identifies a bound tool,

@@ -1,5 +1,67 @@
 package models
 
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// BaseModel reuses the driver's configured transport. Callers retain the
+// context deadline until the entire response or stream has been consumed.
+type BaseModel struct {
+	httpClient *http.Client
+}
+
+func newJSONPostRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any) (*http.Request, error) {
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("invalid model endpoint")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiConfig != nil && apiConfig.APIKey != nil {
+		if key := strings.TrimSpace(*apiConfig.APIKey); key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+	}
+	return req, nil
+}
+
+func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any) (io.ReadCloser, error) {
+	req, err := newJSONPostRequest(ctx, url, apiConfig, reqBody)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("model request failed")
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
+	}
+	return resp.Body, nil
+}
+
+func (b *BaseModel) doStreamRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any, handler func(io.Reader) error) error {
+	body, err := b.doRequest(ctx, url, apiConfig, reqBody)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	return handler(body)
+}
+
 // ParseListModel enriches the provider's callable IDs in their original order.
 func ParseListModel(api *APIConfig, provider string, names []string, err error) ([]ListModelResponse, error) {
 	if err != nil {
