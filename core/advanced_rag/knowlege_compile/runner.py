@@ -13,9 +13,8 @@ from typing import Any
 from common.exceptions import TaskCanceledException
 from common.token_utils import num_tokens_from_string
 from core.advanced_rag.knowlege_compile import structure
-from core.advanced_rag.knowlege_compile._common import STRUCTURE_DEFAULT_CONTEXT
+from core.advanced_rag.knowlege_compile._common import STRUCTURE_DEFAULT_CONTEXT, bounded_map
 
-DOC_STRUCTURE_COMPILE_BATCH_CHUNKS = 4
 STRUCTURE_CONTEXT_FRACTION = 0.5
 DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT = 15
 DOC_STRUCTURE_LLM_POOL_SIZE = 20
@@ -36,6 +35,55 @@ class StructureInput:
     @property
     def key(self) -> str:
         return self.template["id"]
+
+
+def structure_budget(item: StructureInput) -> int:
+    context = getattr(item.chat, "max_length", None) or STRUCTURE_DEFAULT_CONTEXT
+    kind = item.template["config"].get("kind", item.template["kind"])
+    if kind == "knowledge_graph":
+        return min(4096, max(2048, int(context * 0.1)))
+    return max(1024, int(context * STRUCTURE_CONTEXT_FRACTION))
+
+
+def structure_batches(item: StructureInput, check: Callable[[], None]) -> Iterator[list[Row]]:
+    budget = structure_budget(item)
+    batch: list[Row] = []
+    seen: set[str] = set()
+    tokens = 0
+    for chunk in item.chunks:
+        check()
+        key = chunk.get("id")
+        text = chunk.get("content_with_weight") or chunk.get("text")
+        if not key or key in seen or not isinstance(text, str) or not text.strip():
+            continue
+        seen.add(key)
+        size = num_tokens_from_string(text)
+        if batch and tokens + size > budget:
+            yield batch
+            batch, tokens = [], 0
+        batch.append(chunk)
+        tokens += size
+        if tokens >= budget:
+            yield batch
+            batch, tokens = [], 0
+    if batch:
+        yield batch
+
+
+async def prepare_semantic_batches(item: StructureInput, doc_id: str, cancel_check: Callable[[], bool]) -> tuple[list[Row], list[Row]]:
+    """Determine durable sources once. Keep the extracted payloads for publication."""
+
+    def check() -> None:
+        if cancel_check():
+            raise TaskCanceledException("Semantic grouping cancelled")
+
+    async def extract(batch: list[Row]) -> tuple[list[Row], Row]:
+        return await structure.extract_semantic_batch(batch, doc_id, item.template["config"], item.chat, item.language, check)
+
+    batches = list(structure_batches(item, check))
+    results = await bounded_map(batches, DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT, extract)
+    check()
+    return [group for groups, _ in results for group in groups], [result for _, result in results]
 
 
 async def run_structure_compile_over_batches(
@@ -117,55 +165,47 @@ async def run_structure_compile_over_batches(
             if len(buffers[item.key]) == DOC_STRUCTURE_MERGE_MAX_DOCS:
                 await submit_flush(item)
 
-    def batches(item: StructureInput) -> Iterator[list[Row]]:
-        kind = item.template["config"].get("kind", item.template["kind"])
-        if kind == "knowledge_graph":
-            width = DOC_STRUCTURE_COMPILE_BATCH_CHUNKS
-            for start in range(0, len(item.chunks), width):
-                yield item.chunks[start : start + width]
-            return
-        context = getattr(item.chat, "max_length", None) or STRUCTURE_DEFAULT_CONTEXT
-        budget = max(int(context * STRUCTURE_CONTEXT_FRACTION), 1024)
-        batch: list[Row] = []
-        tokens = 0
-        for chunk in item.chunks:
-            check()
-            text = texts.get(chunk.get("id", ""))
-            if not isinstance(text, str) or not text.strip():
-                continue
-            size = num_tokens_from_string(text)
-            if batch and tokens + size > budget:
-                yield batch
-                batch, tokens = [], 0
-            batch.append(chunk)
-            tokens += size
-            if tokens >= budget:
-                yield batch
-                batch, tokens = [], 0
-        if batch:
-            yield batch
+    def batches(item: StructureInput) -> Iterator[tuple[list[Row], Row | None]]:
+        prepared = item.template.get("pipeline_extractions")
+        if prepared is not None:
+            indexed = {row["id"]: row for row in item.chunks}
+            ids = [key for result in prepared for key in result["sources"]]
+            if ids != list(indexed):
+                raise TaskCanceledException("Semantic compilation sources changed")
+            if progress:
+                progress(f"Using {len(ids)} semantic chunks for template {item.key}")
+            for extraction in prepared:
+                yield [indexed[key] for key in extraction["sources"]], extraction
+        else:
+            for batch in structure_batches(item, check):
+                yield batch, None
 
     try:
         # Take one batch per template at a time. A large model must not force
         # a smaller one to inherit its context budget or its source selection.
         for number, group in enumerate(zip_longest(*(batches(item) for item in inputs)), start=1):
-            for item, batch in zip(inputs, group, strict=True):
-                if not batch:
+            for item, entry in zip(inputs, group, strict=True):
+                if entry is None:
                     continue
+                batch, prepared = entry
                 if len(extractions) >= DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT:
                     await consume()
                 check()
                 if progress:
                     progress(f"Compiling structure batch {number} for template {item.key}")
-                work = structure.compile_structure_from_text(
-                    batch,
-                    item.template["config"],
-                    pool.wrap(item.chat, priority=30),
-                    embedding,
-                    doc_id,
-                    language=item.language,
-                    max_workers=3,
-                    compilation_template_id=item.key,
+                work = (
+                    structure.compile_prepared_batch(prepared, batch, item.template, embedding, doc_id, item.language)
+                    if prepared is not None
+                    else structure.compile_structure_from_text(
+                        batch,
+                        item.template["config"],
+                        pool.wrap(item.chat, priority=30),
+                        embedding,
+                        doc_id,
+                        language=item.language,
+                        max_workers=3,
+                        compilation_template_id=item.key,
+                    )
                 )
                 extractions.append((item, asyncio.create_task(work)))
         while extractions:
