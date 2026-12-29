@@ -310,3 +310,18 @@ func slugify(s string) string {
 	}
 	return b.String()
 }
+
+// ApplyPageEdit derives the same rendered Markdown and outbound links as
+// compilation. The caller binds a fresh embedding and physical generation.
+func ApplyPageEdit(page *common.Product, content, dataset string, titles map[string]string) bool {
+	rendered, links := transformWikiLinks(content, dataset, titles)
+	if page.Content == rendered {
+		return false
+	}
+	page.Content = rendered
+	page.Meta["content_md_raw"] = content
+	page.Meta["summary"] = firstParagraph(rendered)
+	page.Meta["outlinks"] = links
+	page.Meta["manual_edit"] = true
+	return true
+}

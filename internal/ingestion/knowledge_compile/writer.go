@@ -217,6 +217,10 @@ func (w writer) publish(ctx context.Context, db *gorm.DB, c claim, data string) 
 	if err := updated(c.owned(db.WithContext(ctx)).Where("pending_revision=0").Updates(map[string]any{"pending": data, "pending_revision": c.revision})); err != nil {
 		return err
 	}
+	return w.finish(ctx, db, c, data, next, WikiEdit{}, nil)
+}
+
+func (w writer) finish(ctx context.Context, db *gorm.DB, c claim, data string, next []map[string]any, edit WikiEdit, verify func(*gorm.DB) error) error {
 	return c.fenced(ctx, db, func(tx *gorm.DB, kb *entity.Knowledgebase, job entity.KnowledgeCompileJob) error {
 		if job.PendingRevision != c.revision {
 			return errClaimLost
@@ -225,7 +229,15 @@ func (w writer) publish(ctx context.Context, db *gorm.DB, c claim, data string) 
 		if err != nil {
 			return err
 		}
+		if verify != nil {
+			if err := verify(tx); err != nil {
+				return err
+			}
+		}
 		return w.swap(ctx, kb, old, next, func() error {
+			if err := recordWikiVersions(tx, c.scope, old, next, edit); err != nil {
+				return err
+			}
 			return updated(c.owned(tx).Updates(map[string]any{
 				"applied": c.revision, "published": data, "pending": "[]", "pending_revision": 0,
 				"claim_token": "", "claim_until": 0, "retry_at": 0,
