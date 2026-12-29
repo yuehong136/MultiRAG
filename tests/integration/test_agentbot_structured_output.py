@@ -342,3 +342,35 @@ def test_beta_inputs_follow_selected_release_and_ignore_stale_canvas_fields(rele
     assert read_state(env, agent_id) == before
     with Session(env["engine"]) as reader:
         assert reader.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_stream_keeps_node_identity_when_diagnostics_are_not_serializable(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, shared: bool) -> None:
+    env = release_api
+    agent_id, beta = _agent(env, resource_ledger)
+    run = Canvas.run
+
+    async def with_bad_snapshot(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        async with aclosing(run(self, **kwargs)) as events:
+            async for event in events:
+                if event["event"] in ("node_started", "node_finished") and event["data"]["component_id"] == "Message:answer":
+                    bad = object() if event["event"] == "node_started" else float("nan")
+                    yield {**event, "data": {**event["data"], "inputs": {"private": bad}}}
+                else:
+                    yield event
+
+    monkeypatch.setattr(Canvas, "run", with_bad_snapshot)
+    path = f"/api/v1/agentbots/{agent_id}/completions" if shared else "/api/v1/agents/chat/completions"
+    body = {"query": "What happened?", "stream": True, **({} if shared else {"agent_id": agent_id})}
+    response = env["client"].post(env["base"] + path, headers=beta if shared else {}, json=body, timeout=30)
+    assert response.status_code == 200 and response.text.endswith("data:[DONE]\n\n"), response.text
+    assert "private" not in response.text and "NaN" not in response.text
+    frames = sse_events(response.text)
+    assert not any(frame["event"] == "error" for frame in frames)
+    nodes = [frame for frame in frames if frame["event"] in ("node_started", "node_finished") and frame["data"]["component_id"] == "Message:answer"]
+    assert [node["event"] for node in nodes] == ["node_started", "node_finished"]
+    assert all(node["data"] == {"component_id": "Message:answer", "component_type": "Message", "component_name": ""} for node in nodes)
+    for field in ("task_id", "run_id", "session_id", "message_id"):
+        assert nodes[0][field] and nodes[0][field] == nodes[1][field]
+    assert "".join(frame["data"]["content"] for frame in frames if frame["event"] == "message") == "published answer"
+    assert _stored(env, agent_id)["message"][-1]["content"] == "published answer"
