@@ -3,6 +3,12 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-29 · 第二十四批本地组合验收
+
+[第二十四批](batch-after-33e581a8.md)从 `3da7fe18f0517726fcfa44fde0220daf3716fcf5` 到 `38cb3f13de2de100749e7fbf98e8061028abaeb9`，共 20 项、54 个子项。累计连续本地验收 480 项、1128 个子项，338 项核对固定 Web。受验后端 `5f509e7c7b2982bffb1c3480c8fd2c5ee0956786`，固定 Web `51c79461613fcab9fcd9fdd728fdda65dbe88bfd`。
+
+Wiki 编译和图谱更新、连接配置、批量验证、研究模型隔离、网页抓取限流与画布发布已完成相关回归。扩展检查仍有基线失败，见批次记录。
+
 ## 2026-12-28 · 补上 GraphRAG 到结构图谱的切换
 
 `742837ce560fdab6bea215a1c878031db59da623` 在第十七批验收时只跟进了图谱的搜索和定位，漏了入口切换：
