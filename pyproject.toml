@@ -178,6 +178,7 @@ dependencies = [
     "slack-sdk==3.37.0",
     "sqladmin>=0.21.0",
     "sqlalchemy>=2.0.40",
+    "sqlglot>=28.1,<29",
     "sse-starlette>=3.0.0",
     "tavily-python==0.5.4",
     "tencentcloud-sdk-python==3.0.1478",
