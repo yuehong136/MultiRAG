@@ -205,7 +205,10 @@ def loopback_llm(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state.requests.append(body)
             state.paths.append(self.path)
-            state.authorized.append(self.headers.get("Authorization") == "Bearer controlled-key")
+            if "/deployments/" in self.path:
+                state.authorized.append(self.headers.get("api-key") == "controlled-key" and "Authorization" not in self.headers)
+            else:
+                state.authorized.append(self.headers.get("Authorization") == "Bearer controlled-key")
             req = httpx.Request("POST", state.url + self.path)
             response = _http_response(req, stream=bool(body.get("stream")), final=state.plain or len(state.requests) == 2)
             if hasattr(state, "native"):
@@ -271,6 +274,8 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("Astraflow", "MiniMax-M2", id="Astraflow"),
         pytest.param("Avian", "deepseek/deepseek-v3.2", id="Avian"),
         pytest.param("BaiChuan", "Baichuan-M2", id="BaiChuan"),
+        pytest.param("BaiduYiyan", "ernie-4.5", id="BaiduYiyan"),
+        pytest.param("Azure-OpenAI", "gpt-4o", id="Azure-OpenAI"),
         pytest.param("CometAPI", "claude-sonnet-4-6", id="CometAPI"),
         pytest.param("DeepInfra", "deepseek-ai/DeepSeek-V3.2", id="DeepInfra"),
         pytest.param("FuturMix", "claude-haiku-4-5-20251001", id="FuturMix"),
@@ -326,6 +331,8 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
 
     monkeypatch.setattr(TenantLLMService, "increase_usage_by_id_async", classmethod(record))
     credential = json.dumps({"api_key": "controlled-key", "endpoint_id": "ep-ark-test"}) if factory == "VolcEngine" else "controlled-key"
+    if factory == "Azure-OpenAI":
+        credential = json.dumps({"api_key": "controlled-key", "api_version": "2024-10-21"})
     if factory == "XunFei Spark" and model_name == "spark-x":
         credential = json.dumps({"spark_app_id": "fixture", "spark_api_key": "speech", "spark_api_password": "controlled-key", "spark_api_secret": "never-forward"})
     url = loopback_llm.url.removesuffix("/v1") if factory == "HuaweiCloud" else loopback_llm.url
@@ -368,6 +375,12 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
             assert loopback_llm.authorized == [True, True]
             assert loopback_llm.paths == ["/v1/chat/completions"] * 2
             assert [body["model"] for body in loopback_llm.requests] == [model_name] * 2
+        if factory in {"302.AI", "Astraflow", "Avian", "Azure-OpenAI", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Groq", "LongCat", "NVIDIA", "SILICONFLOW", "Tongyi-Qianwen"}:
+            assert loopback_llm.authorized == [True, True]
+            for body in loopback_llm.requests:
+                assert body.get("stream_options") == ({"include_usage": True} if stream else None)
+            if factory == "Azure-OpenAI":
+                assert loopback_llm.paths == ["/v1/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"] * 2
         if factory == "XunFei Spark":
             for body in loopback_llm.requests:
                 assert body["thinking"] == {"type": mode}

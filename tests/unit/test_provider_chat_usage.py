@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 
-from common.token_utils import chat_tokens_from_response
+from common.exceptions import ModelException
+from common.token_utils import chat_tokens_from_response, num_tokens_from_string
 from core.llm import ChatModel, EmbeddingModel, RerankModel
 
 pytestmark = pytest.mark.usefixtures("owned_model_http")
@@ -36,7 +37,13 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
         def do_POST(self) -> None:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            state.requests.append((self.path, self.headers.get("x-api-key") == "local-key" if self.path.endswith("/messages") else self.headers["Authorization"] == "Bearer local-key", payload))
+            if self.path.endswith("/messages"):
+                authenticated = self.headers.get("x-api-key") == "local-key"
+            elif "/deployments/" in self.path:
+                authenticated = self.headers.get("api-key") == "local-key" and "Authorization" not in self.headers
+            else:
+                authenticated = self.headers.get("Authorization") == "Bearer local-key"
+            state.requests.append((self.path, authenticated, payload))
             if self.path.endswith("/messages"):
                 assert payload["stream"]
                 events = [
@@ -61,11 +68,13 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
                         {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}},
                         {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8, "completion_tokens_details": {"reasoning_tokens": 2}}},
                     ]
+                if "/deployments/" in self.path and "stream_options" not in payload:
+                    events = [{k: v for k, v in event.items() if k != "usage"} for event in events if event["choices"]]
                 body = "".join("data: " + json.dumps({**base, **event}) + "\n\n" for event in events)
                 data = (body + ("" if state.truncated else "data: [DONE]\n\n")).encode()
             else:
                 data = json.dumps(state.reply).encode()
-            self.send_response(200)
+            self.send_response(getattr(state, "status", 200))
             self.send_header("Content-Type", "text/event-stream" if payload.get("stream") else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -157,7 +166,34 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
             client.encode(["hi", "one"])
 
 
-@pytest.mark.parametrize("factory", ["DeepSeek", "BaiChuan", "Groq", "StepFun", "LongCat", "NovitaAI", "OrcaRouter", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"])
+@pytest.mark.parametrize(
+    "factory",
+    [
+        "DeepSeek",
+        "BaiChuan",
+        "Groq",
+        "StepFun",
+        "LongCat",
+        "NovitaAI",
+        "OrcaRouter",
+        "PPIO",
+        "GiteeAI",
+        "Jiekou.AI",
+        "Tencent Hunyuan",
+        "OpenRouter",
+        "NVIDIA",
+        "SILICONFLOW",
+        "Tongyi-Qianwen",
+        "Astraflow",
+        "Astraflow-CN",
+        "Avian",
+        "DeepInfra",
+        "CometAPI",
+        "FuturMix",
+        "BaiduYiyan",
+        "302.AI",
+    ],
+)
 async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None:
     model = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
     history = [{"role": "user", "content": "usage"}]
@@ -182,15 +218,15 @@ async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None
         assert all(path == "/private/v1/chat/completions" and ok for path, ok, _ in usage_provider.requests)
         (_, _, normal), (_, _, streamed) = usage_provider.requests
         assert normal.get("stream_options") is None
-        if factory in {"DeepSeek", "StepFun", "LongCat", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"}:
+        if factory not in {"NovitaAI", "OrcaRouter"}:
             assert streamed["stream_options"] == {"include_usage": True}
     finally:
-        if factory == "BaiChuan":
+        if factory in {"BaiChuan", "Avian", "Astraflow", "Astraflow-CN", "FuturMix"}:
             await model.async_client.close()
             model.client.close()
 
 
-@pytest.mark.parametrize("factory", ["BaiChuan", "NovitaAI", "PPIO", "Cohere"])
+@pytest.mark.parametrize("factory", ["BaiChuan", "NovitaAI", "PPIO", "Cohere", "CometAPI"])
 def test_registered_vector_usage(usage_provider: Any, factory: str) -> None:
     endpoint = usage_provider.url
     cohort = factory == "Cohere"
@@ -211,7 +247,7 @@ def test_registered_vector_usage(usage_provider: Any, factory: str) -> None:
     assert body["texts" if cohort else "input"] == ["a", "b"]
     if factory == "PPIO":
         assert body["encoding_format"] == "float"
-    if factory == "BaiChuan":
+    if factory in {"BaiChuan", "CometAPI"}:
         model.client.close()
         return
     usage_provider.reply = {"id": "rank", "results": [{"index": 1, "relevance_score": 0.3}, {"index": 0, "relevance_score": 0.7}]}
@@ -348,3 +384,57 @@ def test_usage_precedence_and_absence(usage: dict[str, Any] | None, expected: tu
     for response in ({"usage": usage}, SimpleNamespace(usage=SimpleNamespace(**usage) if usage is not None else None)):
         tokens = chat_tokens_from_response(response)
         assert (tokens, tokens.prompt, tokens.completion, tokens.calls) == expected
+
+
+@pytest.mark.parametrize(("version", "supported"), [("2024-02-01", False), ("2024-09-01-preview", True), ("2024-10-21", True)])
+async def test_azure_stream_usage_follows_selected_version(usage_provider: Any, version: str, supported: bool) -> None:
+    credential = json.dumps({"api_key": "local-key", "api_version": version})
+    model = ChatModel["Azure-OpenAI"](credential, "bound-chat", usage_provider.url, provider="Azure-OpenAI", max_retries=0)
+    result = [part async for part in model.async_chat_streamly("", [{"role": "user", "content": "usage"}], {})]
+    assert "".join(result[:-1]) == "answer"
+    ((path, authorized, body),) = usage_provider.requests
+    assert path == f"/private/v1/openai/deployments/bound-chat/chat/completions?api-version={version}" and authorized
+    if supported:
+        assert body["stream_options"] == {"include_usage": True}
+        expected = (8, 3, 5, 1)
+    else:
+        assert "stream_options" not in body
+        expected = (num_tokens_from_string("answer"), 0, 0, 1)
+    assert (result[-1], result[-1].prompt, result[-1].completion, result[-1].calls) == expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_siliconflow_stream_thinking_and_usage(usage_provider: Any, enabled: bool) -> None:
+    model = ChatModel["SILICONFLOW"]("local-key", "Qwen/Qwen3-8B", usage_provider.url, provider="SILICONFLOW", max_retries=0)
+    options = {"thinking": {"type": "enabled" if enabled else "disabled"}}
+    output = [part async for part in model.async_chat_streamly("", [{"role": "user", "content": "usage"}], options)]
+    assert "".join(output[:-1]) == "answer" and output[-1] == 8
+    ((path, authorized, body),) = usage_provider.requests
+    assert path == "/private/v1/chat/completions" and authorized
+    assert body["enable_thinking"] is enabled and "thinking" not in body
+    with pytest.raises(ValueError, match="boolean"):
+        model._construct_completion_args(history=[], stream=True, tools=False, extra_body={"enable_thinking": "yes"})
+    assert len(usage_provider.requests) == 1
+
+
+def test_comet_vector_failure_redacts_upstream_and_never_retries_authentication(usage_provider: Any) -> None:
+    usage_provider.status = 401
+    usage_provider.reply = {"error": {"message": "private-payload local-key"}}
+    model = EmbeddingModel["CometAPI"]("local-key", "embedding", usage_provider.url)
+    try:
+        with pytest.raises(ModelException) as exc:
+            model.encode(["question"])
+        assert "local-key" not in str(exc.value) and "private-payload" not in str(exc.value)
+        ((path, ok, body),) = usage_provider.requests
+        assert path == "/private/v1/embeddings" and ok and body["model"] == "embedding"
+    finally:
+        model.client.close()
+
+
+@pytest.mark.parametrize(
+    "credential", ['{"api_key":"private","api_version":"2024-10-21?token=private"}', '{"api_key":"private","api_version":false}', '{"api_version":"latest"}', '["private"]', '{"api_key":"private"']
+)
+def test_azure_chat_rejects_invalid_settings_before_sending(usage_provider: Any, credential: str) -> None:
+    with pytest.raises(ValueError, match="Azure") as failure:
+        ChatModel["Azure-OpenAI"](credential, "bound-chat", usage_provider.url, provider="Azure-OpenAI", max_retries=0)
+    assert "private" not in str(failure.value) and not usage_provider.requests
