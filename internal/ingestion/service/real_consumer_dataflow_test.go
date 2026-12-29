@@ -1,4 +1,4 @@
-//go:build integration && cgo && pdf_native
+//go:build (integration || e2e) && cgo && pdf_native
 
 package service
 
@@ -41,10 +41,7 @@ import (
 func TestIngestorJetStreamDocument(t *testing.T) {
 	cfgFile, endpoint := os.Getenv("MULTIRAG_GO_INGESTOR_CONFIG"), os.Getenv("MULTIRAG_GO_INGESTOR_ES")
 	if cfgFile == "" || endpoint == "" {
-		if os.Getenv("REQUIRE_SERVICES") == "1" {
-			t.Fatal("owned ingestion fixtures required")
-		}
-		t.Skip("requires owned PostgreSQL, JetStream, Elasticsearch")
+		t.Fatal("owned PostgreSQL, JetStream, MinIO and Elasticsearch fixtures required")
 	}
 	t.Chdir(filepath.Join("..", "..", ".."))
 	if err := server.FromConfigFile(cfgFile); err != nil {

@@ -254,6 +254,42 @@ build_go() {
 }
 
 run_go_tests() {
+    local mode="$1" tags="" arg
+    local MULTIRAG_GO_BUILD_TAGS="${MULTIRAG_GO_BUILD_TAGS:-}"
+    shift
+    case "$mode" in
+        --test-integration) tags=integration ;;
+        --test-e2e) tags=e2e ;;
+        --test-manual) tags=manual ;;
+        --test-all) tags=integration,e2e ;;
+    esac
+    if [ -n "$tags" ] || [ -n "${CI:-}" ]; then
+        # A later -tags flag would replace the selected tier in go test.
+        for arg in "$@"; do
+            case "$arg" in
+                -args|--args) break ;;
+                -tags|--tags|-tags=*|--tags=*)
+                    echo "Use MULTIRAG_GO_BUILD_TAGS for additional native tags with $mode." >&2
+                    return 2 ;;
+            esac
+        done
+    fi
+    if [ -n "$tags" ]; then
+        case ",${MULTIRAG_GO_BUILD_TAGS// /,}," in
+            *,integration,*|*,e2e,*|*,manual,*)
+                echo "Select the test tier with $mode only, not MULTIRAG_GO_BUILD_TAGS." >&2
+                return 2 ;;
+        esac
+        MULTIRAG_GO_BUILD_TAGS="${MULTIRAG_GO_BUILD_TAGS:+$MULTIRAG_GO_BUILD_TAGS,}$tags"
+        # Without native PDF support the ingestion e2e test would disappear.
+        if [[ ",$tags," == *,e2e,* && ",${MULTIRAG_GO_BUILD_TAGS// /,}," != *,pdf_native,* ]]; then
+            MULTIRAG_GO_BUILD_TAGS+=,pdf_native
+        fi
+    fi
+    if [[ -n "${CI:-}" && ",${MULTIRAG_GO_BUILD_TAGS// /,}," == *,manual,* ]]; then
+        echo "Manual tests are local only." >&2
+        return 2
+    fi
     print_section "Running Go tests"
     cd "$PROJECT_ROOT"
     setup_cgo_env
@@ -333,7 +369,11 @@ OPTIONS:
     --cli           Build standalone CLI (Go only)
     --go, -g        Build Go services and CLI (requires C++ library to be built)
     --strip, -s     Strip debug symbols from Go binaries (off by default)
-    --test, -t      Run Go tests. Forward go test flags and packages directly or after --.
+    --test, -t      Run the default Go suite. Forward go test flags and packages directly or after --.
+    --test-integration  Include tests using live services. Some tests require paid model credentials.
+    --test-e2e          Include end-to-end ingestion tests (requires native PDF support).
+    --test-manual       Include slow manual tests (local only).
+    --test-all          Include integration and e2e tests, excluding manual tests.
     --clean, -C     Clean all build artifacts
     --run, -r       Build and run the Go services [--config PATH]
     --help, -h      Show this help message
@@ -344,7 +384,9 @@ EXAMPLES:
     ./build.sh --cpp-test   # Build the C++ analyzer test executable
     ./build.sh --cli        # Build only the portable CLI without native dependencies
     ./build.sh --go         # Build Go services and CLI
-    ./build.sh --test       # Run all Go tests with native dependencies and test services ready
+    ./build.sh --test       # Default suite with native dependencies and test services ready
+    ./build.sh --test-integration -- -race ./internal/storage
+    ./build.sh --test-e2e -run TestIngestorJetStreamDocument ./internal/ingestion/service
     ./build.sh --test -race -run TestWorkflow ./internal/harness/core
     ./build.sh --run --config /absolute/path/to/go.yaml  # Build and run with a private Go configuration
     ./build.sh --clean      # Clean build artifacts
@@ -365,7 +407,7 @@ main() {
     local args=()
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --test|-t) args+=("$@"); break ;;
+            --test|-t|--test-integration|--test-e2e|--test-manual|--test-all) args+=("$@"); break ;;
             --strip|-s) STRIP_SYMBOLS=1 ;;
             --) args+=("$@"); break ;;
             --config)
@@ -397,13 +439,14 @@ main() {
             check_go_deps
             build_go
             ;;
-        --test|-t)
+        --test|-t|--test-integration|--test-e2e|--test-manual|--test-all)
             check_go_deps
+            local mode="$1"
             shift
             if [ "${1:-}" = "--" ]; then
                 shift
             fi
-            run_go_tests "$@"
+            run_go_tests "$mode" "$@"
             ;;
         --clean|-C)
             clean

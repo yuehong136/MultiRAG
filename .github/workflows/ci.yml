@@ -495,6 +495,9 @@ jobs:
           mkdir -p .test-results/go/owned-cases
           ingestion_tests=$(python3 scripts/run_go_ingestion_ci.py --test-pattern)
           go test -race -count=1 -json ./internal/... -skip "$SQL_CONFIG_TESTS|$AFTERFF_TESTS|$ROUTER_TESTS|$ingestion_tests" | tee .test-results/go/tests.jsonl
+          # The MinIO lifecycle tests use this job's private endpoint and owned buckets.
+          go test -race -tags integration -count=1 -json ./internal/storage \
+            -run '^Test(NewMinioStorage|MinioStorage_.*|ListObjectsScopedAcrossStores)$' | tee -a .test-results/go/tests.jsonl
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_MODEL_ID_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             MULTIRAG_S_CASE_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \

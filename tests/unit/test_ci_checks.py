@@ -329,10 +329,34 @@ def test_go_sql_regressions_run_once_with_their_required_fixtures() -> None:
             assert [pattern for pattern in (sql, ingestion) if pattern.fullmatch(name)] == [group]
 
 
+def test_go_minio_integration_group_is_complete() -> None:
+    from scripts.ci_checks import GO_REQUIRED_TESTS
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    race = next(step for step in workflow["jobs"]["go"]["steps"] if "SQL_CONFIG_TESTS" in step.get("env", {}))
+    command = race["run"].replace("\\\n", " ")
+    match = re.search(r"go test -race -tags integration -count=1 -json \./internal/storage\s+-run '([^']+)' \| tee -a \.test-results/go/tests\.jsonl", command)
+    assert match
+    selected = re.compile(match[1])
+    live = (ROOT / "internal/storage/minio_integration_test.go").read_text()
+    offline = (ROOT / "internal/storage/minio_test.go").read_text()
+    assert live.startswith("//go:build integration\n")
+    cases = re.findall(r"^func (Test\w+)\(", live, re.MULTILINE)
+    assert cases
+    for case in cases:
+        assert selected.fullmatch(case)
+        assert f"multirag/internal/storage::{case}" in GO_REQUIRED_TESTS
+    assert not any(selected.fullmatch(case) for case in re.findall(r"^func (Test\w+)\(", offline, re.MULTILINE))
+
+
 @pytest.mark.parametrize(
     "identity",
     [
         "multirag/internal/skills::TestLegacyEmbeddingScratchPostgres",
+        "multirag/internal/ingestion/pipeline::TestKnowledgeCompilerTemplate",
+        "multirag/internal/ingestion/pipeline::TestResumeTemplateChatEndpoint",
+        "multirag/internal/storage::TestMinioStorage_Health",
+        "multirag/internal/storage::TestListObjectsScopedAcrossStores",
         "multirag/internal/router::TestAfter33GManagementHTTPAndSQL",
         "multirag/internal/router::TestAfter33GManagementHTTPAndSQL/built_CLI_consumer",
         "multirag/internal/handler::TestHandlerInternalErrorsSQLHTTP",
