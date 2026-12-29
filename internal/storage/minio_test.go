@@ -23,51 +23,50 @@ import (
 	"testing"
 
 	"multirag/internal/common"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // Test credentials are explicit and separate from the application's storage.
 // Keep this file outside Git and restrict its permissions to the current user.
-func getMinioConfig() (*server.MinioConfig, error) {
+func getMinioConfig() (serverconfig.MinioConfig, error) {
 	path := common.GetEnv(common.EnvMultiRAGGoTestMinioConfig)
 	if path == "" {
-		return nil, fmt.Errorf("set MULTIRAG_GO_TEST_MINIO_CONFIG to a private JSON test configuration")
+		return serverconfig.MinioConfig{}, fmt.Errorf("set MULTIRAG_GO_TEST_MINIO_CONFIG to a private JSON test configuration")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read MinIO test config: %w", err)
+		return serverconfig.MinioConfig{}, fmt.Errorf("read MinIO test config: %w", err)
 	}
-	var config server.MinioConfig
+	var config serverconfig.MinioConfig
 	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, fmt.Errorf("decode MinIO test config: %w", err)
+		return serverconfig.MinioConfig{}, fmt.Errorf("decode MinIO test config: %w", err)
 	}
 	if config.Host == "" || config.User == "" || config.Password == "" {
-		return nil, fmt.Errorf("MinIO test config requires Host, User and Password")
+		return serverconfig.MinioConfig{}, fmt.Errorf("MinIO test config requires Host, User and Password")
 	}
 	if config.Bucket != "" || config.PrefixPath != "" {
-		return nil, fmt.Errorf("MinIO test config must not bind a shared bucket or prefix")
+		return serverconfig.MinioConfig{}, fmt.Errorf("MinIO test config must not bind a shared bucket or prefix")
 	}
-	return &config, nil
+	return config, nil
 }
 
 func TestNewMinioStorage_InvalidConfig(t *testing.T) {
 	// Test with invalid host
-	config := &server.MinioConfig{
-		Host:     "invalid-host:99999",
+	config := serverconfig.MinioConfig{
+		Host:     "https://invalid-host.invalid/path",
 		User:     "test",
 		Password: "test",
 		Secure:   false,
 	}
 
 	_, err := NewMinioStorage(config)
-	// Should return an error for invalid connection
 	if err == nil {
-		t.Log("Note: Connection may succeed but fail later depending on network timeout")
+		t.Fatal("MinIO endpoint must be a host without a URL path")
 	}
 }
 
 func TestMinioTestConfigIsolation(t *testing.T) {
-	config := server.MinioConfig{Host: "localhost:9000", User: "test-user", Password: "test-password"}
+	config := serverconfig.MinioConfig{Host: "localhost:9000", User: "test-user", Password: "test-password"}
 	for _, field := range []string{"Bucket", "PrefixPath"} {
 		t.Run(field, func(t *testing.T) {
 			invalid := config

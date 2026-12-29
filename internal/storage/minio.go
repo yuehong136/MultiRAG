@@ -21,11 +21,12 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"multirag/internal/common"
-	"multirag/internal/server"
 	"net/http"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
+	serverconfig "multirag/internal/server/config"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -37,15 +38,15 @@ type MinioStorage struct {
 	client     *minio.Client
 	bucket     string // default bucket
 	prefixPath string // default prefix path
-	config     *server.MinioConfig
+	config     serverconfig.MinioConfig
 }
 
 // NewMinioStorage creates a new MinIO storage instance
-func NewMinioStorage(config *server.MinioConfig) (*MinioStorage, error) {
+func NewMinioStorage(cfg serverconfig.MinioConfig) (*MinioStorage, error) {
 	storage := &MinioStorage{
-		bucket:     config.Bucket,
-		prefixPath: config.PrefixPath,
-		config:     config,
+		bucket:     cfg.Bucket,
+		prefixPath: cfg.PrefixPath,
+		config:     cfg,
 	}
 
 	if err := storage.connect(); err != nil {
@@ -181,10 +182,10 @@ func (m *MinioStorage) Get(bucket, fnm string, tenantID ...string) ([]byte, erro
 			time.Sleep(time.Second)
 			continue
 		}
-		defer obj.Close()
-
 		buf := new(bytes.Buffer)
-		if _, err = buf.ReadFrom(obj); err != nil {
+		_, err = buf.ReadFrom(obj)
+		_ = obj.Close()
+		if err != nil {
 			common.Warn("failed to read object data", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
 			m.reconnect()
 			time.Sleep(time.Second)

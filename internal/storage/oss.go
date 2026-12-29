@@ -21,9 +21,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"multirag/internal/server"
 	"strings"
 	"time"
+
+	serverconfig "multirag/internal/server/config"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -39,26 +40,28 @@ type OSSStorage struct {
 	client     *s3.Client
 	bucket     string
 	prefixPath string
-	config     *server.OSSConfig
+	config     serverconfig.OSSConfig
 }
 
 // NewOSSStorage creates a new OSS storage instance
-func NewOSSStorage(config *server.OSSConfig) (*OSSStorage, error) {
+func NewOSSStorage(ctx context.Context, cfg serverconfig.OSSConfig) (*OSSStorage, error) {
 	storage := &OSSStorage{
-		bucket:     config.Bucket,
-		prefixPath: config.PrefixPath,
-		config:     config,
+		bucket:     cfg.Bucket,
+		prefixPath: cfg.PrefixPath,
+		config:     cfg,
 	}
 
-	if err := storage.connect(); err != nil {
+	if err := storage.connect(ctx); err != nil {
 		return nil, err
 	}
 
 	return storage, nil
 }
 
-func (o *OSSStorage) connect() error {
-	ctx := context.Background()
+func (o *OSSStorage) connect(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Create static credentials
 	creds := credentials.NewStaticCredentialsProvider(
@@ -85,8 +88,8 @@ func (o *OSSStorage) connect() error {
 	return nil
 }
 
-func (o *OSSStorage) reconnect() {
-	if err := o.connect(); err != nil {
+func (o *OSSStorage) reconnect(ctx context.Context) {
+	if err := o.connect(ctx); err != nil {
 		zap.L().Error("Failed to reconnect to OSS", zap.Error(err))
 	}
 }
@@ -161,7 +164,7 @@ func (o *OSSStorage) Put(bucket, fnm string, binary []byte, tenantID ...string) 
 			})
 			if err != nil {
 				zap.L().Error("Failed to create bucket", zap.String("bucket", bucket), zap.Error(err))
-				o.reconnect()
+				o.reconnect(ctx)
 				time.Sleep(time.Second)
 				continue
 			}
@@ -176,7 +179,7 @@ func (o *OSSStorage) Put(bucket, fnm string, binary []byte, tenantID ...string) 
 		})
 		if err != nil {
 			zap.L().Error("Failed to put object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			o.reconnect()
+			o.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}
@@ -200,16 +203,16 @@ func (o *OSSStorage) Get(bucket, fnm string, tenantID ...string) ([]byte, error)
 		})
 		if err != nil {
 			zap.L().Error("Failed to get object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			o.reconnect()
+			o.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}
-		defer result.Body.Close()
-
 		buf := new(bytes.Buffer)
-		if _, err := buf.ReadFrom(result.Body); err != nil {
+		_, err = buf.ReadFrom(result.Body)
+		_ = result.Body.Close()
+		if err != nil {
 			zap.L().Error("Failed to read object data", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			o.reconnect()
+			o.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}
@@ -309,7 +312,7 @@ func (o *OSSStorage) GetPresignedURL(bucket, fnm string, expires time.Duration, 
 		}, s3.WithPresignExpires(expires))
 		if err != nil {
 			zap.L().Error("Failed to generate presigned URL", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			o.reconnect()
+			o.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}

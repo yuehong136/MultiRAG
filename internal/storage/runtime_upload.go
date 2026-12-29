@@ -14,16 +14,12 @@ func ForRuntimeUploads(store Storage) Storage {
 			return store
 		}
 		effective := concrete
-		if concrete.config != nil {
-			// NewS3Storage currently retains these values in config without
-			// populating its resolver fields. Snapshot the runtime view only;
-			// empty configured values are authoritative too. Ordinary callers
-			// retain the original instance and its existing mapping.
+		// Runtime uploads use the selected backend's bucket and prefix even
+		// when they are empty. Keep ordinary file resolution unchanged.
+		if concrete.bucket != concrete.config.Bucket || concrete.prefixPath != concrete.config.PrefixPath {
 			snapshot := *concrete
-			configuration := *concrete.config
-			snapshot.config = &configuration
-			snapshot.bucket = configuration.Bucket
-			snapshot.prefixPath = configuration.PrefixPath
+			snapshot.bucket = concrete.config.Bucket
+			snapshot.prefixPath = concrete.config.PrefixPath
 			effective = &snapshot
 		}
 		if effective.bucket != "" && effective.prefixPath == "" {

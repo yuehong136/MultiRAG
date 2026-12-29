@@ -17,232 +17,97 @@
 package storage
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"multirag/internal/common"
-	"multirag/internal/server"
 	"sync"
+
+	serverconfig "multirag/internal/server/config"
 )
 
-var (
-	globalFactory *StorageFactory
-	once          sync.Once
-)
-
-// StorageFactory creates storage instances based on configuration
-type StorageFactory struct {
-	storageType StorageType
-	storage     Storage
-	config      *server.StorageConfig
-	mu          sync.RWMutex
+// Factory owns the active client. Configuration belongs to the startup snapshot.
+type Factory struct {
+	mu      sync.RWMutex
+	storage Storage
 }
 
-// GetStorageFactory returns the singleton storage factory instance
-func GetStorageFactory() *StorageFactory {
-	once.Do(func() {
-		globalFactory = &StorageFactory{}
-	})
-	return globalFactory
-}
+var globalFactory Factory
 
-// InitStorageFactory initializes the storage factory with configuration
-func InitStorageFactory() error {
-	factory := GetStorageFactory()
+func GetStorageFactory() *Factory { return &globalFactory }
 
-	globalConfig := server.GetConfig()
-	factory.config = &globalConfig.StorageEngine
-	// Initialize storage based on type
-	if err := factory.initStorage(); err != nil {
+// Init constructs the selected backend before retiring a working client.
+func Init(ctx context.Context, cfg serverconfig.StorageConfig) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	next, err := newStorage(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("initialize %s storage: %w", cfg.Type, err)
+	}
 
-	common.Info(fmt.Sprintf("Storage initialized: %s", factory.config.Type))
-
+	f := GetStorageFactory()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, next.Close())
+	}
+	if err := f.closeLocked(); err != nil {
+		return errors.Join(err, next.Close())
+	}
+	f.storage = next
 	return nil
 }
 
-// CloseStorage closes the storage connection
+func newStorage(ctx context.Context, cfg serverconfig.StorageConfig) (Storage, error) {
+	switch cfg.Type {
+	case serverconfig.StorageMinio:
+		if cfg.Minio != nil {
+			return NewMinioStorage(*cfg.Minio)
+		}
+	case serverconfig.StorageS3:
+		if cfg.S3 != nil {
+			return NewS3Storage(ctx, *cfg.S3)
+		}
+	case serverconfig.StorageOSS:
+		if cfg.OSS != nil {
+			return NewOSSStorage(ctx, *cfg.OSS)
+		}
+	case serverconfig.StorageGCS:
+		if cfg.GCS != nil {
+			return NewGCSStorage(ctx, *cfg.GCS)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported storage type: %s", cfg.Type)
+	}
+	return nil, fmt.Errorf("%s configuration missing", cfg.Type)
+}
+
+// CloseStorage releases the current client once, including on shutdown retries.
 func CloseStorage() error {
-	factory := GetStorageFactory()
-	factory.mu.Lock()
-	defer factory.mu.Unlock()
-	if factory.storage == nil {
+	f := GetStorageFactory()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closeLocked()
+}
+
+func (f *Factory) closeLocked() error {
+	if f.storage == nil {
 		return nil
 	}
-	store := factory.storage
-	factory.storage = nil
-	factory.storageType = 0
-	return store.Close()
+	previous := f.storage
+	f.storage = nil
+	return previous.Close()
 }
 
-func (f *StorageFactory) initStorage() error {
-	if f.config == nil {
-		return fmt.Errorf("storage configuration missing")
-	}
-	switch f.config.Type {
-	case "minio":
-		if f.config.Minio == nil {
-			return fmt.Errorf("Minio configuration missing")
-		}
-		return f.initMinio(f.config.Minio)
-	case "s3":
-		if f.config.S3 == nil {
-			return fmt.Errorf("S3 configuration missing")
-		}
-		return f.initS3(f.config.S3)
-	case "oss":
-		if f.config.OSS == nil {
-			return fmt.Errorf("OSS configuration missing")
-		}
-		return f.initOSS(f.config.OSS)
-	case "gcs":
-		return f.initGCS(f.config.GCS)
-	default:
-		return fmt.Errorf("unsupported storage type: %s", f.config.Type)
-	}
-}
-
-func (f *StorageFactory) initMinio(minioConfig *server.MinioConfig) error {
-	storage, err := NewMinioStorage(minioConfig)
-	if err != nil {
-		return fmt.Errorf("failed to create MinIO storage: %w", err)
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.storageType = StorageMinio
-	f.storage = storage
-	f.config.Minio = minioConfig
-
-	return nil
-}
-
-func (f *StorageFactory) initS3(s3Config *server.S3Config) error {
-	storage, err := NewS3Storage(s3Config)
-	if err != nil {
-		return fmt.Errorf("failed to create S3 storage: %w", err)
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.storageType = StorageAWSS3
-	f.storage = storage
-	f.config.S3 = s3Config
-
-	return nil
-}
-
-func (f *StorageFactory) initOSS(ossConfig *server.OSSConfig) error {
-
-	storage, err := NewOSSStorage(ossConfig)
-	if err != nil {
-		return fmt.Errorf("failed to create OSS storage: %w", err)
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.storageType = StorageOSS
-	f.storage = storage
-	f.config.OSS = ossConfig
-
-	return nil
-}
-
-func (f *StorageFactory) initGCS(gcsConfig *server.GCSConfig) error {
-
-	storage, err := NewGCSStorage(gcsConfig)
-	if err != nil {
-		return fmt.Errorf("failed to create GCS storage: %w", err)
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.storageType = StorageGCS
-	f.storage = storage
-	f.config.GCS = gcsConfig
-
-	return nil
-}
-
-// GetStorage returns the current storage instance
-func (f *StorageFactory) GetStorage() Storage {
+func (f *Factory) GetStorage() Storage {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.storage
 }
 
-// GetStorageType returns the current storage type
-func (f *StorageFactory) GetStorageType() StorageType {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	return f.storageType
-}
-
-// Create creates a new storage instance based on the storage type
-// This is the factory method equivalent to Python's StorageFactory.create()
-func (f *StorageFactory) Create(storageType StorageType) (Storage, error) {
-	var storage Storage
-	var err error
-
-	if f.config == nil {
-		return nil, fmt.Errorf("storage configuration missing")
-	}
-	switch storageType {
-	case StorageGCS:
-		storage, err = NewGCSStorage(f.config.GCS)
-	case StorageMinio:
-		if f.config.Minio != nil {
-			storage, err = NewMinioStorage(f.config.Minio)
-		} else {
-			return nil, fmt.Errorf("MinIO config not available")
-		}
-	case StorageAWSS3:
-		if f.config.S3 != nil {
-			storage, err = NewS3Storage(f.config.S3)
-		} else {
-			return nil, fmt.Errorf("S3 config not available")
-		}
-	case StorageOSS:
-		if f.config.OSS != nil {
-			storage, err = NewOSSStorage(f.config.OSS)
-		} else {
-			return nil, fmt.Errorf("OSS config not available")
-		}
-	default:
-		return nil, fmt.Errorf("unsupported storage type: %v", storageType)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	return storage, nil
-}
-
-// SetStorage sets the storage instance (useful for testing)
-func (f *StorageFactory) SetStorage(storage Storage) {
+// SetStorage installs an externally owned client for isolated tests.
+func (f *Factory) SetStorage(store Storage) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.storage = storage
-}
-
-// StorageTypeMapping returns the storage type mapping (equivalent to Python's storage_mapping)
-var StorageTypeMapping = map[StorageType]func(*server.StorageConfig) (Storage, error){
-	StorageMinio: func(config *server.StorageConfig) (Storage, error) {
-		if config.Minio == nil {
-			return nil, fmt.Errorf("MinIO config not available")
-		}
-		return NewMinioStorage(config.Minio)
-	},
-	StorageAWSS3: func(config *server.StorageConfig) (Storage, error) {
-		if config.S3 == nil {
-			return nil, fmt.Errorf("S3 config not available")
-		}
-		return NewS3Storage(config.S3)
-	},
-	StorageOSS: func(config *server.StorageConfig) (Storage, error) {
-		if config.OSS == nil {
-			return nil, fmt.Errorf("OSS config not available")
-		}
-		return NewOSSStorage(config.OSS)
-	},
+	f.storage = store
 }

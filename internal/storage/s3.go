@@ -21,14 +21,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"multirag/internal/server"
 	"strings"
 	"time"
+
+	serverconfig "multirag/internal/server/config"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"go.uber.org/zap"
 )
@@ -38,24 +40,26 @@ type S3Storage struct {
 	client     *s3.Client
 	bucket     string
 	prefixPath string
-	config     *server.S3Config
+	config     serverconfig.S3Config
 }
 
 // NewS3Storage creates a new S3 storage instance
-func NewS3Storage(config *server.S3Config) (*S3Storage, error) {
+func NewS3Storage(ctx context.Context, cfg serverconfig.S3Config) (*S3Storage, error) {
 	storage := &S3Storage{
-		config: config,
+		config: cfg,
 	}
 
-	if err := storage.connect(); err != nil {
+	if err := storage.connect(ctx); err != nil {
 		return nil, err
 	}
 
 	return storage, nil
 }
 
-func (s *S3Storage) connect() error {
-	ctx := context.Background()
+func (s *S3Storage) connect(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	var opts []func(*config.LoadOptions) error
 
@@ -93,8 +97,8 @@ func (s *S3Storage) connect() error {
 	return nil
 }
 
-func (s *S3Storage) reconnect() {
-	if err := s.connect(); err != nil {
+func (s *S3Storage) reconnect(ctx context.Context) {
+	if err := s.connect(ctx); err != nil {
 		zap.L().Error("Failed to reconnect to S3", zap.Error(err))
 	}
 }
@@ -116,7 +120,7 @@ func (s *S3Storage) resolveBucketAndPath(bucket, fnm string) (string, string) {
 // Probe checks the configured bucket without changing any objects. A
 // bucket-scoped IAM policy need not grant account-wide list permission.
 func (s *S3Storage) Probe(ctx context.Context) bool {
-	if s == nil || s.client == nil || s.config == nil || ctx.Err() != nil {
+	if s == nil || s.client == nil || ctx.Err() != nil {
 		return false
 	}
 	once := func(o *s3.Options) { o.RetryMaxAttempts = 1 }
@@ -126,6 +130,18 @@ func (s *S3Storage) Probe(ctx context.Context) bool {
 	}
 	_, err := s.client.ListBuckets(ctx, &s3.ListBucketsInput{}, once)
 	return err == nil && ctx.Err() == nil
+}
+
+func (s *S3Storage) createBucket(ctx context.Context, bucket string) error {
+	input := &s3.CreateBucketInput{Bucket: aws.String(bucket)}
+	region := s.client.Options().Region
+	if region != "" && region != "us-east-1" && region != "auto" {
+		input.CreateBucketConfiguration = &types.CreateBucketConfiguration{
+			LocationConstraint: types.BucketLocationConstraint(region),
+		}
+	}
+	_, err := s.client.CreateBucket(ctx, input)
+	return err
 }
 
 // Health checks S3 service availability
@@ -145,9 +161,7 @@ func (s *S3Storage) Health() bool {
 
 	// Ensure bucket exists
 	if !s.BucketExists(bucket) {
-		_, err := s.client.CreateBucket(ctx, &s3.CreateBucketInput{
-			Bucket: aws.String(bucket),
-		})
+		err := s.createBucket(ctx, bucket)
 		if err != nil {
 			zap.L().Error("Failed to create bucket for health check", zap.String("bucket", bucket), zap.Error(err))
 			return false
@@ -179,12 +193,10 @@ func (s *S3Storage) Put(bucket, fnm string, binary []byte, tenantID ...string) e
 	for i := 0; i < 2; i++ {
 		// Ensure bucket exists
 		if !s.BucketExists(bucket) {
-			_, err := s.client.CreateBucket(ctx, &s3.CreateBucketInput{
-				Bucket: aws.String(bucket),
-			})
+			err := s.createBucket(ctx, bucket)
 			if err != nil {
 				zap.L().Error("Failed to create bucket", zap.String("bucket", bucket), zap.Error(err))
-				s.reconnect()
+				s.reconnect(ctx)
 				time.Sleep(time.Second)
 				continue
 			}
@@ -199,7 +211,7 @@ func (s *S3Storage) Put(bucket, fnm string, binary []byte, tenantID ...string) e
 		})
 		if err != nil {
 			zap.L().Error("Failed to put object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			s.reconnect()
+			s.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}
@@ -223,16 +235,16 @@ func (s *S3Storage) Get(bucket, fnm string, tenantID ...string) ([]byte, error) 
 		})
 		if err != nil {
 			zap.L().Error("Failed to get object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			s.reconnect()
+			s.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}
-		defer result.Body.Close()
-
 		buf := new(bytes.Buffer)
-		if _, err := buf.ReadFrom(result.Body); err != nil {
+		_, err = buf.ReadFrom(result.Body)
+		_ = result.Body.Close()
+		if err != nil {
 			zap.L().Error("Failed to read object data", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			s.reconnect()
+			s.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}
@@ -296,7 +308,7 @@ func (s *S3Storage) ListObjects(bucket string, tenantID ...string) ([]string, er
 	defer cancel()
 	objects := []string{}
 	actual, prefix := s.resolveBucketAndPath(bucket, "")
-	if s.config != nil && s.config.Bucket != "" {
+	if s.config.Bucket != "" {
 		actual = s.config.Bucket
 		prefix = bucket + "/"
 		if s.config.PrefixPath != "" {
@@ -339,7 +351,7 @@ func (s *S3Storage) GetPresignedURL(bucket, fnm string, expires time.Duration, t
 		}, s3.WithPresignExpires(expires))
 		if err != nil {
 			zap.L().Error("Failed to generate presigned URL", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			s.reconnect()
+			s.reconnect(ctx)
 			time.Sleep(time.Second)
 			continue
 		}
