@@ -198,7 +198,12 @@ def test_template_catalog_preserves_locale_dsl_and_stable_order(catalog_engine: 
     journal.event("reserve-sql-rows", database=catalog_engine.url.database, host=catalog_engine.url.host, port=catalog_engine.url.port, table=CanvasTemplate.__tablename__, ids=list(TEMPLATE_IDS))
     title = {"zh": "标题", "en": "Title", "fr": ""}
     description = {"en": "English fallback"}
-    dsl = {"components": {"starter": {"params": {"count": 0, "values": []}}}, "history": [], "enabled": False}
+    dsl = {
+        "components": {"starter": {"obj": {"params": {"count": 0, "values": [], "llm_id": "", "tools": [{"params": {"llm_id": "already-bound"}}]}}}},
+        "graph": {"nodes": [{"data": {"form": {"llm_id": ""}}}]},
+        "history": [],
+        "enabled": False,
+    }
     seeded = False
     scope_verified = False
     try:

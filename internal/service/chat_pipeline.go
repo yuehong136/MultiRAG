@@ -20,6 +20,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/tokenizer"
@@ -581,12 +582,12 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			req.DocIDs = selected
 		}
 	}
-	if req.DocIDs == nil && len(req.Filter) == 0 && len(fieldMap) > 0 && len(kbTenantIDStrings(kbs)) == 1 && (s.chunks.engineType == "elasticsearch" || s.chunks.engineType == "infinity" && len(kbs) == 1) {
+	if (req.DocIDs == nil || len(req.DocIDs) > 0) && len(req.Filter) == 0 && len(fieldMap) > 0 && len(kbTenantIDStrings(kbs)) == 1 && (s.chunks.engineType == "elasticsearch" || s.chunks.engineType == "serenedb" || s.chunks.engineType == "infinity" && len(kbs) == 1) {
 		model, err := s.completionModel(ctx, dialog)
 		if err != nil {
 			return nil, err
 		}
-		row, err := s.useSQL(ctx, dialog, kbs, question, model, fieldMap, citations)
+		row, err := s.useSQL(ctx, dialog, kbs, question, model, fieldMap, citations, req.DocIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -997,6 +998,7 @@ func (s *ChatPipelineService) useSQL(
 	chatModel *models.ChatModel,
 	fieldMap map[string]interface{},
 	quote bool,
+	docIDs []string,
 ) (ans map[string]interface{}, err error) {
 	if chat == nil || chatModel == nil || len(kbs) == 0 {
 		return nil, nil
@@ -1012,16 +1014,33 @@ func (s *ChatPipelineService) useSQL(
 		return nil, nil
 	}
 
-	// Build the table name. Infinity: multirag_{tenant}_{kb_id} (one per
-	// KB). ES: multirag_{tenant} (kb_id in WHERE).
-	tableName := chatTableName(kbs[0].TenantID, kbs, string(s.chunks.engineType))
-	if tableName == "" {
+	if docIDs != nil && len(docIDs) == 0 {
+		return nil, nil
+	}
+	for _, kb := range kbs {
+		if kb == nil || !isValidUUID(kb.ID) || kb.TenantID != kbs[0].TenantID {
+			return nil, ErrRetrievalArgument
+		}
+	}
+	for _, id := range docIDs {
+		if !isValidUUID(id) {
+			return nil, ErrRetrievalArgument
+		}
+	}
+	docIDs = append([]string(nil), docIDs...)
+	kbIDs := kbIDStrings(kbs)
+	engineName := string(s.chunks.engineType)
+	tableName := chatTableName(kbs[0].TenantID, kbs, engineName)
+	if tableName == "" || engineName == "infinity" && len(kbs) != 1 {
 		return nil, ErrRetrievalArgument
 	}
-
-	// Build engine-specific prompts. Mirrors the three-way dispatch
-	// at dialog_service.py:1031-1105.
-	engineName := string(s.chunks.engineType)
+	bind := func(query string) (string, error) {
+		scoped, err := types.DialogSelect(query, tableName, kbIDs, docIDs, engineName == "infinity")
+		if err != nil {
+			return "", ErrRetrievalArgument
+		}
+		return scoped, nil
+	}
 	sysPrompt, userPrompt, overrideSQL := buildSQLPrompts(engineName, tableName, question, fieldMap)
 
 	// Step 1: generate SQL. If the question is a "how many rows in the
@@ -1041,20 +1060,15 @@ func (s *ChatPipelineService) useSQL(
 		}
 	}
 
-	// Step 1.5: inject the kb_id WHERE filter for ES / OS / OceanBase.
-	// No-op for Infinity (the table name already encodes the KB scope).
-	// Mirrors add_kb_filter at dialog_service.py:992-1021, called from
-	// get_table right after normalize_sql.
-	if filtered, ok := addKBFilter(sqlText, engineName, kbs); ok {
-		sqlText = filtered
-	} else {
-		return nil, ErrRetrievalArgument
+	sqlText, err = bind(sqlText)
+	if err != nil {
+		return nil, err
 	}
 
 	// Step 2: try to execute. On failure, repair once with the
 	// engine-specific execution-error prompt so the LLM regenerates
 	// correctly (Flow B at dialog_service.py:1164-1205).
-	rows, execErr := docEngine.RunSQL(ctx, tableName, sqlText, kbIDStrings(kbs), "json")
+	rows, execErr := docEngine.RunSQL(ctx, tableName, sqlText, kbIDs, "json")
 	if execErr != nil {
 		common.Debug("SQL retrieval: initial execution failed, attempting repair",
 			zap.Error(execErr))
@@ -1064,14 +1078,12 @@ func (s *ChatPipelineService) useSQL(
 		if repairErr != nil {
 			return nil, fmt.Errorf("repair retrieval query: %w", repairErr)
 		}
-		// Re-apply the kb filter after the LLM-driven repair.
-		if filtered, ok := addKBFilter(repaired, engineName, kbs); ok {
-			repaired = filtered
-		} else {
-			return nil, ErrRetrievalArgument
+		repaired, err = bind(repaired)
+		if err != nil {
+			return nil, err
 		}
 		sqlText = repaired
-		rows, execErr = docEngine.RunSQL(ctx, tableName, repaired, kbIDStrings(kbs), "json")
+		rows, execErr = docEngine.RunSQL(ctx, tableName, repaired, kbIDs, "json")
 		if execErr != nil {
 			return nil, fmt.Errorf("execute repaired retrieval query: %w", execErr)
 		}
@@ -1096,11 +1108,11 @@ func (s *ChatPipelineService) useSQL(
 			ctx, chatModel, sysPrompt, tableName, question, sqlText, expectedCol, engineName, fieldMap,
 		)
 		if repairErr == nil && repaired != "" {
-			// Re-apply the kb filter after the LLM-driven repair.
-			if filtered, ok := addKBFilter(repaired, engineName, kbs); ok {
-				repaired = filtered
+			repaired, err = bind(repaired)
+			if err != nil {
+				return nil, err
 			}
-			repairedRows, repairedErr := docEngine.RunSQL(ctx, tableName, repaired, kbIDStrings(kbs), "json")
+			repairedRows, repairedErr := docEngine.RunSQL(ctx, tableName, repaired, kbIDs, "json")
 			if repairedErr == nil && len(repairedRows) > 0 && hasSourceColumns(repairedRows) {
 				common.Debug("SQL retrieval: missing-columns repair succeeded",
 					zap.String("sql", repaired))
@@ -1164,60 +1176,6 @@ func isValidUUID(s string) bool {
 	return uuidRe.MatchString(s)
 }
 
-// addKBFilter injects a validated kb_id WHERE filter into sqlText for
-// ES / OS / OceanBase engines. Infinity is a no-op because the table
-// name already encodes the KB scope. Mirrors dialog_service.py:992-1021.
-//
-// Returns the (possibly modified) SQL and a boolean indicating whether
-// all kb_ids passed UUID validation. When validation fails, the SQL is
-// returned unchanged — the engine will likely reject the un-filtered
-// query, triggering the repair path (Python's `_assert_valid_uuid` raises
-// ValueError, which `get_table`'s try/except catches and routes to the
-// repair flow).
-//
-// If the SQL already has a WHERE clause with `kb_id =`, the filter is
-// not duplicated. Otherwise a fresh WHERE is appended, or `kb_id = '...'
-// AND` is prepended to an existing WHERE.
-func addKBFilter(sqlText, engineName string, kbs []*entity.Knowledgebase) (string, bool) {
-	if engineName == "infinity" || len(kbs) == 0 {
-		return sqlText, true
-	}
-
-	// Validate all kb_ids as UUIDs.
-	for _, kb := range kbs {
-		if kb == nil || !isValidUUID(kb.ID) {
-			return sqlText, false
-		}
-	}
-
-	kbIDs := kbIDStrings(kbs)
-	var kbFilter string
-	if len(kbIDs) == 1 {
-		kbFilter = fmt.Sprintf("kb_id = '%s'", kbIDs[0])
-	} else {
-		parts := make([]string, len(kbIDs))
-		for i, kid := range kbIDs {
-			parts[i] = fmt.Sprintf("kb_id = '%s'", kid)
-		}
-		kbFilter = "(" + strings.Join(parts, " OR ") + ")"
-	}
-
-	lower := strings.ToLower(sqlText)
-	if !strings.Contains(lower, "where ") {
-		// No WHERE clause: append one. Honor ORDER BY if present.
-		if oIdx := strings.Index(lower, "order by"); oIdx >= 0 {
-			sqlText = sqlText[:oIdx] + " WHERE " + kbFilter + "  order by " + sqlText[oIdx+len("order by"):]
-		} else {
-			sqlText += " WHERE " + kbFilter
-		}
-	} else if !strings.Contains(lower, "kb_id =") && !strings.Contains(lower, "kb_id=") {
-		// Has WHERE but no kb_id: insert "kb_id = '...' AND" after WHERE.
-		whereRe := regexp.MustCompile(`(?i)\bwhere\b `)
-		sqlText = whereRe.ReplaceAllString(sqlText, "where "+kbFilter+" and ")
-	}
-	return sqlText, true
-}
-
 // generateSQL calls the chat model to produce a SQL SELECT.
 // sysPrompt and userPrompt are pre-built by buildSQLPrompts and already
 // carry engine-specific instructions (json_extract_string for Infinity/
@@ -1251,6 +1209,12 @@ func buildSQLPrompts(engineName, tableName, question string, fieldMap map[string
 	sort.Strings(names)
 
 	switch engineName {
+	case "serenedb":
+		sysPrompt = "Generate one read-only SELECT for the supplied table. Use json_extract_string(chunk_data, 'FieldName') with exact keys without a $. prefix. For numbers use CAST(json_extract_string(chunk_data, 'FieldName') AS DECIMAL(18,4)). Include doc_id and docnm_kwd for rows. Alias extracted fields. Return SQL only."
+		userPrompt = fmt.Sprintf("Table: %s\nJSON fields: %s\nQuestion: %s", tableName, strings.Join(names, ", "), question)
+		if isRowCountQuestion(question) {
+			overrideSQL = fmt.Sprintf("SELECT COUNT(*) AS rows FROM %s", tableName)
+		}
 	case "infinity":
 		sysPrompt = infinitySQLSysPrompt
 		bullets := strings.Builder{}
@@ -1375,6 +1339,10 @@ func sortedFieldNames(fieldMap map[string]interface{}) []string {
 // OpenSearch share the direct-column template. expectedCol is
 // "docnm" for Infinity or "docnm_kwd" for everything else.
 func buildMissingColumnsRepairPrompt(engineName, tableName, question, prevSQL, expectedCol string, fieldMap map[string]interface{}) string {
+	if engineName == "serenedb" {
+		_, prompt, _ := buildSQLPrompts(engineName, tableName, question, fieldMap)
+		return prompt + "\nPrevious SQL: " + prevSQL + "\nInclude doc_id and " + expectedCol + " on each row."
+	}
 	isJSONEngine := engineName == "infinity" || engineName == "oceanbase"
 	names := sortedFieldNames(fieldMap)
 	bullets := strings.Builder{}
@@ -1404,6 +1372,10 @@ func buildMissingColumnsRepairPrompt(engineName, tableName, question, prevSQL, e
 // buildExecutionErrorRepairPrompt returns the engine-specific user
 // prompt for the execution-error repair flow.
 func buildExecutionErrorRepairPrompt(engineName, tableName, question, errMsg string, fieldMap map[string]interface{}) string {
+	if engineName == "serenedb" {
+		_, prompt, _ := buildSQLPrompts(engineName, tableName, question, fieldMap)
+		return prompt + "\nExecution error: " + errMsg + "\nCorrect the SQL using only the listed fields."
+	}
 	isJSONEngine := engineName == "infinity" || engineName == "oceanbase"
 	names := sortedFieldNames(fieldMap)
 	bullets := strings.Builder{}
@@ -1666,35 +1638,9 @@ func extractSourceColumnIndexes(rows []map[string]interface{}) (docIDIdx, docNam
 	return
 }
 
-// WHERE-clause extraction for the aggregate secondary fetch.
-// Mirrors dialog_service.py:1321.
-var whereClauseRe = regexp.MustCompile(`(?i)\bwhere\b(.+?)(?:\bgroup by\b|\border by\b|\blimit\b|$)`)
-
-// limitClauseRe detects whether a SQL already has a LIMIT clause.
-var limitClauseRe = regexp.MustCompile(`(?i)\blimit\b`)
-
-// buildChunkFetchSQL extracts the WHERE clause from the original SQL
-// and constructs a secondary SQL to fetch source chunks. Mirrors
-// dialog_service.py:1327-1331. Returns ("", false) when no WHERE is
-// present. The `multiKB` flag controls whether `kb_id` is included
-// in the SELECT list (single-kb queries don't need it because the
-// caller already knows the kb_id).
 func buildChunkFetchSQL(originalSQL, tableName, expectedCol string, multiKB bool) (string, bool) {
-	m := whereClauseRe.FindStringSubmatch(originalSQL)
-	if len(m) < 2 {
-		return "", false
-	}
-	where := strings.TrimSpace(m[1])
-	kbCol := ""
-	if multiKB {
-		kbCol = ", kb_id"
-	}
-	sql := fmt.Sprintf("select doc_id, %s%s from %s where %s",
-		expectedCol, kbCol, tableName, where)
-	if !limitClauseRe.MatchString(sql) {
-		sql += " limit 20"
-	}
-	return sql, true
+	query, err := types.CitationSelect(originalSQL, tableName, expectedCol, multiKB)
+	return query, err == nil
 }
 
 // toIfaceSlice converts a []map[string]interface{} to []interface{} for

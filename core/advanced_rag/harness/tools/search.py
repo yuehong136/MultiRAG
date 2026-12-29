@@ -90,7 +90,7 @@ async def structured_query(tools: RAGTools, query: str, keywords: str = "") -> R
     # The SQL translator consumes the question, not prose keywords.
     if tools.sql is None:
         raise PermissionError("Structured search unavailable")
-    table = await tools.sql(question=query)
+    table = await tools.sql(question=query, doc_ids=None if tools.doc_ids is None else list(tools.doc_ids))
     if not table:
         return {"chunks": [], "doc_aggs": []}
     # Resolve referenced rows to original citable chunks, never manufacture

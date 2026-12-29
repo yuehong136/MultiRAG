@@ -77,7 +77,10 @@ class RAGTools:
         self.kb_ids = tuple(fixed.get("kb_ids", ()))
         self.bindings = dict(zip(self.kb_ids, zip(fixed.get("tenant_id", ()), fixed.get("kb_names", ()), strict=True), strict=True))
         self.embed_mdl = fixed.get("embd_mdl")
-        self.doc_ids: list[str] | None = fixed.get("doc_ids")
+        selected = fixed.get("doc_ids")
+        self.doc_ids: list[str] | None = None if selected is None else list(dict.fromkeys(selected))
+        if self.doc_ids is not None and "-999" in self.doc_ids:
+            self.doc_ids = []
 
         def permitted(row: Row) -> bool:
             if self.doc_ids is None:
@@ -89,7 +92,7 @@ class RAGTools:
             return isinstance(refs, list) and bool(refs) and all(doc in self.doc_ids for doc in refs)
 
         self.compilation = {key: [row for row in rows if permitted(row)] for key, rows in (compilation or {}).items() if key in self.bindings}
-        self.sql = sql if self.doc_ids is None and not fixed.get("filter_exp") else None
+        self.sql = sql if self.kb_ids and self.doc_ids != [] and not fixed.get("filter_exp") else None
         self.kbinfos = _empty()
         self.mode = get_mode(3)
         self.outcome = "insufficient"
@@ -130,7 +133,7 @@ class RAGTools:
         await emit(self.callback, stage, count=count, round_number=round_number)
 
     async def lookup(self, query: str, *, kb: str | None = None, docs: list[str] | None = None, mode: str | None = None, chunk_ids: list[str] | None = None, dataset_map: bool = False) -> Row:
-        if self._kb_retrieve is None or self.doc_ids == [] or self.doc_ids == ["-999"]:
+        if self._kb_retrieve is None or self.doc_ids == []:
             return _empty()
         options: Row = {}
         if kb is not None:
@@ -156,6 +159,9 @@ class RAGTools:
                 raise ValueError("Unsupported retrieval mode")
             options["search_mode"] = {mode: {}}
         selected = options.get("doc_ids", self.doc_ids)
+        if selected is not None:
+            # Never reuse a mutable selection retained by a caller's partial.
+            options["doc_ids"] = list(selected)
         datasets = options.get("kb_ids", self.kb_ids)
         if dataset_map and self.reader_id is not None:
             if kb is None:

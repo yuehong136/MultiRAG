@@ -46,6 +46,8 @@ async def test_invalid_scope_fails_before_model_or_sql(sql_boundary: SimpleNames
 @pytest.mark.parametrize("kb_id", [KB_ID, KB_ID.upper(), "abcdef01-2345-6789-abcd-ef0123456789", "{abcdef01-2345-6789-abcd-ef0123456789}", "urn:uuid:abcdef01-2345-6789-abcd-ef0123456789"])
 async def test_uuid_representations_preserve_stored_identity(sql_boundary: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, engine: str, kb_id: str) -> None:
     monkeypatch.setattr(dialog_service.settings, "DOC_ENGINE", engine)
+    if engine == "infinity":
+        sql_boundary.model.async_chat.return_value = f'SELECT doc_id, docnm, value FROM "chunks_{kb_id}"'
     result = await dialog_service.use_sql("show values", {"value": "Value"}, "tenant", ["dataset"], sql_boundary.model, kb_ids=[kb_id])
     assert result is not None
     assert result["reference"]["chunks"][0]["kb_id"] == kb_id
@@ -63,7 +65,7 @@ async def test_scope_is_snapshotted_before_model_await(sql_boundary: SimpleNames
 
     async def chat(*args: Any, **kwargs: Any) -> str:
         kb_ids[0] = "invalid' injected"
-        return "SELECT doc_id, docnm_kwd, value FROM chunks"
+        return f"SELECT doc_id, docnm, value FROM chunks_{KB_ID}" if engine == "infinity" else "SELECT doc_id, docnm_kwd, value FROM chunks"
 
     sql_boundary.model.async_chat.side_effect = chat
     result = await dialog_service.use_sql("show values", {"value": "Value"}, "tenant", ["dataset"], sql_boundary.model, kb_ids=kb_ids)
@@ -92,3 +94,26 @@ async def test_sql_source_header_matches_separator_and_rows(sql_boundary: Simple
     assert ("Source" in header) == (len(source) == 2)
     assert header.count("|") == separator.count("|") == row.count("|")
     assert "7" in row
+
+
+@pytest.mark.parametrize("docs", [[], "", ["-999"], [KB_ID, "-999"]])
+async def test_empty_document_set_skips_model_and_storage(sql_boundary: SimpleNamespace, docs: list[str] | str) -> None:
+    assert await dialog_service.use_sql("show", {"x": "X"}, "tenant", ["dataset"], sql_boundary.model, kb_ids=[KB_ID], doc_ids=docs) is None
+    sql_boundary.index.assert_not_called()
+    sql_boundary.retrieve.assert_not_called()
+    sql_boundary.model.async_chat.assert_not_awaited()
+
+
+async def test_invalid_document_fails_before_prompt(sql_boundary: SimpleNamespace) -> None:
+    with pytest.raises(ValueError, match="Invalid doc_id"):
+        await dialog_service.use_sql("show", {"x": "X"}, "tenant", ["dataset"], sql_boundary.model, kb_ids=[KB_ID], doc_ids=[KB_ID, "foreign' OR 'x'='x"])
+    sql_boundary.index.assert_not_called()
+    sql_boundary.retrieve.assert_not_called()
+    sql_boundary.model.async_chat.assert_not_awaited()
+
+
+def test_document_scope_combines_request_with_current_turn() -> None:
+    assert dialog_service._document_scope({}, {}) is None
+    assert dialog_service._document_scope({"doc_ids": "a,a,b"}, {"doc_ids": ["b", "c"]}) == ["b"]
+    assert dialog_service._document_scope({"doc_ids": ["a"]}, {"doc_ids": "b"}) == []
+    assert dialog_service._document_scope({"doc_ids": []}, {"doc_ids": "b"}) == []

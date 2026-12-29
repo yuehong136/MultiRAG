@@ -193,7 +193,10 @@ func TestBedrockBinaryEventStream(t *testing.T) {
 func TestBedrockBinaryStreamFailures(t *testing.T) {
 	valid := bedrockValidEvents()
 	cases := map[string][]bedrockTestEvent{
-		"truncated": valid[:3], "no-text": {valid[0], valid[3]}, "invalid-stop": {valid[0], valid[1], valid[2], {event: "messageStop", payload: `{"stopReason":"guardrail_intervened"}`}},
+		"metadata-first":  {valid[4]},
+		"negative-usage":  append(bedrockValidEvents(), bedrockTestEvent{event: "metadata", payload: `{"usage":{"inputTokens":-1}}`}),
+		"malformed-usage": append(bedrockValidEvents(), bedrockTestEvent{event: "metadata", payload: `{"usage":{"outputTokens":"five"}}`}),
+		"truncated":       valid[:3], "no-text": {valid[0], valid[3]}, "invalid-stop": {valid[0], valid[1], valid[2], {event: "messageStop", payload: `{"stopReason":"guardrail_intervened"}`}},
 		"missing-index": {valid[0], {event: "contentBlockDelta", payload: `{"delta":{"text":"x"}}`}}, "null-text": {valid[0], {event: "contentBlockDelta", payload: `{"contentBlockIndex":0,"delta":{"text":null}}`}}, "tool": {valid[0], {event: "contentBlockDelta", payload: `{"contentBlockIndex":0,"delta":{"toolUse":{}}}`}},
 		"exception": {valid[0], {kind: "exception", event: "throttlingException", payload: `{"message":"private-secret"}`}}, "exception-after-stop": append(append([]bedrockTestEvent{}, valid...), bedrockTestEvent{kind: "exception", event: "modelStreamErrorException", payload: `{}`}), "malformed": {valid[0], {event: "messageStop", payload: `{bad}`}}, "unclosed": {valid[0], valid[1], valid[3]}, "unknown": {valid[0], {event: "anything", payload: `{}`}},
 	}
@@ -201,7 +204,7 @@ func TestBedrockBinaryStreamFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			frames := bedrockTestFrames(t, events)
 			done := false
-			err := decodeBedrockEventStream(context.Background(), bytes.NewReader(frames), func(c, r *string) error { done = done || c != nil && *c == "[DONE]"; return nil })
+			err := decodeBedrockEventStream(context.Background(), bytes.NewReader(frames), func(c, r *string) error { done = done || c != nil && *c == "[DONE]"; return nil }, &chatStreamUsage{})
 			if err == nil || done || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(err, done)
 			}
@@ -209,7 +212,7 @@ func TestBedrockBinaryStreamFailures(t *testing.T) {
 	}
 	frames := bedrockTestFrames(t, valid)
 	frames[len(frames)-1] ^= 1
-	if err := decodeBedrockEventStream(context.Background(), bytes.NewReader(frames), func(*string, *string) error { return nil }); err == nil {
+	if err := decodeBedrockEventStream(context.Background(), bytes.NewReader(frames), func(*string, *string) error { return nil }, &chatStreamUsage{}); err == nil {
 		t.Fatal("CRC corruption accepted")
 	}
 }

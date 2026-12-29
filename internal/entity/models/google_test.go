@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/genai"
 )
 
 func googleTestConfig() (string, string, *APIConfig) {
@@ -416,5 +418,23 @@ func TestGoogleSystemInstructionsAndTokenRange(t *testing.T) {
 		if _, _, err := googleHistory(messages, &ChatConfig{MaxTokens: &n}); err == nil {
 			t.Errorf("accepted max_tokens %d", n)
 		}
+	}
+}
+
+func TestGoogleUsageIncludesToolInputAndThoughts(t *testing.T) {
+	m := &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 10, ToolUsePromptTokenCount: 5, CandidatesTokenCount: 4, ThoughtsTokenCount: 1, TotalTokenCount: 21}
+	for _, n := range []int32{21, 0} {
+		m.TotalTokenCount = n
+		got, err := googleChatUsage(m)
+		if err != nil || got == nil || got.PromptTokens != 15 || got.CompletionTokens != 5 || got.TotalTokens != max(20, int(n)) {
+			t.Fatal(got, err)
+		}
+	}
+	if got, err := googleChatUsage(&genai.GenerateContentResponseUsageMetadata{ToolUsePromptTokenCount: 7}); err != nil || got == nil || got.PromptTokens != 7 || got.TotalTokens != 7 {
+		t.Fatal(got, err)
+	}
+	m.ToolUsePromptTokenCount = -1
+	if _, err := googleChatUsage(m); err == nil {
+		t.Fatal("negative tool input accepted")
 	}
 }

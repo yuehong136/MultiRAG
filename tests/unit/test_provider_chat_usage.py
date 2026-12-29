@@ -45,8 +45,7 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
             else:
                 authenticated = self.headers.get("Authorization") == "Bearer local-key"
             state.requests.append((self.path, authenticated, payload))
-            if self.path.endswith("/messages"):
-                assert payload["stream"]
+            if self.path.endswith("/messages") and payload.get("stream"):
                 events = [
                     {
                         "type": "message_start",
@@ -424,6 +423,9 @@ async def test_stepfun_reasoning_is_separate_from_billable_tokens(usage_provider
         ({"completion_tokens": -1}, (0, 0, 0, 0)),
         ({"input_tokens": 0.5}, (0, 0, 0, 0)),
         ({"output_tokens": True}, (0, 0, 0, 0)),
+        ({"inputTokens": 7, "outputTokens": 3, "totalTokens": 10}, (10, 7, 3, 1)),
+        ({"inputTokens": 0, "outputTokens": 0}, (0, 0, 0, 1)),
+        ({"inputTokens": 7, "outputTokens": 3, "totalTokens": 15}, (15, 0, 0, 1)),
     ],
 )
 def test_usage_precedence_and_absence(usage: dict[str, Any] | None, expected: tuple[int, int, int, int]) -> None:
@@ -630,3 +632,37 @@ def test_registered_siliconflow_embedding_limits(usage_provider: Any, factory: s
     assert model.encode([" token" * limit])[1] == 7
     assert [body["input"] for _, _, body in usage_provider.requests] == [[" token" * limit], [" "], [" token" * limit]]
     assert all(body["model"] == name and ok for _, ok, body in usage_provider.requests)
+
+
+async def test_anthropic_message_snapshot(usage_provider: Any) -> None:
+    model_id = "claude-sonnet-4-5-20250929"
+    model = ChatModel["Anthropic"]("local-key", model_id, usage_provider.url, provider="Anthropic", max_retries=0)
+    usage_provider.reply = {
+        "id": "msg-answer",
+        "model": model_id,
+        "role": "assistant",
+        "type": "message",
+        "content": [{"type": "text", "text": "answer"}],
+        "usage": {"input_tokens": 3, "output_tokens": 5},
+        "stop_reason": "end_turn",
+    }
+    answer, total = await model.async_chat("policy", [{"role": "user", "content": "usage"}], {"max_tokens": 128})
+    ((path, authenticated, body),) = usage_provider.requests
+    assert path == "/private/v1/messages" and authenticated and not body.get("stream")
+    assert (answer, total, total.prompt, total.completion, total.calls) == ("answer", 8, 3, 5, 1)
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({}, (0, 0, 0, 0)),
+        ({"total_token_count": 0}, (0, 0, 0, 1)),
+        ({"tool_use_prompt_token_count": 5, "thoughts_token_count": 1}, (6, 5, 1, 1)),
+        ({"tool_use_prompt_token_count": 5, "prompt_token_count": 10, "candidates_token_count": 4, "thoughts_token_count": 1, "total_token_count": 21}, (21, 0, 0, 1)),
+    ],
+)
+def test_native_gemini_usage_is_separate_from_normalized_usage(metadata: dict[str, int], expected: tuple[int, int, int, int]) -> None:
+    tokens = chat_tokens_from_response({"usage_metadata": metadata})
+    assert (tokens, tokens.prompt, tokens.completion, tokens.calls) == expected
+    normalized = chat_tokens_from_response({"usage": {"prompt_tokens": 2, "completion_tokens": 3, "thoughts_token_count": 1}, "usage_metadata": metadata})
+    assert (normalized, normalized.prompt, normalized.completion, normalized.calls) == (5, 2, 3, 1)

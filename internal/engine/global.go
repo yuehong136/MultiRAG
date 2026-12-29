@@ -27,6 +27,7 @@ import (
 	"multirag/internal/engine/infinity"
 	"multirag/internal/engine/milvus"
 	"multirag/internal/engine/nats"
+	"multirag/internal/engine/serenedb"
 	"multirag/internal/server"
 	serverconfig "multirag/internal/server/config"
 	"multirag/internal/tokenizer"
@@ -82,6 +83,11 @@ func openEngine(cfg serverconfig.DocEngineConfig) (DocEngine, error) {
 			return nil, fmt.Errorf("missing Infinity configuration")
 		}
 		return infinity.NewEngine(*cfg.Infinity)
+	case serverconfig.EngineSereneDB:
+		if cfg.SereneDB == nil {
+			return nil, fmt.Errorf("missing SereneDB configuration")
+		}
+		return serenedb.NewEngine(*cfg.SereneDB)
 	case serverconfig.EngineMilvus:
 		if cfg.Milvus == nil {
 			return nil, fmt.Errorf("missing Milvus configuration")

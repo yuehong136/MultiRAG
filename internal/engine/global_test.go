@@ -33,7 +33,7 @@ func TestEngineInitializationAndRetry(t *testing.T) {
 	if Init() == nil || InitMessageQueueEngine() == nil {
 		t.Fatal("missing process configuration was accepted")
 	}
-	for _, kind := range []serverconfig.EngineType{"", serverconfig.EngineElasticsearch, serverconfig.EngineInfinity, serverconfig.EngineMilvus} {
+	for _, kind := range []serverconfig.EngineType{"", serverconfig.EngineElasticsearch, serverconfig.EngineInfinity, serverconfig.EngineSereneDB, serverconfig.EngineMilvus} {
 		if InitWithConfig(serverconfig.DocEngineConfig{Type: kind}) == nil {
 			t.Fatalf("opened unconfigured %q", kind)
 		}

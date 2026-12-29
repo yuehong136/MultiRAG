@@ -68,16 +68,27 @@ def test_http_access_dependency_matrix(release_api: dict[str, Any], monkeypatch:
                 assert response.json()["data"][0]["trace"][0]["result"] == "authorized"
             else:
                 assert not response.json().get("data")
+        elif suffix == "/sessions" and allowed:
+            body = response.json()
+            assert body["code"] == 0
+            if caller == "owner":
+                assert body["total"] == 1 and body["data"][0]["id"] == session_id
+            else:
+                assert body["total"] == 0 and body["data"] == []
+        elif suffix.startswith("/sessions/"):
+            assert (response.json()["retcode"] == 0) is (caller == "owner")
+            if caller != "owner":
+                assert not response.json().get("data")
         else:
             assert (response.json()["retcode"] == 0) is allowed, response.text
         assert (read_state(env, agent_id), conversations(env, agent_id)) == before
         assert REDIS_CONN.get(log_key) == log_before
     response = env["client"].delete(prefix + f"/sessions/{session_id}", headers=headers, timeout=30)
-    assert (response.json()["retcode"] == 0) is allowed, response.text
-    if allowed:
+    assert (response.json()["retcode"] == 0) is (caller == "owner"), response.text
+    if caller == "owner":
         assert type(response.json()["data"]) is int and response.json()["data"] == 1
     assert read_state(env, agent_id) == before[0]
-    assert conversations(env, agent_id) == ([] if allowed else before[1])
+    assert conversations(env, agent_id) == ([] if caller == "owner" else before[1])
     assert REDIS_CONN.get(log_key) == log_before
 
 

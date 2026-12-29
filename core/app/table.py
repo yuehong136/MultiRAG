@@ -434,7 +434,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
 
     config = kwargs.get("parser_config") or {}
     roles = table_column_roles(config)
-    use_chunk_data = settings.DOC_ENGINE.lower() in ("infinity", "milvus", "oceanbase")
+    use_chunk_data = settings.DOC_ENGINE.lower() in ("infinity", "milvus", "oceanbase", "serenedb")
     fields_map = {"text": "_tks", "int": "_long", "float": "_flt", "datetime": "_dt", "bool": "_kwd"}
     columns: list[str] = []
     values: dict[str, list[Any]] = {}

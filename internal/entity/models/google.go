@@ -251,7 +251,17 @@ func googleChatUsage(metadata *genai.GenerateContentResponseUsageMetadata) (*Tok
 	if metadata == nil {
 		return nil, nil
 	}
-	in, out, total := int(metadata.PromptTokenCount), int(metadata.CandidatesTokenCount)+int(metadata.ThoughtsTokenCount), int(metadata.TotalTokenCount)
+	if metadata.PromptTokenCount < 0 || metadata.ToolUsePromptTokenCount < 0 || metadata.CandidatesTokenCount < 0 || metadata.ThoughtsTokenCount < 0 {
+		return nil, errors.New("Google returned invalid token usage")
+	}
+	in := int(metadata.PromptTokenCount) + int(metadata.ToolUsePromptTokenCount)
+	out := int(metadata.CandidatesTokenCount) + int(metadata.ThoughtsTokenCount)
+	total := int(metadata.TotalTokenCount)
+	// GenAI's scalar metadata fields cannot distinguish empty from all-zero.
+	// A metrics-only tail must not erase a previous nonempty snapshot.
+	if in == 0 && out == 0 && total == 0 {
+		return nil, nil
+	}
 	return (&replyUsage{Input: &in, Output: &out, Total: &total}).counts()
 }
 
@@ -304,12 +314,12 @@ func (g *GoogleModel) generate(modelName string, contents []*genai.Content, apiC
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &ChatResponse{Answer: &answer, ReasoningContent: &reasoning, ToolCalls: calls, Usage: usage}, nil
+	return &ChatResponse{Answer: &answer, ReasoningContent: &reasoning, ToolCalls: calls, Usage: usage, requestID: safeRequestID(response.ResponseID, apiConfig)}, nil
 }
 
 // ChatWithMessages preserves roles, system instructions and text/image content.
 func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	apiConfig = apiConfig.withContext(ctx)
 
 	if strings.TrimSpace(modelName) == "" {
@@ -343,18 +353,17 @@ func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName s
 	}
 	receivedAnswer, finished := false, false
 	var calls []map[string]any
-	var usage *TokenUsage
+	var usage chatStreamUsage
 	for response, err := range client.Models.GenerateContentStream(ctx, modelName, contents, generation) {
 		if err != nil {
 			return googleRequestError(ctx, err)
 		}
 		if response != nil {
-			if response.UsageMetadata != nil {
-				usage, err = googleChatUsage(response.UsageMetadata)
-				if err != nil {
-					return err
-				}
+			counts, countErr := googleChatUsage(response.UsageMetadata)
+			if countErr != nil {
+				return countErr
 			}
+			usage.record(response.ResponseID, counts)
 			if len(response.Candidates) > 0 && response.Candidates[0] != nil && response.Candidates[0].FinishReason != "" {
 				finished = true
 			}
@@ -388,7 +397,13 @@ func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName s
 	if _, err := toolCallsFromInternal(calls); err != nil {
 		return err
 	}
-	return finishToolStream(results, calls, usage, modelUsage, sender)
+	if err := finishToolStream(results, calls, usage.counts, modelUsage, sender); err != nil {
+		return err
+	}
+	if modelUsage != nil {
+		modelUsage.RequestID = safeRequestID(usage.id, apiConfig)
+	}
+	return nil
 }
 
 // googleResponseTransport rejects null objects before SDK conversion can panic,

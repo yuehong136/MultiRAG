@@ -97,4 +97,4 @@ async def test_sql_references_retain_dataset_pairs(monkeypatch: pytest.MonkeyPat
     assert [c["document_metadata"] for c in chunks] == [{"owner": kb_id} for kb_id in kb_ids]
     assert "|kb_id|" not in result["answer"]
     if aggregate:
-        assert "kb_id" in queries[-1].split("from")[0]
+        assert "kb_id" in queries[-1].lower().split("from")[0]

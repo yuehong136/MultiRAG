@@ -112,7 +112,7 @@ def test_runtime_log_resumes_original_snapshot_and_retains_outputs(release_api: 
     assert saved["retcode"] == 0 and "message" not in saved["data"]
     assert saved["data"]["messages"][-1]["reference"][0]["id"] == "draft-reference"
     listed = env["client"].get(f"{env['base']}/api/v1/agents/{agent_id}/sessions", timeout=30).json()
-    assert listed["retcode"] == 0 and session_id in {item["id"] for item in listed["data"]["sessions"]}
+    assert listed["code"] == 0 and session_id in {item["id"] for item in listed["data"]}
     update(env, agent_id, {"dsl": message_dsl("new publication"), "release": True})
     replica_before = REDIS_CONN.get(CanvasReplicaService._replica_key(agent_id, owner, owner))
     resumed = env["client"].post(
