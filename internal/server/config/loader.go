@@ -35,7 +35,7 @@ func Load(path string) (*Snapshot, error) {
 	v.SetDefault("otel.stdout", false)
 	v.SetDefault("file_syncer.max_concurrent_syncs", 4)
 	v.SetDefault("file_syncer.sync_interval", 3)
-	v.SetDefault("general.heartbeat_interval", "3s")
+	v.SetDefault("general.heartbeat_interval", DefaultHeartbeatInterval.String())
 	v.SetDefault("general.language", "en")
 	if path != "" {
 		v.SetConfigFile(path)

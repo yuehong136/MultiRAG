@@ -58,6 +58,8 @@ func NewOSSStorage(ctx context.Context, cfg serverconfig.OSSConfig) (*OSSStorage
 	return storage, nil
 }
 
+func (*OSSStorage) Type() string { return "oss" }
+
 func (o *OSSStorage) connect(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

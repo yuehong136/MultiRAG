@@ -57,6 +57,8 @@ func NewGCSStorage(ctx context.Context, cfg serverconfig.GCSConfig) (*GCSStorage
 	return m, nil
 }
 
+func (*GCSStorage) Type() string { return "gcs" }
+
 func (m *GCSStorage) connect(ctx context.Context) error {
 	var opts []option.ClientOption
 	if endpoint := m.config.EndpointURL; endpoint != "" {

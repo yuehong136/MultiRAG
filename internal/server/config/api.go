@@ -20,6 +20,8 @@ type AuthenticationConfig struct {
 	PasswordRecoveryOrigins []string `mapstructure:"password_recovery_origins"`
 }
 
+const DefaultHeartbeatInterval = 3 * time.Second
+
 // GeneralConfig holds the resolved intervals used by running services.
 type GeneralConfig struct {
 	HeartbeatInterval time.Duration `mapstructure:"-"`

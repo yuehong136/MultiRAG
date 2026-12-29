@@ -56,6 +56,8 @@ func NewS3Storage(ctx context.Context, cfg serverconfig.S3Config) (*S3Storage, e
 	return storage, nil
 }
 
+func (*S3Storage) Type() string { return "s3" }
+
 func (s *S3Storage) connect(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

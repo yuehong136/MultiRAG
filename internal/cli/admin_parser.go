@@ -1727,13 +1727,33 @@ func (p *Parser) parseAdminListIngestors() (*Command, error) {
 }
 
 func (p *Parser) parseAdminListServices() (*Command, error) {
-	p.nextToken() // consume SERVICES
+	p.nextToken()
+	return NewCommand("admin_list_services"), p.finishServiceCommand()
+}
 
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
+func (p *Parser) finishServiceCommand() error {
+	if p.curToken.Type == TokenEOF {
+		return nil
 	}
+	return p.finishParseCommand()
+}
 
-	return NewCommand("admin_list_services"), nil
+func (p *Parser) parseServiceCommand(kind string) (*Command, error) {
+	if p.curToken.Type != TokenService {
+		return nil, fmt.Errorf("expected SERVICE")
+	}
+	p.nextToken()
+	name, err := p.parseQuotedString()
+	if err != nil || !common.ValidServiceName(name) {
+		return nil, fmt.Errorf("expected a quoted service name")
+	}
+	p.nextToken()
+	if err := p.finishServiceCommand(); err != nil {
+		return nil, err
+	}
+	cmd := NewCommand(kind)
+	cmd.Params["service_name"] = name
+	return cmd, nil
 }
 
 func (p *Parser) parseAdminListModels() (*Command, error) {
@@ -1791,21 +1811,7 @@ func (p *Parser) parseAdminShowRole() (*Command, error) {
 }
 
 func (p *Parser) parseAdminShowService() (*Command, error) {
-	p.nextToken() // consume SERVICE
-	serviceIndex, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("admin_show_service")
-	cmd.Params["service_index"] = serviceIndex
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
+	return p.parseServiceCommand("admin_show_service")
 }
 
 func (p *Parser) parseAdminListUserProviderInstanceModels(userName string) (*Command, error) {
@@ -1976,25 +1982,8 @@ func (p *Parser) parseAdminRevokeCommands() (*Command, error) {
 }
 
 func (p *Parser) parseAdminStartService() (*Command, error) {
-	p.nextToken() // consume START
-
-	if p.curToken.Type != TokenService {
-		return nil, fmt.Errorf("expected SERVICE")
-	}
 	p.nextToken()
-
-	serviceIndex, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("admin_start_service")
-	cmd.Params["service_index"] = serviceIndex
-
-	p.nextToken()
-	// Semicolon is optional
-
-	return cmd, nil
+	return p.parseServiceCommand("admin_start_service")
 }
 
 func (p *Parser) parseAdminShutdownCommands() (*Command, error) {
@@ -2011,20 +2000,7 @@ func (p *Parser) parseAdminShutdownCommands() (*Command, error) {
 }
 
 func (p *Parser) parseAdminShutdownService() (*Command, error) {
-	p.nextToken() // consume SERVICE
-
-	serviceIndex, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("admin_shutdown_service")
-	cmd.Params["service_index"] = serviceIndex
-
-	p.nextToken()
-	// Semicolon is optional
-
-	return cmd, nil
+	return p.parseServiceCommand("admin_shutdown_service")
 }
 
 func (p *Parser) parseAdminShutdownIngestor() (*Command, error) {
@@ -2047,24 +2023,8 @@ func (p *Parser) parseAdminShutdownIngestor() (*Command, error) {
 }
 
 func (p *Parser) parseAdminRestart() (*Command, error) {
-	p.nextToken() // consume RESTART
-	if p.curToken.Type != TokenService {
-		return nil, fmt.Errorf("expected SERVICE")
-	}
 	p.nextToken()
-
-	serviceIndex, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("admin_restart_service")
-	cmd.Params["service_index"] = serviceIndex
-
-	p.nextToken()
-	// Semicolon is optional
-
-	return cmd, nil
+	return p.parseServiceCommand("admin_restart_service")
 }
 
 func (p *Parser) parseAdminSetRoleDefaultModel() (*Command, error) {

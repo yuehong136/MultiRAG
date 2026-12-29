@@ -316,13 +316,13 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 			}
 		}
 		client.AdminServerClient.LoginToken = token
-		for _, route := range []string{"services", "service_types/file_store", "services/0", "services/9999"} {
+		for _, route := range []string{"configs", "services", "service_types/storage_engine", "services/s3", "services/0", "services/9999", "services/inactive", "services/s3%2Fextra"} {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/"+route, nil)
 			req.Header.Set("Authorization", token)
 			out := httptest.NewRecorder()
 			r.ServeHTTP(out, req)
 			want := map[string]int{"": 401, "false": 403, "true": 200}[actor]
-			if want == 200 && route == "services/9999" {
+			if want == 200 && strings.HasPrefix(route, "services/") && route != "services/s3" {
 				want = 404
 			}
 			if out.Code != want {
@@ -335,14 +335,38 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 			if want != 200 {
 				continue
 			}
+			if out.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("inventory must not be cached", route)
+			}
+			if route == "configs" {
+				if !strings.Contains(body, "\"s3\"") || strings.Contains(body, "secret_key") || strings.Contains(body, "access_key") || strings.Contains(body, "password") {
+					t.Fatal("invalid configuration output")
+				}
+				continue
+			}
 			if !strings.Contains(body, "\"s3\"") || !strings.Contains(body, "\"alive\"") {
 				t.Fatalf("unexpected active service on %s", route)
 			}
-			if !strings.Contains(body, "\"id\":0") {
-				t.Fatal("missing public ID")
+			if strings.Contains(body, "\"id\":") || strings.Contains(body, "\"extra\":") || !strings.Contains(body, "\"type\":\"storage_engine\"") || !strings.Contains(body, "\"elapsed\":\"") {
+				t.Fatal("invalid status projection")
 			}
 		}
-		for _, statement := range []string{"LIST SERVICES;", "SHOW SERVICE 0;"} {
+		for _, method := range []string{http.MethodDelete, http.MethodPut, http.MethodPost} {
+			for _, name := range []string{"s3", "0", "unknown"} {
+				req := httptest.NewRequest(method, "/api/v1/admin/services/"+name, nil)
+				req.Header.Set("Authorization", token)
+				out := httptest.NewRecorder()
+				r.ServeHTTP(out, req)
+				want := map[string]int{"": 401, "false": 403, "true": 501}[actor]
+				if actor == "true" && name != "s3" {
+					want = 404
+				}
+				if out.Code != want {
+					t.Fatalf("method %s service %s actor %q HTTP %d", method, name, actor, out.Code)
+				}
+			}
+		}
+		for _, statement := range []string{"LIST SERVICES;", "SHOW SERVICE 's3';"} {
 			cmd, err := cli.NewParser(statement).Parse(true)
 			if err != nil {
 				t.Fatal(err)

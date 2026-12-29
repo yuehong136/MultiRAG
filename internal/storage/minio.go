@@ -56,6 +56,8 @@ func NewMinioStorage(cfg serverconfig.MinioConfig) (*MinioStorage, error) {
 	return storage, nil
 }
 
+func (*MinioStorage) Type() string { return "minio" }
+
 func (m *MinioStorage) connect() error {
 	var transport http.RoundTripper
 

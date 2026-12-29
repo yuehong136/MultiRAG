@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"multirag/internal/common"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -1240,29 +1242,84 @@ func (c *CLI) ListAdminIngestors(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
+func validServiceStatus(row map[string]any) bool {
+	if len(row) != 7 {
+		return false
+	}
+	for _, key := range []string{"name", "type", "status", "message", "host", "elapsed"} {
+		if _, ok := row[key].(string); !ok {
+			return false
+		}
+	}
+	port, ok := row["port"].(float64)
+	if !ok || port < 0 || port > 65535 || port != float64(int(port)) {
+		return false
+	}
+	_, err := strconv.ParseUint(row["elapsed"].(string), 10, 64)
+	return err == nil && common.ValidServiceName(row["name"].(string))
+}
+
+func decodeServiceStatus(command string, resp *Response, name string) (ResponseIf, error) {
+	if err := checkResponse(command, resp, true); err != nil {
+		return nil, err
+	}
+	if name != "" {
+		result := &CommonDataResponse{Duration: resp.Duration}
+		if json.Unmarshal(resp.Body, result) != nil || !validServiceStatus(result.Data) || result.Data["name"] != name {
+			return nil, fmt.Errorf("invalid service status")
+		}
+		return result, nil
+	}
+	result := &CommonResponse{Duration: resp.Duration}
+	if json.Unmarshal(resp.Body, result) != nil || result.Data == nil {
+		return nil, fmt.Errorf("invalid service list")
+	}
+	for _, row := range result.Data {
+		if !validServiceStatus(row) {
+			return nil, fmt.Errorf("invalid service status")
+		}
+	}
+	return result, nil
+}
+
 func (c *CLI) AdminListServicesCommand(cmd *Command) (ResponseIf, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
 	}
 
 	resp, err := c.AdminServerClient.Request("GET", "/admin/services", "admin", nil, nil)
-	return decodeAdminRows(cmd, resp, err)
+	if err != nil {
+		return nil, err
+	}
+	return decodeServiceStatus(cmd.Type, resp, "")
+}
+
+func (c *CLI) adminServiceRequest(cmd *Command, method string) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	name, ok := cmd.Params["service_name"].(string)
+	if !ok || !common.ValidServiceName(name) {
+		return nil, fmt.Errorf("service name required")
+	}
+	resp, err := c.AdminServerClient.Request(method, "/admin/services/"+url.PathEscape(name), "admin", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if method != "GET" {
+		if resp != nil && resp.StatusCode == http.StatusNotImplemented {
+			return nil, fmt.Errorf("%s is not supported", cmd.Type)
+		}
+		if err := checkResponse(cmd.Type, resp, true); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("unexpected response to unsupported service control")
+	}
+	return decodeServiceStatus(cmd.Type, resp, name)
 }
 
 func (c *CLI) AdminShowService(cmd *Command) (ResponseIf, error) {
-	if !c.hasAdminSession() {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	serviceIndex, ok := cmd.Params["service_index"].(int)
-	if !ok {
-		return nil, fmt.Errorf("service index required")
-	}
-
-	endPoint := fmt.Sprintf("/admin/services/%d", serviceIndex)
-
-	resp, err := c.AdminServerClient.Request("GET", endPoint, "admin", nil, nil)
-	return decodeAdminObject(cmd, resp, err)
+	return c.adminServiceRequest(cmd, "GET")
 }
 
 func (c *CLI) AdminListUserProvidersCommand(cmd *Command) (ResponseIf, error) {
@@ -1387,39 +1444,15 @@ func (c *CLI) AdminListEnvironmentsCommand(cmd *Command) (ResponseIf, error) {
 }
 
 func (c *CLI) AdminStartServiceCommand(cmd *Command) (ResponseIf, error) {
-	if !c.hasAdminSession() {
-		return nil, fmt.Errorf("an admin session is required")
-	}
-	id, ok := cmd.Params["service_index"].(int)
-	if !ok {
-		return nil, fmt.Errorf("service index required")
-	}
-	resp, err := c.AdminServerClient.Request("POST", fmt.Sprintf("/admin/services/%d", id), "admin", nil, nil)
-	return decodeAdminObject(cmd, resp, err)
+	return c.adminServiceRequest(cmd, "POST")
 }
 
 func (c *CLI) AdminRestartServiceCommand(cmd *Command) (ResponseIf, error) {
-	if !c.hasAdminSession() {
-		return nil, fmt.Errorf("an admin session is required")
-	}
-	id, ok := cmd.Params["service_index"].(int)
-	if !ok {
-		return nil, fmt.Errorf("service index required")
-	}
-	resp, err := c.AdminServerClient.Request("PUT", fmt.Sprintf("/admin/services/%d", id), "admin", nil, nil)
-	return decodeAdminObject(cmd, resp, err)
+	return c.adminServiceRequest(cmd, "PUT")
 }
 
 func (c *CLI) AdminShutdownServiceCommand(cmd *Command) (ResponseIf, error) {
-	if !c.hasAdminSession() {
-		return nil, fmt.Errorf("an admin session is required")
-	}
-	id, ok := cmd.Params["service_index"].(int)
-	if !ok {
-		return nil, fmt.Errorf("service index required")
-	}
-	resp, err := c.AdminServerClient.Request("DELETE", fmt.Sprintf("/admin/services/%d", id), "admin", nil, nil)
-	return decodeAdminObject(cmd, resp, err)
+	return c.adminServiceRequest(cmd, "DELETE")
 }
 
 func (c *CLI) AdminShowRolePermissionCommand(cmd *Command) (ResponseIf, error) {

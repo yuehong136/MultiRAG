@@ -102,6 +102,7 @@ type MetadataScanner interface {
 }
 
 type MessageQueue interface {
+	Type() string
 	CheckStatus() string
 	Init() error
 	Close() error
