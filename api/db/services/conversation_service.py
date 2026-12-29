@@ -320,7 +320,7 @@ def validate_iframe_access(db: Session, dialog_id: str, tenant_id: str, session_
         if conv and conv.dialog_id == dialog_id and conv.user_id == tenant_id and getattr(conv, "source", None) in (None, "", "none", "dialog"):
             return dia, conv
     logging.getLogger(__name__).warning("Denied chatbot access: tenant_id=%s dialog_id=%s session_id=%s", tenant_id, dialog_id, session_id)
-    raise PermissionError("Authentication error: no access to this chatbot!")
+    raise PermissionError("authentication error: no access to this chatbot")
 
 
 def _iframe_session(dialog: Dialog, tenant_id: str) -> dict[str, Any]:

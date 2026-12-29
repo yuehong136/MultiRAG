@@ -123,7 +123,7 @@ def test_canonical_content_rendering_handles_common_shapes():
 
 def test_any_does_not_allow_unsupported_top_level_python_types():
     module = _load_module()
-    with pytest.raises(module.ContractError, match="unsupported top-level result type"):
+    with pytest.raises(module.ContractError, match=r"^unsupported top-level result type:"):
         module.build_code_exec_contract(
             {"result": {"value": None, "type": "Any"}},
             {1, 2},
@@ -173,7 +173,7 @@ def test_lowercase_array_string_expected_type_validates():
 @pytest.mark.parametrize("schema", ["Array<>", "Array< >", "array<>", "array< >"])
 def test_malformed_array_schema_is_rejected(schema):
     module = _load_module()
-    with pytest.raises(module.ContractError, match="Unsupported expected type"):
+    with pytest.raises(module.ContractError, match=r"^unsupported expected type:"):
         module.build_code_exec_contract({"result": {"value": None, "type": schema}}, [1, 2])
 
 

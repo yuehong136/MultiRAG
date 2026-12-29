@@ -54,7 +54,7 @@ func validDatabaseHost(host string) bool {
 // Only this development probe can additionally reach private or loopback IPs.
 func AssertHostIsSafe(ctx context.Context, host string) (string, error) {
 	if !validDatabaseHost(host) {
-		return "", errors.New("Invalid database host.")
+		return "", errors.New("invalid database host")
 	}
 	allowLocal := allowAnyHost()
 	if allowLocal {
@@ -62,14 +62,14 @@ func AssertHostIsSafe(ctx context.Context, host string) (string, error) {
 	}
 	answers, err := net.DefaultResolver.LookupHost(ctx, host)
 	if err != nil || len(answers) == 0 {
-		return "", errors.New("Could not resolve database host.")
+		return "", errors.New("could not resolve database host")
 	}
 	pin := ""
 	for _, answer := range answers {
 		ip, err := netip.ParseAddr(answer)
 		local := allowLocal && !ip.Is4In6() && (ip.IsPrivate() || ip.IsLoopback())
 		if err != nil || ip.Zone() != "" || ip.Unmap().String() == "168.63.129.16" || ip.String() == "fd00:ec2::254" || (!local && !utility.IsPublicAddress(ip)) {
-			return "", errors.New("Disallowed database address.")
+			return "", errors.New("disallowed database address")
 		}
 		if pin == "" {
 			pin = ip.Unmap().String()
@@ -114,7 +114,7 @@ func (s *AgentService) TestDBConnection(ctx context.Context, actorID string, req
 
 func probeDatabase(ctx context.Context, req TestDBConnectionRequest, resolve func(context.Context, string) (string, error), open func(*mysql.Config) (*sql.DB, error)) (code common.ErrorCode, err error) {
 	if req.DBType != "mysql" && req.DBType != "mariadb" && req.DBType != "oceanbase" {
-		return common.CodeArgumentError, errors.New("Unsupported database type.")
+		return common.CodeArgumentError, errors.New("unsupported database type")
 	}
 	if strings.TrimSpace(req.Database) == "" || strings.TrimSpace(req.Username) == "" || req.Password == "" || req.Host == "" {
 		return common.CodeArgumentError, errors.New("Database, username, password, host and port are required.")
@@ -124,7 +124,7 @@ func probeDatabase(ctx context.Context, req TestDBConnectionRequest, resolve fun
 		return common.CodeArgumentError, err
 	}
 	if !validDatabaseHost(req.Host) {
-		return common.CodeArgumentError, errors.New("Invalid database host.")
+		return common.CodeArgumentError, errors.New("invalid database host")
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseProbeTimeout)
 	defer cancel()
@@ -151,7 +151,7 @@ func probeDatabase(ctx context.Context, req TestDBConnectionRequest, resolve fun
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(0)
 	var one int
-	if err := db.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+	if err = db.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
 		return common.CodeExceptionError, errors.New("Database connection failed.")
 	}
 	return common.CodeSuccess, nil

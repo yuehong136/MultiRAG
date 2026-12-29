@@ -345,3 +345,14 @@ func TestCodeExecContractBusinessOutput(t *testing.T) {
 		t.Fatal("ambiguous output accepted")
 	}
 }
+
+func TestCodeExecContractTypeErrors(t *testing.T) {
+	if err := validateCodeExecTopLevelValueDomain(make(chan int)); err == nil || !strings.HasPrefix(err.Error(), "unsupported top-level result type: chan int.") {
+		t.Fatalf("invalid top level: %v", err)
+	}
+	for _, declaration := range []string{"invalid", "Array<invalid>", "Array<>"} {
+		if err := validateCodeExecExpectedType(declaration, []any{1}, "result"); err == nil || !strings.HasPrefix(err.Error(), "unsupported expected type: ") {
+			t.Fatalf("invalid declaration %q: %v", declaration, err)
+		}
+	}
+}

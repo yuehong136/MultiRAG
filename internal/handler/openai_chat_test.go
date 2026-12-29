@@ -23,6 +23,8 @@ func TestOpenAIRejectsInvalidRequestsBeforeCallingModel(t *testing.T) {
 		{`{"messages":[{"role":"user","content":"hi"}],"extra_body":[]}`, common.CodeArgumentError},
 		{`{"messages":[{"role":"user","content":"hi"}],"extra_body":{"metadata_condition":4}}`, common.CodeArgumentError},
 		{`{"messages":[{"role":"user","content":"hi"}],"extra_body":{"reference_metadata":{"fields":[null]}}}`, common.CodeArgumentError},
+		{`{"messages":[{"role":"user","content":"hi"}],"extra_body":{"reference_metadata":{"fields":["name",4]}}}`, common.CodeArgumentError},
+		{`{"messages":[{"role":"user","content":"hi"}],"extra_body":{"reference_metadata":{"fields":"name"}}}`, common.CodeArgumentError},
 		{`{"messages":[{"role":"user","content":"hi"}]}{}`, common.CodeArgumentError},
 		{`{`, common.CodeArgumentError},
 	} {

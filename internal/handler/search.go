@@ -131,8 +131,9 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 // @Router /api/v1/searches [post]
 
 type CreateSearchRequest struct {
-	Name        string  `json:"name"`                  // ValidateName handles both missing and empty names.
-	Description *string `json:"description,omitempty"` // optional description
+	SearchConfig map[string]any `json:"search_config"`
+	Name         string         `json:"name"`                  // ValidateName handles both missing and empty names.
+	Description  *string        `json:"description,omitempty"` // optional description
 }
 
 func (h *SearchHandler) CreateSearch(c *gin.Context) {
@@ -157,7 +158,11 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 	}
 
 	// Create search (same as Python SearchService.save within DB.atomic())
-	result, err := h.searchService.CreateSearch(c.Request.Context(), userID, req.Name, req.Description)
+	result, err := h.searchService.CreateSearch(c.Request.Context(), userID, req.Name, req.Description, req.SearchConfig)
+	if errors.Is(err, service.ErrSearchGeneration) {
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Invalid search generation configuration.")
+		return
+	}
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to create search.")
 		return
@@ -254,7 +259,7 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	err := h.searchService.DeleteSearch(c.Request.Context(), userID, searchID)
 	if err != nil {
 		// Check if it's an authorization error
-		if err.Error() == "no authorization" {
+		if errors.Is(err, service.ErrSearchWriteDenied) {
 			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
@@ -308,11 +313,12 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 	// Update search
 	updatedSearch, err := h.searchService.UpdateSearch(c.Request.Context(), userID, searchID, &req)
 	if err != nil {
-		errMsg := err.Error()
-		switch errMsg {
-		case "no authorization":
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
-		case "duplicated search name":
+		switch {
+		case errors.Is(err, service.ErrSearchWriteDenied):
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, service.ErrSearchWriteDenied.Error())
+		case errors.Is(err, service.ErrSearchGeneration):
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Invalid search generation configuration.")
+		case err.Error() == "duplicated search name":
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Duplicated search name.")
 		default:
 			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to update search.")

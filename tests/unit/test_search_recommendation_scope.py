@@ -103,7 +103,7 @@ def test_joined_search_binds_owner_model_and_keeps_zero_settings(client: TestCli
             assert self.db is None
             assert self.tenant_id == "team"
             assert self.config == {"id": chat_id, "mdl_type": "chat"}
-            assert gen_conf == {"temperature": 0}
+            assert gen_conf == {"temperature": 0, "top_p": 0.3, "frequency_penalty": 0.7, "presence_penalty": 0.4}
             gen_conf["temperature"] = 1
             return "1. First question\n 10. Tenth question\n11.   \nnon-numbered"
 
@@ -120,7 +120,21 @@ def test_joined_search_binds_owner_model_and_keeps_zero_settings(client: TestCli
     assert len(bundles) == 1
 
 
-@pytest.mark.parametrize("config", [{"chat_id": True}, {"chat_id": 0}, {"chat_id": 29}, {"chat_id": "29"}, {"chat_id": None}, {"llm_setting": []}, {"llm_setting": None}])
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"chat_id": True},
+        {"chat_id": 0},
+        {"chat_id": 29},
+        {"chat_id": "29"},
+        {"chat_id": None},
+        {"llm_setting": []},
+        {"llm_setting": None},
+        {"llm_setting": {"temperature_enabled": 1}},
+        {"llm_setting": {"presence_penalty": 2.01}},
+        {"llm_setting": {"temperature": True}},
+    ],
+)
 def test_invalid_saved_config_cannot_trigger_default_model_fallback(client: TestClient, recommendation_module: ModuleType, monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> None:
     module = recommendation_module
     monkeypatch.setattr(module.SearchService, "get_detail", lambda *_: {"tenant_id": "tenant-unit", "search_config": config})

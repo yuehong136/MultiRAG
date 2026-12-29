@@ -158,7 +158,7 @@ func TestValidateTokenAuth_HeaderValue(t *testing.T) {
 
 	// fail
 	cFail := securityCtx(t, "1.2.3.4:0", map[string]string{"X-Token": "wrong"})
-	if err := validateTokenAuth(cFail, cfg); err == nil {
+	if err := validateTokenAuth(cFail, cfg); err == nil || err.Error() != "invalid token authentication" {
 		t.Errorf("non-matching token: err = nil, want error")
 	}
 }
@@ -180,7 +180,7 @@ func TestValidateBasicAuth_PassAndFail(t *testing.T) {
 
 	cFail := securityCtx(t, "1.2.3.4:0", nil)
 	cFail.Request.SetBasicAuth("alice", "wrong")
-	if err := validateBasicAuth(cFail, cfg); err == nil {
+	if err := validateBasicAuth(cFail, cfg); err == nil || err.Error() != "invalid basic auth credentials" {
 		t.Errorf("non-matching basic: err = nil, want error")
 	}
 }

@@ -84,6 +84,9 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 		if err := dec.Decode(&env); err != nil || w.Code != 200 || env.Code != code || env.Message == "" {
 			t.Fatal(user, method, path, w.Code, env, err)
 		}
+		if code == common.CodeAuthenticationError && env.Message != "no authorization" {
+			t.Fatalf("unexpected authorization response %v", env)
+		}
 		if code == common.CodeArgumentError && (method == "DELETE" || method == "POST" || method == "PATCH") && env.Message != "Malformed JSON syntax: Missing commas/brackets or invalid encoding" {
 			t.Fatal(env.Message)
 		}
@@ -108,6 +111,11 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 	before := read()
 	send("", "GET", path, "", common.CodeUnauthorized)
 	send(member, "GET", path, "", common.CodeAuthenticationError)
+	for _, method := range []string{"POST", "DELETE"} {
+		if data := send(foreign, method, "/chats/one/sessions", "{}", common.CodeAuthenticationError); data != false {
+			t.Fatalf("unexpected denial: %v", data)
+		}
+	}
 	send(foreign, "PATCH", path, `{"name":"denied"}`, common.CodeAuthenticationError)
 	send(actor, "GET", "/chats/hidden/sessions/hidden", "", common.CodeAuthenticationError)
 	for _, id := range []string{"foreign", "other", "missing"} {

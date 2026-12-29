@@ -37,6 +37,7 @@ from api.utils.api_utils import async_current_tenant_id, async_current_user, get
 from api.utils.dataset_search import validate_search_config
 from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
+from api.utils.search_generation import search_settings
 from common.constants import RetCode, StatusEnum
 from common.misc_utils import get_uuid
 
@@ -103,7 +104,9 @@ def _create_search(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
     req["created_by"] = tenant_id
 
     try:
-        req["search_config"] = validate_search_config(req.get("search_config"))
+        config = validate_search_config(req.get("search_config"))
+        config["llm_setting"] = search_settings(config.get("llm_setting", {}))
+        req["search_config"] = config
         resolve_reference_metadata_preferences(None, req.get("search_config"))
     except ValueError as exc:
         return False, str(exc), RetCode.DATA_ERROR
@@ -179,6 +182,8 @@ def _update_search(
     if not isinstance(new_config, dict):
         return False, "search_config must be a JSON object", RetCode.DATA_ERROR
     try:
+        if "llm_setting" in new_config:
+            new_config = {**new_config, "llm_setting": search_settings(new_config["llm_setting"], previous=current_config.get("llm_setting"))}
         validate_search_config({**current_config, **new_config})
         resolve_reference_metadata_preferences(None, new_config)
     except ValueError as exc:

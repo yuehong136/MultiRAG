@@ -2033,7 +2033,7 @@ def _is_truthy(value: object) -> bool:
     return isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-_WEBHOOK_SECURITY_REQUIRED = "Webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks."
+_WEBHOOK_SECURITY_REQUIRED = "webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks"
 
 
 def _allow_anonymous_webhook(security_cfg: object) -> bool:
@@ -2236,12 +2236,12 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
         token_value = token_cfg.get("token_value")
 
         if not header or not token_value:
-            raise ValueError("Invalid token authentication")
+            raise ValueError("invalid token authentication")
         if is_test and header.lower() == "authorization":
             header = "x-webhook-authorization"
         provided = request.headers.get(header)
         if not provided or not hmac.compare_digest(provided.encode(), token_value.encode()):
-            raise Exception("Invalid token authentication")
+            raise Exception("invalid token authentication")
 
     def _validate_basic_auth(security_cfg: dict[str, Any]) -> None:
         """Validate HTTP Basic Auth credentials."""
@@ -2258,9 +2258,9 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
             decoded = base64.b64decode(encoded).decode("utf-8")
             provided_user, provided_pass = decoded.split(":", 1)
             if not username or not password or not hmac.compare_digest(provided_user.encode(), username.encode()) or not hmac.compare_digest(provided_pass.encode(), password.encode()):
-                raise Exception("Invalid Basic Auth credentials")
+                raise Exception("invalid basic auth credentials")
         except Exception:
-            raise Exception("Invalid Basic Auth credentials")
+            raise Exception("invalid basic auth credentials")
 
     def _validate_jwt_auth(security_cfg: dict[str, Any]) -> dict[str, Any]:
         """Validate JWT token in Authorization header."""

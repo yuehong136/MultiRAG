@@ -289,6 +289,20 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 				return
 			}
 			msgs, _ := body["messages"].([]interface{})
+			if current == "recommendation" || current == "saved-summary" {
+				if body["temperature"] != 0.0 || body["top_p"] != 0.0 || body["frequency_penalty"] != 0.7 || body["presence_penalty"] != -1.25 || body["frequency_penalty_enabled"] != nil || body["parameter"] != nil {
+					t.Error("saved generation settings did not reach provider", body["temperature"], body["top_p"], body["frequency_penalty"], body["presence_penalty"])
+					w.WriteHeader(400)
+					return
+				}
+				if current == "recommendation" {
+					if len(msgs) != 2 || !strings.Contains(fmt.Sprint(msgs[1]), "manual question") {
+						t.Error("recommendation prompt lost question")
+					}
+					fmt.Fprint(w, `{"choices":[{"message":{"content":"1. More details?"}}]}`)
+					return
+				}
+			}
 			if current == "direct" {
 				if len(msgs) != 1 || msgs[0].(map[string]any)["role"] != "user" || msgs[0].(map[string]any)["content"] != "direct question" {
 					t.Error("direct request changed history")
@@ -529,7 +543,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	}
 	name := "Report, Q1.pdf"
 	create(t, &entity.Document{ID: "s-doc", KbID: "s-kb", Name: &name, Status: &active, ParserConfig: entity.JSONMap{}})
-	saved := entity.JSONMap{"chat_id": json.Number(fmt.Sprint(chatID)), "tenant_rerank_id": json.Number(fmt.Sprint(rerankID)), "similarity_threshold": 0, "vector_similarity_weight": 0.3, "top_k": 0, "keyword": false, "cross_languages": []string{}, "llm_setting": map[string]interface{}{"temperature": 0, "top_p": 0, "thinking": true}}
+	saved := entity.JSONMap{"chat_id": json.Number(fmt.Sprint(chatID)), "tenant_rerank_id": json.Number(fmt.Sprint(rerankID)), "similarity_threshold": 0, "vector_similarity_weight": 0.3, "top_k": 0, "keyword": false, "cross_languages": []string{}, "llm_setting": map[string]interface{}{"temperature": 0, "top_p": 0, "frequency_penalty_enabled": false, "frequency_penalty": 0, "presence_penalty": -1.25, "parameter": "custom", "thinking": true}}
 	for _, row := range []struct {
 		id, owner, status string
 		config            entity.JSONMap
@@ -555,8 +569,11 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil, handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&chat.ChatPipelineService)), nil, handler.NewBotHandler(service.NewBotService(nil, chat)))
-	routes.SetSearchbotHandler(handler.NewSearchbotHandlerWithAsk(service.NewSearchbotService(provider), chunks, ask))
+	questionService := service.NewSearchbotService(provider)
+	chatHandler := handler.NewChatHandler(nil, service.NewUserService())
+	chatHandler.SetMindMapDependencies(service.NewSearchService(), chunks, questionService)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, chatHandler, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil, handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&chat.ChatPipelineService)), nil, handler.NewBotHandler(service.NewBotService(nil, chat)))
+	routes.SetSearchbotHandler(handler.NewSearchbotHandlerWithAsk(questionService, chunks, ask))
 	routes.Setup(app)
 	base := after10bbeServer(t, j, "actual-Router.Setup-JWT", app)
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
@@ -706,7 +723,64 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		j.Event("chat-KB-denial-independent-readback", map[string]any{"conversation": "s-kb-denied", "sync_stream": true, "no_SSE_started": true, "zero_model_store_calls": true, "unchanged": true})
 	})
+	t.Run("saved-search-generation", func(t *testing.T) {
+		defer mode.Store("success")
+		read := func() string {
+			t.Helper()
+			var value string
+			if err := reader.QueryRow(`SELECT search_config::text FROM t_ai_search WHERE id='s-search'`).Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+		before := read()
+		// Shared credentials require a live account session even after the
+		// owner and tenant membership checks succeed.
+		setSession := func(value any) {
+			t.Helper()
+			if err := db.Model(&entity.User{}).Where("id = ?", "s-owner").Update("access_token", value).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		setSession(utility.GenerateUUID())
+		defer setSession(nil)
+		beta, source := utility.GenerateUUID(), "none"
+		j.Event("reserve-search-read-token", map[string]any{"tenant": "s-owner", "scope": "search"})
+		create(t, &entity.APIToken{Token: utility.GenerateUUID(), TenantID: "s-owner", Source: &source, Beta: &beta})
+		tokens["s-search-beta"] = beta
+		mode.Store("recommendation")
+		for _, route := range []struct{ path, actor string }{
+			{"/api/v1/chat/recommendation", "s-member"},
+			{"/api/v1/searchbots/related_questions", "s-search-beta"},
+		} {
+			calls := chatCalls.Load()
+			status, raw := do(t, route.path, map[string]any{"question": "manual question", "search_id": "s-search"}, route.actor)
+			if status != 200 || !strings.Contains(raw, `"More details?"`) || chatCalls.Load() != calls+1 || read() != before {
+				t.Fatal(route.path, status, raw, chatCalls.Load()-calls)
+			}
+			_, raw = do(t, route.path, map[string]any{"question": "manual question", "search_id": "s-deleted"}, route.actor)
+			if strings.Contains(raw, `"code":0`) || chatCalls.Load() != calls+1 || read() != before {
+				t.Fatal("deleted search reached provider", raw)
+			}
+		}
+		mode.Store("saved-summary")
+		calls := chatCalls.Load()
+		status, raw := do(t, "/api/v1/searchbots/ask", askBody("s-search", []string{"s-kb"}), "s-search-beta")
+		if status != 200 || !strings.Contains(raw, `"data":true`) || chatCalls.Load() != calls+1 || read() != before {
+			t.Fatal(status, raw, chatCalls.Load()-calls)
+		}
+		assertAnswer(t, raw)
+		setSession(nil)
+		calls = chatCalls.Load()
+		status, _ = do(t, "/api/v1/searchbots/related_questions", map[string]any{"question": "manual question", "search_id": "s-search"}, "s-search-beta")
+		if status != 401 || chatCalls.Load() != calls || read() != before {
+			t.Fatal("revoked session did not stop related questions")
+		}
+		j.Event("verified-search-generation", map[string]any{"jwt": true, "beta": true, "preserved_sql": true, "defaults_and_zero": true})
+	})
 	t.Run("Ask-actual-automatic-citations", func(t *testing.T) {
+		mode.Store("saved-summary")
+		defer mode.Store("success")
 		before := counts()
 		status, raw := do(t, "/api/v1/searchbots/ask", askBody("s-search", []string{"s-kb"}), "s-member")
 		if status != 200 || !strings.Contains(raw, `"data":true`) {

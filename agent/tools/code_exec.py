@@ -123,7 +123,7 @@ def _is_number(value) -> bool:
 def _validate_top_level_value_domain(value) -> None:
     allowed = value is None or isinstance(value, (bool, str, dict, list)) or _is_number(value)
     if not allowed:
-        raise ContractError(f"CodeExec unsupported top-level result type: {type(value).__name__}. Allowed top-level values are String, Number, Boolean, Object, Array, or Null.")
+        raise ContractError(f"unsupported top-level result type: {type(value).__name__}. Allowed top-level values are String, Number, Boolean, Object, Array, or Null.")
 
 
 def _normalize_expected_type(expected_type: str) -> str:
@@ -142,7 +142,7 @@ def _normalize_expected_type(expected_type: str) -> str:
     if low.startswith("array<") and low.endswith(">"):
         inner = etype[etype.find("<") + 1 : -1].strip()
         if not inner:
-            raise ContractError(f"Unsupported expected type: {expected_type}")
+            raise ContractError(f"unsupported expected type: {expected_type}")
         return f"Array<{_normalize_expected_type(inner)}>"
     return etype
 
@@ -175,7 +175,7 @@ def _validate_expected_type(expected_type: str, value, path: str = "") -> None:
     elif etype == "Null":
         valid = value is None
     else:
-        raise ContractError(f"Unsupported expected type: {expected_type}")
+        raise ContractError(f"unsupported expected type: {expected_type}")
 
     if not valid:
         raise ContractError(f"CodeExec contract mismatch at {path or 'value'}: expected type {etype}, got {actual_type}")

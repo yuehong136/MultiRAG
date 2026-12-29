@@ -22,12 +22,16 @@ import (
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
+	"maps"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/utility"
 	"strings"
 )
+
+// ErrSearchWriteDenied covers missing searches and searches owned by another user.
+var ErrSearchWriteDenied = errors.New("no authorization")
 
 // SearchService search service
 type SearchService struct {
@@ -170,6 +174,27 @@ type CreateSearchResponse struct {
 	SearchID string `json:"search_id"` // UUID format
 }
 
+var ErrSearchGeneration = errors.New("invalid search generation configuration")
+
+func mergeSearchConfig(current entity.JSONMap, patch map[string]any) (entity.JSONMap, error) {
+	merged := make(entity.JSONMap, len(current)+len(patch))
+	maps.Copy(merged, current)
+	maps.Copy(merged, patch)
+	raw, changed := patch["llm_setting"]
+	if !changed {
+		if current != nil {
+			return merged, nil
+		}
+		raw = map[string]any{}
+	}
+	settings, err := searchSettings(raw, current["llm_setting"])
+	if err != nil {
+		return nil, ErrSearchGeneration
+	}
+	merged["llm_setting"] = settings
+	return merged, nil
+}
+
 // CreateSearch creates a new search app
 // Reference: api/apps/restful_apis/search_api.py::create_search
 // Python implementation steps:
@@ -180,7 +205,7 @@ type CreateSearchResponse struct {
 // 5. Set fields: id, name, description, tenant_id, created_by
 // 6. Save to database within DB.atomic() transaction
 // 7. Return {search_id: id} on success
-func (s *SearchService) CreateSearch(ctx context.Context, userID string, name string, description *string) (*CreateSearchResponse, error) {
+func (s *SearchService) CreateSearch(ctx context.Context, userID string, name string, description *string, config map[string]any) (*CreateSearchResponse, error) {
 	if err := common.ValidateName(name); err != nil {
 		return nil, err
 	}
@@ -205,13 +230,18 @@ func (s *SearchService) CreateSearch(ctx context.Context, userID string, name st
 		return nil, err
 	}
 
+	merged, err := mergeSearchConfig(nil, config)
+	if err != nil {
+		return nil, err
+	}
+
 	// Create search entity
 	search := &entity.Search{
 		ID:           searchID,
 		TenantID:     userID,
 		Name:         uniqueName,
 		CreatedBy:    userID,
-		SearchConfig: make(entity.JSONMap),
+		SearchConfig: merged,
 	}
 
 	if description != nil {
@@ -312,7 +342,7 @@ func (s *SearchService) DeleteSearch(ctx context.Context, userID string, searchI
 	}
 
 	if !status {
-		return fmt.Errorf("no authorization")
+		return ErrSearchWriteDenied
 	}
 
 	// Step 2: Execute delete (same as Python SearchService.delete_by_id)
@@ -346,7 +376,7 @@ func (s *SearchService) UpdateSearch(ctx context.Context, userID string, searchI
 	}
 
 	if !status {
-		return nil, fmt.Errorf("no authorization")
+		return nil, ErrSearchWriteDenied
 	}
 
 	// Step 2: Get existing search
@@ -375,20 +405,9 @@ func (s *SearchService) UpdateSearch(ctx context.Context, userID string, searchI
 		}
 	}
 
-	// Step 4: Merge search_config
-	// Python: req["search_config"] = {**current_config, **new_config}
-	currentConfig := search.SearchConfig
-	if currentConfig == nil {
-		currentConfig = make(entity.JSONMap)
-	}
-	mergedConfig := make(entity.JSONMap)
-	// Copy current config
-	for k, v := range currentConfig {
-		mergedConfig[k] = v
-	}
-	// Merge new config
-	for k, v := range req.SearchConfig {
-		mergedConfig[k] = v
+	mergedConfig, err := mergeSearchConfig(search.SearchConfig, req.SearchConfig)
+	if err != nil {
+		return nil, err
 	}
 
 	// Step 5: Prepare updates (excluding immutable fields)

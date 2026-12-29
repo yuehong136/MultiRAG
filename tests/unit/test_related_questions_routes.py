@@ -115,7 +115,7 @@ def test_recommendations_share_generation_without_private_thoughts(auth_client: 
 
     async def generate(self: _FakeBundle, prompt: str, messages: list[dict[str, str]], gen_conf: dict[str, object]) -> str:
         assert self.db is None
-        assert gen_conf == {"temperature": 0}
+        assert gen_conf == {"temperature": 0, "top_p": 0.3, "frequency_penalty": 0.7, "presence_penalty": 0.4}
         assert messages == [{"role": "user", "content": "\nKeywords: trees\nRelated search terms:\n    "}]
         gen_conf.clear()
         return "<think>\n1. hidden\n<think>nested</think>\n2. still hidden\n</think>\n 10. first\n12. next\n13.   \n<think>\n14. secret"

@@ -110,6 +110,7 @@ def test_denied_chatbot_dialogs_and_tokens_never_create_sse_or_write(bots: dict[
                 assert_bot_rejected(response)
             else:
                 assert response.status_code == 200 and response.json()["code"] == RetCode.AUTHENTICATION_ERROR, response.text
+                assert response.json()["message"] == "authentication error: no access to this chatbot"
             assert response.headers["Content-Type"].startswith("application/json")
             assert state(env) == before
     for header in ["", "Bearer", "Bearer invalid", f"Basic {env['beta']['owned']}", f"Bearer {env['beta']['owned']} extra"]:

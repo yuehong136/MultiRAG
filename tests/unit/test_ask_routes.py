@@ -101,7 +101,7 @@ async def test_async_ask_strips_bundles_and_finalizes_citation_off_loop(monkeypa
 
     search_config: dict[str, Any] = {"vector_similarity_weight": weight}
     if weight == 0:
-        search_config["llm_setting"] = {"temperature": 0, "top_p": 0, "presence_penalty": 0, "parameter": "custom", "thinking": "enabled"}
+        search_config["llm_setting"] = {"temperature": 0, "top_p": 0, "presence_penalty": 0, "frequency_penalty": 0, "frequency_penalty_enabled": False, "parameter": "custom", "thinking": "enabled"}
     elif weight == 1:
         search_config["llm_setting"] = {}
     frames = []
@@ -119,7 +119,7 @@ async def test_async_ask_strips_bundles_and_finalizes_citation_off_loop(monkeypa
     assert captured["thread"] is not threading.main_thread()
     # 全部 bundle 剥离 facade（AGENTS.md 规约）
     assert _FakeBundle.instances
-    expected = {"temperature": 0, "top_p": 0, "presence_penalty": 0} if weight == 0 else {"temperature": 0.1}
+    expected = {"temperature": 0, "top_p": 0, "presence_penalty": 0, "frequency_penalty": 0.7} if weight == 0 else {"temperature": 0.1, "top_p": 0.3, "frequency_penalty": 0.7, "presence_penalty": 0.4}
     assert _FakeBundle.instances[-1].generation_config == {**expected, "thinking": "disabled"}
     if weight == 0:
         assert search_config["llm_setting"]["thinking"] == "enabled"

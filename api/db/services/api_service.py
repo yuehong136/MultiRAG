@@ -202,7 +202,7 @@ class API4ConversationService(CommonService):
             tenant = db.scalar(select(Tenant.id).where(Tenant.id == tenant_id, Tenant.status == active).with_for_update(read=True))
             dialog = db.scalar(select(Dialog.id).where(Dialog.id == dialog_id, Dialog.tenant_id == tenant_id, Dialog.status == active).with_for_update(read=True))
             if not tenant or not dialog:
-                raise PermissionError("Authentication error: no access to this chatbot!")
+                raise PermissionError("authentication error: no access to this chatbot")
             current = db.scalar(
                 select(API4Conversation)
                 .where(
@@ -215,7 +215,7 @@ class API4ConversationService(CommonService):
                 .with_for_update()
             )
             if current is None:
-                raise PermissionError("Authentication error: no access to this chatbot!")
+                raise PermissionError("authentication error: no access to this chatbot")
             if (current.message is not None and not isinstance(current.message, list)) or (current.reference is not None and not isinstance(current.reference, list)):
                 raise ValueError("Invalid chatbot history")
             current.message = [*(current.message or []), question, answer]

@@ -140,14 +140,14 @@ func TestSummarySettingsPreserveRelatedQuestions(t *testing.T) {
 	}
 	input := map[string]any{"thinking": true, "max_tokens": 256, "top_p": 0.4}
 	settings, err := summarySettings(entity.JSONMap{"llm_setting": input})
-	if err != nil || settings["max_tokens"] != 256 || settings["top_p"] != 0.4 || settings["thinking"] != false || input["thinking"] != true || len(settings) != 3 {
+	if err != nil || settings["max_tokens"] != 256 || settings["top_p"] != 0.4 || settings["thinking"] != false || input["thinking"] != true || len(settings) != 6 {
 		t.Fatal(settings, input, err)
 	}
 	if _, err := summarySettings(entity.JSONMap{"llm_setting": "invalid"}); !errors.Is(err, ErrSearchbotArgument) {
 		t.Fatal(err)
 	}
 	related, err := relatedQuestionsConfig(nil)
-	if err != nil || related["temperature"] != 0.9 || len(related) != 1 {
+	if err != nil || related["temperature"] != 0.1 || related["top_p"] != 0.3 || related["presence_penalty"] != 0.4 || related["frequency_penalty"] != 0.7 || len(related) != 4 {
 		t.Fatal(related, err)
 	}
 }

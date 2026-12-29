@@ -213,8 +213,8 @@ func TestSearXNGDoesNotRetryFailedRequest(t *testing.T) {
 	defaults := defaultSearXNGParams()
 	defaults.SearXNGURL = server.URL
 	searchTool := newLocalSearXNGTool(t, defaults)
-	if _, err := searchTool.InvokableRun(context.Background(), `{"query":"single attempt"}`); err == nil {
-		t.Fatal("InvokableRun succeeded, want upstream error")
+	if _, err := searchTool.InvokableRun(context.Background(), `{"query":"single attempt"}`); err == nil || err.Error() != "network error: http_helper: GET "+buildSearXNGURL(server.URL, "single attempt")+" returned 503" {
+		t.Fatalf("unexpected network error: %v", err)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("request calls = %d, want 1", calls.Load())
@@ -348,5 +348,24 @@ func TestSearXNGPromptCountsLabelsAndRejectsCrossingBlock(t *testing.T) {
 	}
 	if got := renderSearXNGReferences(chunks, maxTokens-1); got != "" {
 		t.Fatalf("oversized header/content should not be partially rendered: %q", got)
+	}
+}
+
+func TestSearXNGInvalidResults(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"null", "invalid response from SearXNG: provider returned a non-object response"},
+		{`{"results":"error"}`, "invalid results format from SearXNG"},
+		{`{"results":[42]}`, "invalid results format from SearXNG"},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+			defer server.Close()
+			params := defaultSearXNGParams()
+			params.SearXNGURL = server.URL
+			out, err := newLocalSearXNGTool(t, params).InvokableRun(t.Context(), `{"query":"test"}`)
+			if err == nil || err.Error() != tc.want || !strings.Contains(out, tc.want) {
+				t.Fatal(out, err)
+			}
+		})
 	}
 }

@@ -8,7 +8,7 @@
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
 
-// Trino DSN construction. The frozen module set has no registered Trino driver.
+// Package tool includes Trino DSN construction without registering a driver.
 package tool
 
 import (

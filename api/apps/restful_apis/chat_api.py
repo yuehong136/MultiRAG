@@ -54,6 +54,7 @@ from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
 from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
+from api.utils.search_generation import search_generation
 from api.utils.tenant_utils import chat_model_type
 from common.constants import LLMType, RetCode, StatusEnum
 from common.misc_utils import get_uuid
@@ -1218,8 +1219,9 @@ async def recommendation(
         chat_id = search_config.get("chat_id", "")
         if chat_id != "" and parse_model_id(chat_id) is None:
             return _error("Invalid search model reference.")
-        gen_conf = search_config.get("llm_setting", {"temperature": 0.9})
-        if not isinstance(gen_conf, dict):
+        try:
+            gen_conf = search_generation(search_config)
+        except ValueError:
             return _error("Invalid search generation configuration.")
         if chat_id:
             chat_config = await db.run_sync(lambda s: get_model_config_by_type_and_name(s, model_tenant_id, LLMType.CHAT.value, chat_id))  # TODO(async-phase4)

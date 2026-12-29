@@ -610,7 +610,7 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 		chat, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("No authorization.")
+			return ErrNoChatAuthorization
 		}
 		if err != nil {
 			return err
@@ -790,7 +790,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 		dialog, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("No authorization.")
+			return ErrNoChatAuthorization
 		}
 		if err != nil {
 			return err
@@ -841,7 +841,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 		return nil, "", common.CodeServerError, err
 	}
 	if err != nil {
-		return false, "No authorization.", common.CodeAuthenticationError, errors.New("No authorization.")
+		return false, ErrNoChatAuthorization.Error(), common.CodeAuthenticationError, ErrNoChatAuthorization
 	}
 
 	if len(req) == 0 {
@@ -1098,7 +1098,7 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 		_, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
-			return errors.New("No authorization.")
+			return ErrNoChatAuthorization
 		}
 		if err != nil {
 			return err

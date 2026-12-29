@@ -179,7 +179,7 @@ func TestChatbotInfo_HasTavilyKey(t *testing.T) {
 func TestChatbotInfo_ForeignTenant(t *testing.T) {
 	stub := &stubBotService{
 		chatbotInfoFn: func(ctx context.Context, tenantID, dialogID string) (string, string, string, string, bool, common.ErrorCode, error) {
-			return "", "", "", "", false, common.CodeDataError, errors.New("Authentication error: no access to this chatbot!")
+			return "", "", "", "", false, common.CodeDataError, errors.New("authentication error: no access to this chatbot")
 		},
 	}
 	r := botTestEngine(stub)
@@ -446,7 +446,7 @@ func TestAgentbotCompletion_URLBoundAgentID(t *testing.T) {
 func TestAgentbotCompletion_NoAccess(t *testing.T) {
 	stub := &stubBotService{
 		agentbotCompleteFn: func(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
-			return nil, common.CodeDataError, errors.New("Can't find agent by ID: a1")
+			return nil, common.CodeDataError, errors.New("Agent not found or no permission.")
 		},
 	}
 	r := botTestEngine(stub)
@@ -459,8 +459,8 @@ func TestAgentbotCompletion_NoAccess(t *testing.T) {
 	if resp.Code != 102 {
 		t.Errorf("code = %d, want 102", resp.Code)
 	}
-	if !strings.Contains(resp.Message, "Can't find agent") {
-		t.Errorf("message = %q, want contains 'Can't find agent'", resp.Message)
+	if resp.Message != "Agent not found or no permission." {
+		t.Errorf("unexpected access denial: %q", resp.Message)
 	}
 }
 
@@ -549,7 +549,7 @@ func TestAgentbotInputs_MissingBeginComponent(t *testing.T) {
 func TestAgentbotInputs_NotFound(t *testing.T) {
 	stub := &stubBotService{
 		agentbotInputsFn: func(ctx context.Context, tenantID, agentID string) (string, string, string, string, map[string]any, common.ErrorCode, error) {
-			return "", "", "", "", nil, common.CodeDataError, errors.New("Can't find agent by ID: a1")
+			return "", "", "", "", nil, common.CodeDataError, errors.New("Agent not found or no permission.")
 		},
 	}
 	r := botTestEngine(stub)
@@ -562,8 +562,8 @@ func TestAgentbotInputs_NotFound(t *testing.T) {
 	if resp.Code != 102 {
 		t.Errorf("code = %d, want 102", resp.Code)
 	}
-	if !strings.Contains(resp.Message, "Can't find agent") {
-		t.Errorf("message = %q, want contains 'Can't find agent'", resp.Message)
+	if resp.Message != "Agent not found or no permission." {
+		t.Errorf("unexpected access denial: %q", resp.Message)
 	}
 }
 

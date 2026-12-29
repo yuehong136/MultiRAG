@@ -1039,6 +1039,8 @@ def test_saved_search_weight_persistence_reaches_real_single_multi_ranking(searc
     from api.db.services import dialog_service
     from api.db.services.llm_service import LLMBundle
 
+    generations: list[dict[str, Any]] = []
+
     class SearchBundle(LLMBundle):
         max_length = 4096
 
@@ -1052,6 +1054,7 @@ def test_saved_search_weight_persistence_reaches_real_single_multi_ranking(searc
             return np.array([[0.2] * 768 for _ in texts]), len(texts)
 
         async def async_chat_streamly_delta(self, *args: Any, **kwargs: Any) -> Any:
+            generations.append(dict(args[2]))
             yield "lexicalonly answer"
 
     from api.db.joint_services import tenant_model_service
@@ -1065,16 +1068,31 @@ def test_saved_search_weight_persistence_reaches_real_single_multi_ranking(searc
     monkeypatch.setattr(dialog_service, "get_tenant_default_model_by_type", lambda *_a, **_kw: {})
     evidence: dict[str, Any] = {}
     try:
+        with Session(env["engine"]) as db:
+            stored = db.get(Search, identifier).search_config["llm_setting"]
+            assert stored == {
+                "temperature": 0.1,
+                "top_p": 0.3,
+                "frequency_penalty": 0.7,
+                "presence_penalty": 0.4,
+                "temperature_enabled": True,
+                "top_p_enabled": True,
+                "frequency_penalty_enabled": True,
+                "presence_penalty_enabled": True,
+            }
         for weight in [0, 1]:
+            patch = {"temperature_enabled": True} if weight else {"temperature": 0, "temperature_enabled": False, "top_p": 0, "frequency_penalty": -1, "presence_penalty": 0}
             updated = requests.put(
                 env["base"] + "/api/v1/searches/" + identifier,
                 headers={"Authorization": "Bearer " + env["jwt"]},
-                json={"name": "Weight scratch", "search_config": {"vector_similarity_weight": weight}},
+                json={"name": "Weight scratch", "search_config": {"vector_similarity_weight": weight, "llm_setting": patch}},
                 timeout=30,
             )
             assert updated.status_code == 200 and updated.json()["code"] == 0, updated.text
             with Session(env["engine"]) as db:
                 saved = db.get(Search, identifier)
+                assert saved.search_config["llm_setting"]["temperature_enabled"] is bool(weight)
+                assert saved.search_config["llm_setting"]["temperature"] == 0
                 assert saved.search_config["vector_similarity_weight"] == weight
                 assert saved.search_config["cross_languages"] == [] and saved.search_config["keyword"] is False
             for datasets in [[env["dataset"]], [env["dataset"], env["second"]]]:
@@ -1091,6 +1109,7 @@ def test_saved_search_weight_persistence_reaches_real_single_multi_ranking(searc
             frames = [json.loads(line[5:]) for line in completed.text.splitlines() if line.startswith("data:")]
             assert completed.status_code == 200 and frames and all(frame["code"] == 0 for frame in frames), completed.text
             final = next(frame["data"] for frame in frames if isinstance(frame.get("data"), dict) and frame["data"].get("final"))
+            assert generations[-1] == {"temperature": 0 if weight else 0.1, "top_p": 0, "frequency_penalty": -1, "presence_penalty": 0, "thinking": "disabled"}
             assert final["reference"]["chunks"], final
             assert (final["reference"]["chunks"][0]["id"] == lexical["id"]) is (weight == 0), final
             evidence[f"{weight}-async-ask"] = final
@@ -1104,6 +1123,11 @@ def test_saved_search_weight_persistence_reaches_real_single_multi_ranking(searc
         final = next(frame["data"] for frame in frames if isinstance(frame.get("data"), dict) and frame["data"].get("final"))
         assert final["reference"]["chunks"] == []
         evidence["explicit-empty-async-ask"] = final
+        for bad in (None, {"temperature_enabled": 0}, {"top_p": 1.1}, {"frequency_penalty": -3}):
+            invalid = requests.put(
+                env["base"] + "/api/v1/searches/" + identifier, headers={"Authorization": "Bearer " + env["jwt"]}, json={"name": "Weight scratch", "search_config": {"llm_setting": bad}}, timeout=30
+            )
+            assert invalid.json()["code"] == RetCode.DATA_ERROR
         rejected = requests.put(
             env["base"] + "/api/v1/searches/" + identifier,
             headers={"Authorization": "Bearer " + env["jwt"]},
@@ -1113,6 +1137,8 @@ def test_saved_search_weight_persistence_reaches_real_single_multi_ranking(searc
         assert rejected.json()["code"] != 0
         with Session(env["engine"]) as db:
             assert db.get(Search, identifier).search_config["vector_similarity_weight"] == 1
+            assert db.get(Search, identifier).search_config["llm_setting"]["temperature"] == 0
+            assert len(generations) == 3
         env["record_path"].with_suffix(".saved-weight-readback.json").write_text(json.dumps(evidence))
     finally:
         with Session(env["engine"]) as db:
