@@ -597,13 +597,14 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 
 	if req.Permissions != nil {
 		perm := TenantPermission(strings.ToLower(strings.TrimSpace(*req.Permissions)))
-		if userID != ownerID && string(perm) != currentMemory.Permissions {
-			return nil, ErrMemoryAccessDenied
-		}
 		if !validPermissions[perm] {
 			return nil, fmt.Errorf("unknown permission '%s'", *req.Permissions)
 		}
-		updateDict["permissions"] = string(perm)
+		if userID == ownerID {
+			updateDict["permissions"] = string(perm)
+		} else if string(perm) != strings.ToLower(strings.TrimSpace(currentMemory.Permissions)) {
+			return nil, ErrMemoryAccessDenied
+		}
 	}
 
 	if req.Name != nil {
