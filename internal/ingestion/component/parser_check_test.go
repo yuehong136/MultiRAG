@@ -12,18 +12,18 @@ func TestParserChecksMergedFamilies(t *testing.T) {
 		want   string
 	}{
 		{"omitted method uses defaults", nil, ""},
-		{"empty method", map[string]any{"pdf": map[string]any{"parse_method": ""}}, "Parse method"},
-		{"whitespace method", map[string]any{"pdf": map[string]any{"parse_method": "   "}}, "Parse method"},
-		{"non-string method", map[string]any{"pdf": map[string]any{"parse_method": 42}}, "Parse method"},
-		{"pdf language", map[string]any{"pdf": map[string]any{"parse_method": "private-model", "lang": ""}}, "PDF VLM language"},
-		{"legacy layout", map[string]any{"setups": map[string]any{"pdf": map[string]any{"layout_recognizer": "private-model", "lang": nil}}}, "PDF VLM language"},
-		{"image language", map[string]any{"picture": map[string]any{"parse_method": "private-model", "lang": " "}}, "Image VLM language"},
-		{"wrong image language type", map[string]any{"image": map[string]any{"parse_method": "private-model", "lang": 123}}, "Image VLM language"},
+		{"empty method", map[string]any{"pdf": map[string]any{"parse_method": ""}}, "parse method abnormal. does not support empty value"},
+		{"whitespace method", map[string]any{"pdf": map[string]any{"parse_method": "   "}}, "parse method abnormal. does not support empty value"},
+		{"non-string method", map[string]any{"pdf": map[string]any{"parse_method": 42}}, "parse method abnormal. expected a string"},
+		{"pdf language", map[string]any{"pdf": map[string]any{"parse_method": "private-model", "lang": ""}}, "PDF VLM language does not support empty value"},
+		{"legacy layout", map[string]any{"setups": map[string]any{"pdf": map[string]any{"layout_recognizer": "private-model", "lang": nil}}}, "PDF VLM language does not support empty value"},
+		{"image language", map[string]any{"picture": map[string]any{"parse_method": "private-model", "lang": " "}}, "image VLM language does not support empty value"},
+		{"wrong image language type", map[string]any{"image": map[string]any{"parse_method": "private-model", "lang": 123}}, "image VLM language does not support empty value"},
 		{"image OCR", map[string]any{"image": map[string]any{"parse_method": "ocr", "lang": ""}}, ""},
 		{"legacy MinerU", map[string]any{"pdf": map[string]any{"layout_recognizer": "x@MinerU:remote", "lang": ""}}, ""},
 		{"configured vision", map[string]any{"image": map[string]any{"parse_method": "private-model", "lang": "en"}, "pdf": map[string]any{"parse_method": "private-model", "lang": "zh"}}, ""},
 		{"direct family replaces saved", map[string]any{"setups": map[string]any{"pdf": map[string]any{"parse_method": ""}}, "pdf": map[string]any{}}, ""},
-		{"direct cannot borrow saved method", map[string]any{"setups": map[string]any{"pdf": map[string]any{"parse_method": "docling"}}, "pdf": map[string]any{"parse_method": ""}}, "Parse method"},
+		{"direct cannot borrow saved method", map[string]any{"setups": map[string]any{"pdf": map[string]any{"parse_method": "docling"}}, "pdf": map[string]any{"parse_method": ""}}, "parse method abnormal. does not support empty value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parser, err := NewParserComponent(tc.params)
@@ -31,8 +31,8 @@ func TestParserChecksMergedFamilies(t *testing.T) {
 				if err != nil || parser == nil {
 					t.Fatalf("parser=%v err=%v", parser, err)
 				}
-			} else if err == nil || parser != nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-model") {
-				t.Fatalf("want construction error containing %q without model name, got %v", tc.want, err)
+			} else if err == nil || parser != nil || err.Error() != "parser: "+tc.want || strings.Contains(err.Error(), "private-model") {
+				t.Fatalf("want exact parser error for %q without model name, got %v", tc.want, err)
 			}
 		})
 	}

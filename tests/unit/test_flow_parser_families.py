@@ -64,17 +64,18 @@ def test_named_pdf_and_image_ocr_do_not_need_vision_language(method: str) -> Non
 @pytest.mark.parametrize(
     ("config", "message"),
     [
-        ({"pdf": {"parse_method": ""}}, "Parse method"),
-        ({"pdf": {"parse_method": 42}}, "Parse method"),
-        ({"pdf": {"layout_recognizer": True}}, "Parse method"),
-        ({"pdf": {"parse_method": "private-model", "lang": "  "}}, "PDF VLM language"),
-        ({"setups": {"pdf": {"layout_recognizer": "private-model", "lang": ""}}}, "PDF VLM language"),
-        ({"pdf": {"parse_method": "private-model", "lang": {"value": "en"}}}, "PDF VLM language"),
-        ({"image": {"parse_method": "private-model", "lang": " "}}, "Image VLM language"),
-        ({"image": {"parse_method": "private-model", "lang": 1}}, "Image VLM language"),
+        ({"pdf": {"parse_method": ""}}, "parse method abnormal. does not support empty value"),
+        ({"pdf": {"parse_method": 42}}, "parse method abnormal. expected a string"),
+        ({"pdf": {"layout_recognizer": True}}, "parse method abnormal. expected a string"),
+        ({"pdf": {"parse_method": "private-model", "lang": "  "}}, "PDF VLM language does not support empty value"),
+        ({"setups": {"pdf": {"layout_recognizer": "private-model", "lang": ""}}}, "PDF VLM language does not support empty value"),
+        ({"pdf": {"parse_method": "private-model", "lang": {"value": "en"}}}, "PDF VLM language does not support empty value"),
+        ({"image": {"parse_method": "private-model", "lang": " "}}, "image VLM language does not support empty value"),
+        ({"image": {"parse_method": "private-model", "lang": 1}}, "image VLM language does not support empty value"),
     ],
 )
 def test_merged_parser_settings_reject_invalid_methods_and_languages(config: dict[str, Any], message: str) -> None:
-    with pytest.raises(ValueError, match=message) as exc_info:
+    with pytest.raises(ValueError) as exc_info:
         ParserParam().update(config).check()
+    assert str(exc_info.value) == message
     assert "private-model" not in str(exc_info.value)

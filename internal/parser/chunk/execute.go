@@ -14,13 +14,11 @@
 //  limitations under the License.
 //
 
-// Internal chunk execution entrypoint used by production callers.
 package chunk
 
 import "fmt"
 
-// Run executes the internal chunk steps against `text` using typed
-// options. The sequence is preprocess -> split -> postprocess.
+// Run validates the options, preprocesses the text, splits it and postprocesses the chunks.
 func Run(text string, opts ChunkOptions) (*ChunkContext, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err

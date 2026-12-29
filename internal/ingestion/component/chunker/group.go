@@ -14,21 +14,6 @@
 //  limitations under the License.
 //
 
-// SCOPE (honest) for group.go:
-//
-//   - Implements the GroupTitleChunker variant: aggregates adjacent
-//     text records into chunks that span multiple body records while
-//     staying inside one heading section.
-//
-//     Heading detection stays sequential; grouping work is local to
-//     one invocation.
-//
-//   - MIRRORS python `_build_section_ids` + `GroupTitleChunker.build_chunks`:
-//     consecutive records with the same (target_level-derived) sec_id
-//     are merged up to MIN_GROUP_TOKENS / MAX_GROUP_TOKENS, then
-//     emitted as one chunk per group.
-//
-//   - Parser positions are merged per group before optional PDF cropping.
 package chunker
 
 import (

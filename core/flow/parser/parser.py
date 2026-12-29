@@ -118,7 +118,7 @@ def _tcadp_rows(sections: list[tuple[str, ...]]) -> list[dict[str, Any]]:
 def _pdf_method(conf: dict[str, Any]) -> str:
     layout = conf.get("layout_recognizer")
     if layout is not None and not isinstance(layout, str):
-        raise ValueError("Parse method abnormal. Expected a string.")
+        raise ValueError("parse method abnormal. expected a string")
     layout = (layout or "").strip()
     method = conf.get("parse_method")
     # A stale layout must never turn an explicit registration into a default.
@@ -127,7 +127,7 @@ def _pdf_method(conf: dict[str, Any]) -> str:
     if layout.casefold().startswith("mineru") or "@mineru" in layout.casefold():
         return "mineru"
     if method is not None and not isinstance(method, str):
-        raise ValueError("Parse method abnormal. Expected a string.")
+        raise ValueError("parse method abnormal. expected a string")
     raw = (method or layout).strip()
     return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
 
@@ -373,7 +373,8 @@ class ParserParam(ProcessParamBase):
         if pdf_config:
             pdf_parse_method = _pdf_method(pdf_config)
             _pdf_selection(pdf_parse_method, pdf_config)
-            self.check_empty(pdf_parse_method, "Parse method abnormal.")
+            if not pdf_parse_method:
+                raise ValueError("parse method abnormal. does not support empty value")
 
             if pdf_parse_method.lower() not in [
                 "deepdoc",
@@ -387,7 +388,8 @@ class ParserParam(ProcessParamBase):
                 "mistral ocr",
             ] and not pdf_parse_method.casefold().endswith("@mistral ocr"):
                 language = pdf_config.get("lang")
-                self.check_empty(isinstance(language, str) and language.strip(), "PDF VLM language")
+                if not isinstance(language, str) or not language.strip():
+                    raise ValueError("PDF VLM language does not support empty value")
 
             pdf_output_format = pdf_config.get("output_format", "")
             self.check_valid_value(pdf_output_format, "PDF output format abnormal.", self.allowed_output_format["pdf"])
@@ -417,7 +419,8 @@ class ParserParam(ProcessParamBase):
             image_parse_method = image_config.get("parse_method", "")
             if image_parse_method not in ["ocr"]:
                 language = image_config.get("lang")
-                self.check_empty(isinstance(language, str) and language.strip(), "Image VLM language")
+                if not isinstance(language, str) or not language.strip():
+                    raise ValueError("image VLM language does not support empty value")
 
         text_config = self.setups.get("markdown", "")
         if text_config:

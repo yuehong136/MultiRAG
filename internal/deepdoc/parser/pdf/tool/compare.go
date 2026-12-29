@@ -329,7 +329,7 @@ func cellName(col, row int) string {
 	return s
 }
 
-// including per-cell text comparison.
+// CompareTablesWithPython compares detected tables with the Python output cell by cell.
 func CompareTablesWithPython(log TLogger, goTablesDir, pyTablesDir string) {
 	goEntries, err := os.ReadDir(goTablesDir)
 	if err != nil {
