@@ -496,6 +496,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 				files.GET("/:id", r.fileHandler.Download)
 			}
 			handler.RegisterFileCommitRoutes(v1, r.fileCommitHandler)
+			handler.RegisterCompilationTemplateRoutes(v1)
+			handler.RegisterDatasetArtifactRoutes(v1)
 
 			// Chat routes (RESTful, aligned with Python /api/v1/chats)
 			chats := v1.Group("/chats")

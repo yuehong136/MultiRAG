@@ -116,9 +116,11 @@ func wikiDiff(path, before, after string) string {
 
 func recordWikiVersions(tx *gorm.DB, key scope, old, next []map[string]any, edit WikiEdit) error {
 	prior := make(map[string]string)
+	sources := map[string][]string{}
 	for _, row := range old {
 		if kind, slug := WikiIdentity(row); slug != "" {
 			prior[kind+"/"+slug] = text(row, "content_with_weight")
+			sources[kind+"/"+slug] = list(row["source_doc_ids"])
 		}
 	}
 	seen := make(map[string]bool)
@@ -148,7 +150,7 @@ func recordWikiVersions(tx *gorm.DB, key scope, old, next []map[string]any, edit
 			ID: strings.ReplaceAll(uuid.NewString(), "-", ""), TenantID: key.TenantID, KbID: key.DatasetID,
 			FileID: WikiFileID(key.TenantID, key.DatasetID, kind, slug), AuthorID: edit.Author, Message: title,
 			Snapshot: entity.JSONMap{"slug": path, "page_type_kwd": kind, "comments": edit.Comments,
-				"content_after": after, "diff": wikiDiff(path, prior[path], after)},
+				"source_doc_ids": union(sources[path], row["source_doc_ids"]), "content_after": after, "diff": wikiDiff(path, prior[path], after)},
 		})
 	}
 	if len(versions) == 0 {

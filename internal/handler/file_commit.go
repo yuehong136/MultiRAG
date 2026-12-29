@@ -66,6 +66,7 @@ func parseCommitRequest(c *gin.Context) (entity.CreateFileCommit, error) {
 	return req, nil
 }
 func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
+	c.Header("Cache-Control", "private, no-store")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		common.ResponseWithCodeData(c, code, nil, message)

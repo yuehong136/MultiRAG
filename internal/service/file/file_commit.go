@@ -848,6 +848,9 @@ func (s *FileCommitService) CompilationCommit(ctx context.Context, user, kbID, c
 	if total > 0 {
 		// Avoid materializing every page body on the summary route.
 		fields := "id, kb_id, file_id, author_id, message, create_time, snapshot - 'content_after' - 'diff' AS snapshot"
+		if db.Dialector.Name() == "sqlite" {
+			fields = "id, kb_id, file_id, author_id, message, create_time, json_remove(snapshot,'$.content_after','$.diff') AS snapshot"
+		}
 		if db.Dialector.Name() == "mysql" {
 			fields = "id, kb_id, file_id, author_id, message, create_time, JSON_REMOVE(snapshot,'$.content_after','$.diff') AS snapshot"
 		}
@@ -865,7 +868,7 @@ func (s *FileCommitService) CompilationCommit(ctx context.Context, user, kbID, c
 func (s *FileCommitService) Versions(ctx context.Context, user, id string) ([]map[string]any, error) {
 	db := s.database().WithContext(ctx)
 	var versions []entity.CompilationVersion
-	if err := dao.VisibleCompilationVersions(db, user).Where("file_id=?", id).Order("create_time DESC, id DESC").Find(&versions).Error; err != nil {
+	if err := dao.VisibleCompilationVersions(db, user).Where("file_id=?", id).Order("create_time DESC, id ASC").Find(&versions).Error; err != nil {
 		return nil, err
 	}
 	if len(versions) > 0 {
