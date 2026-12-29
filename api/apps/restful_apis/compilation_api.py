@@ -327,14 +327,15 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
 
 @router.get("/artifacts/topics", dependencies=[Depends(parse_pagination)])
 async def list_wiki_topics(db: DB, kb: Read, page: PageQuery = 1, page_size: PageSizeQuery = 30) -> Data:
-    # Only published article manifests contribute. A landing page can name a
-    # folder, but it does not prove the folder contains any articles.
+    # A topic-mode article can be the only page in a folder. Count it when
+    # it cites visible documents, but never count a bare landing label.
     scope = _published_pages(kb)
     topic = Row.payload["topic_kwd"].astext
     page_type = Row.payload["page_type_kwd"].astext
+    article = or_(page_type.in_(("concept", "entity")), and_(page_type == "topic", Row.payload["source_doc_ids"][0].astext.is_not(None)))
     counts = (
         select(topic.label("topic"), func.count().label("page_count"))
-        .where(*scope, page_type.in_(("concept", "entity")), func.jsonb_typeof(Row.payload["topic_kwd"]) == "string", func.btrim(topic) != "")
+        .where(*scope, article, func.jsonb_typeof(Row.payload["topic_kwd"]) == "string", func.btrim(topic) != "")
         .group_by(topic)
         .subquery()
     )

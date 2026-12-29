@@ -140,7 +140,8 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 with Session(env["engine"]) as check:
                     record = check.get(CompilationTemplateGroup, group_id)
                     assert record is not None and record.templates[0]["config"]["mode"] == expected
-            for invalid_mode in ({"mode": True}, {"mode": 0}, {"mode": []}, {"mode": "plan"}, {"plan": False}, {"plan": None, "mode": "entity"}):
+            invalid_modes: list[dict[str, Any]] = [{"mode": True}, {"mode": 0}, {"mode": []}, {"mode": "plan"}, {"plan": False}, {"plan": None, "mode": "entity"}]
+            for invalid_mode in invalid_modes:
                 child = {**saved, "config": {**config, **invalid_mode}}
                 assert (await client.put(group_url, json={"templates": [child]})).status_code == 422
                 assert (await client.post(groups, json={"name": "Invalid Wiki", "templates": [{**child, "id": "wiki"}]})).status_code == 422

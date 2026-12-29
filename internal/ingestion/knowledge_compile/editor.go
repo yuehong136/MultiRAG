@@ -246,7 +246,7 @@ func EditWikiPage(ctx context.Context, db *gorm.DB, store engine.DocEngine, kb *
 		return nil, err
 	}
 	w := writer{store: store, engineType: engine.Type(store)}
-	if err = w.finish(ctx, db, c, data, next, edit, verify); err != nil {
+	if err = w.finish(ctx, db, c, preparedPublication{data: data}, next, edit, verify); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 		if errors.Is(err, errClaimLost) {

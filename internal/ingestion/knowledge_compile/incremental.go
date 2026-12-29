@@ -81,11 +81,7 @@ func (v *publication) touch(doc string) {
 	}
 }
 
-func priorPublication(key scope, raw string) (*publication, error) {
-	rows, err := manifest(key, raw)
-	if err != nil {
-		return nil, err
-	}
+func priorPublication(key scope, rows []map[string]any) (*publication, error) {
 	v := &publication{rows: rows, owners: map[string][]string{}, byID: map[string]kc.Product{}, byDoc: map[string][]string{}, touched: map[string]bool{}, changed: map[string]bool{}}
 	for _, row := range rows {
 		p, err := product(key, key.DatasetID, row)
@@ -148,13 +144,9 @@ func (v *publication) adjacent(ctx context.Context, w writer, kb *entity.Knowled
 	return nil
 }
 
-func (w consumer) readChanges(ctx context.Context, kb *entity.Knowledgebase, c claim) ([]kc.Product, []map[string]any, error) {
+func (w consumer) readChanges(ctx context.Context, kb *entity.Knowledgebase, c claim, applied int64, rows []map[string]any) ([]kc.Product, []map[string]any, error) {
 	db := w.db.WithContext(ctx)
-	var job entity.KnowledgeCompileJob
-	if err := c.owned(db).Select("applied,published").Take(&job).Error; err != nil {
-		return nil, nil, err
-	}
-	view, err := priorPublication(c.scope, job.Published)
+	view, err := priorPublication(c.scope, rows)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -172,7 +164,7 @@ func (w consumer) readChanges(ctx context.Context, kb *entity.Knowledgebase, c c
 			return nil, nil, errInvalidProduct
 		}
 		active[source.DocID] = true
-		if source.Revision > job.Applied || len(view.byDoc[source.DocID]) == 0 {
+		if source.Revision > applied || len(view.byDoc[source.DocID]) == 0 {
 			view.touch(source.DocID)
 			updated = append(updated, source.DocID)
 		}
