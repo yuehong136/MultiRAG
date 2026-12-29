@@ -151,3 +151,16 @@ async def test_denied_or_missing_selection_has_zero_downstream_io(retrieval_scop
     with Session(env["engine"]) as db:
         assert list(db.execute(sa.select(Knowledgebase.__table__).where(Knowledgebase.tenant_id == ids["tenant"]))) == before
         assert db.scalar(sa.select(TenantModel.used_tokens).where(TenantModel.id == env["model"])) == 0
+
+
+async def test_two_retrieval_instances_keep_independent_scopes(retrieval_scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = retrieval_scope
+    ids = env["ids"]
+    instances = [tool(env, "owner", [ids[key]]) for key in ("team", "private")]
+    for selected in instances:
+        monkeypatch.setattr(selected, "_rank_feature", lambda *_: {})
+    for index in (0, 1, 0):
+        await instances[index]._retrieve_kb(f"query {index}")
+    assert [call[4] for call in env["fetched"]] == [["team-name"], ["private-name"], ["team-name"]]
+    assert [call[3] for call in env["fetched"]] == [[ids["tenant"]]] * 3
+    assert env["built"] == [{"tenant": ids["tenant"], "config_tenant": ids["tenant"], "model": env["model"]}] * 3

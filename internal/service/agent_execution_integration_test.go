@@ -1287,11 +1287,16 @@ type agentRetrievalEngine struct {
 
 func (e *agentRetrievalEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.requests = append(e.requests, req)
+	if len(req.KbIDs) == 1 && req.KbIDs[0] == "kb-2" {
+		return &types.SearchResult{Chunks: []map[string]any{{"id": "chunk-2", "doc_id": "doc-2", "kb_id": "kb-2", "docnm_kwd": "second", "content_ltks": "budget plan", "content_with_weight": "second budget plan"}}, Total: 1}, nil
+	}
 	return &types.SearchResult{Chunks: []map[string]any{{"id": "chunk-1", "doc_id": "doc-1", "kb_id": "kb-1", "docnm_kwd": "report", "content_ltks": "budget plan", "content_with_weight": "budget plan {sys.query} {{sys.query}}"}}, Total: 1}, nil
 }
-func (*agentRetrievalEngine) GetDocIDs(_ []map[string]any) []string { return []string{"chunk-1"} }
+func (*agentRetrievalEngine) GetDocIDs(rows []map[string]any) []string {
+	return []string{rows[0]["id"].(string)}
+}
 func (*agentRetrievalEngine) GetFields(chunks []map[string]any, _ []string) map[string]map[string]any {
-	return map[string]map[string]any{"chunk-1": chunks[0]}
+	return map[string]map[string]any{chunks[0]["id"].(string): chunks[0]}
 }
 func (*agentRetrievalEngine) GetAggregation(_ []map[string]any, _ string) []map[string]any {
 	return nil
@@ -1482,6 +1487,54 @@ func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
 	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
+
+	t.Run("independent retrieval tools", func(t *testing.T) {
+		f.journal.Event("reserve-agent-second-source", map[string]any{"document_id": "doc-2", "dataset_id": "kb-2"})
+		tx := f.db.WithContext(t.Context()).Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		if err := tx.Exec(`INSERT INTO t_ai_knowledgebases(id,tenant_id,created_by,status,permission,name) VALUES ('kb-2',?,?,'1','team','second')`, f.owner, f.owner).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Exec(`INSERT INTO t_ai_documents(id,kb_id) VALUES ('doc-2','kb-2')`).Error; err != nil {
+			t.Fatal(err)
+		}
+		isolated := &agentRetrievalEngine{}
+		saved := agenttool.GetRetrievalService()
+		agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(isolated))
+		t.Cleanup(func() { agenttool.SetRetrievalService(saved) })
+		tools, err := agenttool.BuildAll([]string{"Retrieval", "Retrieval"}, map[string]map[string]any{
+			"search_my_dateset_0": {"dataset_ids": []string{"kb-1"}},
+			"search_my_dateset_1": {"dataset_ids": []string{"kb-2"}},
+		})
+		if err != nil || len(tools) != 2 {
+			t.Fatal(err)
+		}
+		state := runtime.NewCanvasState("repeat", "task")
+		state.SetSys("user_id", f.team)
+		state.SetSys("tenant_id", f.team)
+		ctx := runtime.WithComponentDB(runtime.WithState(t.Context(), state), tx)
+		for i, item := range tools {
+			doc := fmt.Sprintf("doc-%d", i+1)
+			dataset := fmt.Sprintf("kb-%d", i+1)
+			reply, err := item.(*agenttool.RetrievalTool).InvokableRun(ctx, `{"query":"budget plan"}`)
+			chunks := state.GetRetrievalChunks()
+			if err != nil || !strings.Contains(reply, doc) || len(chunks) == 0 || chunks[len(chunks)-1]["document_id"] != doc {
+				t.Fatalf("tool %d references: %v, %v", i, chunks, err)
+			}
+			if len(isolated.requests) != i+1 || strings.Join(isolated.requests[i].KbIDs, ",") != dataset {
+				t.Fatal("wrong retrieval scope")
+			}
+		}
+		if err := tx.Exec(`UPDATE t_ai_knowledgebases SET permission='me' WHERE id='kb-2'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tools[1].(*agenttool.RetrievalTool).InvokableRun(ctx, `{"query":"budget plan"}`); err == nil || len(isolated.requests) != 2 {
+			t.Fatal("second tool ignored withdrawn permission")
+		}
+	})
 
 	t.Run("tool respects uncommitted dataset and document changes", func(t *testing.T) {
 		tx := f.db.WithContext(t.Context()).Begin()
