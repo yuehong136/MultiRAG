@@ -186,10 +186,12 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     ctx.wait_for_count(5)
     ids = {row["id"] for row in chunks}
     assert all(row["dataset_id"] == ctx.env["dataset"] and row["document_id"] == ctx.env["doc"] for row in chunks)
+    assert all(row["doc_type_kwd"] == "text" for row in chunks)
     paged = [ctx.request("GET", params={"page": page, "page_size": 2}).json()["data"] for page in (1, 2, 3, 4)]
     assert all(page["total"] == 5 for page in paged), paged
     assert [len(page["chunks"]) for page in paged] == [2, 2, 1, 0]
     assert {chunk["id"] for page in paged for chunk in page["chunks"]} == ids
+    assert all(chunk["doc_type_kwd"] == "text" for page in paged for chunk in page["chunks"])
     # A source reference addresses one exact chunk, even if it is not on
     # the first page or would have been excluded from a normal search.
     selected = paged[1]["chunks"][0]
@@ -318,6 +320,8 @@ def test_retrieval_parameters_paging_concurrency_and_deleted_document(rest_chunk
     pages = [ctx.retrieve(page=page, page_size=1).json()["data"]["chunks"] for page in (1, 2, 3, 4)]
     assert [len(page) for page in pages] == [1, 1, 1, 0]
     assert {row["id"] for page in pages for row in page} == set(chunks)
+    for page in pages[:3]:
+        assert page[0]["dataset_id"] == ctx.env["dataset"] and "kb_id" not in page[0]
     missing_model = ctx.retrieve(rerank_id="missing-model").json()
     assert missing_model.get("retcode", missing_model.get("code")) == 100, missing_model
 

@@ -80,6 +80,7 @@ class Chunk(BaseModel):
     questions: list[str] = Field(default_factory=list)
     question_tks: str = ""
     image_id: str = ""
+    doc_type_kwd: str = "text"
     available: bool = True
     positions: list[list[int]] = Field(default_factory=list)
 
@@ -157,7 +158,10 @@ def _map_doc(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _strip_chunk_runtime_fields(chunk: dict[str, Any]) -> dict[str, Any]:
-    return {name: float(value) if name.endswith("_flt") and value is not None else value for name, value in chunk.items() if name != "vector" and not re.search(r"(_vec$|_sm_|_tks|_ltks)", name)}
+    result = {name: float(value) if name.endswith("_flt") and value is not None else value for name, value in chunk.items() if name != "vector" and not re.search(r"(_vec$|_sm_|_tks|_ltks)", name)}
+    if not isinstance(result.get("doc_type_kwd"), str):
+        result["doc_type_kwd"] = "text"
+    return result
 
 
 def _chunk_payload(chunk_id: str, chunk: dict[str, Any]) -> dict[str, Any]:
@@ -176,6 +180,7 @@ def _chunk_payload(chunk_id: str, chunk: dict[str, Any]) -> dict[str, Any]:
         "questions": chunk.get("question_kwd", []),
         "dataset_id": dataset,
         "image_id": chunk.get("img_id", ""),
+        "doc_type_kwd": chunk.get("doc_type_kwd") if isinstance(chunk.get("doc_type_kwd"), str) else "text",
         "available": True if available is None else bool(int(available)),
         "positions": chunk.get("position_int", []),
         "tag_kwd": chunk.get("tag_kwd", []),
@@ -332,6 +337,7 @@ def _add_chunk(user_id: str, dataset_id: str, document_id: str, request: AddChun
             "content_ltks": tokenized,
             "content_sm_ltks": rag_tokenizer.fine_grained_tokenize(tokenized),
             "content_with_weight": req["content"],
+            "doc_type_kwd": "text",
             "important_kwd": req["important_keywords"],
             "important_tks": rag_tokenizer.tokenize(" ".join(req["important_keywords"])),
             "question_kwd": [str(question).strip() for question in req["questions"] if str(question).strip()],
