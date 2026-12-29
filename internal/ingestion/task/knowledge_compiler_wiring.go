@@ -52,7 +52,10 @@ func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embeddi
 			return kc.Deps{}, errors.New("compiler scope mismatch")
 		}
 		deps.DatasetID = scope.DatasetID
-		if scope.Variant == kc.VariantTree {
+		if scope.Variant == kc.VariantTree || scope.Variant == kc.VariantStructure {
+			if scope.Variant == kc.VariantStructure {
+				deps.LLMMaxLength = 0
+			}
 			lookup, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			chat, err := service.ResolveIngestionModel(lookup, db, tenant, llm)
@@ -61,6 +64,9 @@ func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embeddi
 			}
 			if configured, ok := chat.(interface{ ContextWindow() int }); ok && configured.ContextWindow() > 0 {
 				deps.LLMMaxLength = configured.ContextWindow()
+			}
+			if named, ok := chat.(interface{ ModelName() string }); ok && strings.Contains(strings.ToLower(named.ModelName()), "deepseek-v4") {
+				deps.LLMMaxOutput = 32768
 			}
 		}
 		history := knowledgecompile.NewHistory(db, scope)

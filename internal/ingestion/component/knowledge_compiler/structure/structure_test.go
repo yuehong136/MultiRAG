@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cespare/xxhash/v2"
@@ -611,4 +613,129 @@ func graphContentOf(out common.Outputs) string {
 		}
 	}
 	return ""
+}
+
+type fixedPairTokens int
+
+func (n fixedPairTokens) NumTokens(string) int { return int(n) }
+
+type judgmentChat struct {
+	mu      sync.Mutex
+	calls   [][]int
+	partial bool
+}
+
+func (c *judgmentChat) Chat(ctx context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !req.JSONMode || req.LLMID != "llm" || req.Temperature == nil || *req.Temperature != 0 {
+		return nil, fmt.Errorf("invalid judge configuration")
+	}
+	if strings.HasPrefix(req.UserPrompt, "Item A (existing):") {
+		c.mu.Lock()
+		c.calls = append(c.calls, []int{-1})
+		c.mu.Unlock()
+		return &common.ChatResponse{Content: `{"duplicated":true,"merged":{"name":"single","description":"isolated"}}`}, nil
+	}
+	var pairs []comparison
+	if err := json.Unmarshal([]byte(req.UserPrompt), &pairs); err != nil {
+		return nil, err
+	}
+	var results []map[string]any
+	var indices []int
+	for _, p := range pairs {
+		indices = append(indices, p.Index)
+		answer := map[string]any{"index": p.Index, "duplicated": true, "merged": map[string]any{"name": fmt.Sprintf("merged%d", p.Index), "description": "updated"}}
+		if c.partial {
+			switch p.Index {
+			case 0:
+				results = append(results, answer)
+			case 1:
+				continue
+			case 2:
+				answer["duplicated"] = "true"
+			case 3:
+				answer["index"] = 3.5
+			case 4:
+				answer["merged"] = map[string]any{"description": "missing name"}
+			}
+		}
+		results = append(results, answer)
+	}
+	c.mu.Lock()
+	c.calls = append(c.calls, indices)
+	c.mu.Unlock()
+	slices.Reverse(results)
+	data, err := json.Marshal(map[string]any{"results": results})
+	return &common.ChatResponse{Content: string(data)}, err
+}
+
+func TestLLMMergeDualBudgets(t *testing.T) {
+	pairs := make([]MergePair, 6)
+	value := func(i int) common.Product {
+		name := fmt.Sprintf("item%d", i)
+		return common.Product{ID: name, TemplateKind: "list", ParentID: "p", Meta: map[string]any{"kind": "entity", "name": name, "source_chunk_ids": []string{name}}, Content: payloadJSON(map[string]any{"name": name, "description": "entry"})}
+	}
+	for i := range pairs {
+		pairs[i] = MergePair{Existing: value(i * 2), Incoming: value(i*2 + 1), Score: 1}
+	}
+	for _, tc := range []struct {
+		name                  string
+		window, output, width int
+	}{
+		{"combined boundary", 300, 0, 2}, {"output boundary", 900, 100, 2}, {"no context", 0, 50, 6}, {"both unbounded", 0, 0, 6}, {"oversized singleton", 40, 10, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := &judgmentChat{}
+			judge := NewLLMMergeDecider(chat, "llm", hashEmbedder{dim: 8}, .99)
+			judge.Tokenizer = fixedPairTokens(10)
+			judge.SetMaxBatchTokens(tc.window, tc.output)
+			out, err := judge.DecideBatch(t.Context(), pairs)
+			if err != nil || len(out) != len(pairs) || len(chat.calls) != len(pairs)/tc.width {
+				t.Fatal("unexpected split", chat.calls, err)
+			}
+			for _, ids := range chat.calls {
+				if len(ids) != tc.width {
+					t.Fatal("oversized sub-batch", ids)
+				}
+			}
+			for i, result := range out {
+				expected := fmt.Sprintf("merged%d", i)
+				if tc.width == 1 {
+					expected = "single"
+				}
+				p := result.Replacement
+				if result.Decision != DecisionMerge || entityNameValue(p) != expected || p.ID != pairs[i].Existing.ID || p.TemplateKind != "list" || p.ParentID != "p" || len(metaStrings(p.Meta, "source_chunk_ids")) != 2 {
+					t.Fatal("verdict attributed to wrong row", i, p)
+				}
+				if len(metaStrings(pairs[i].Existing.Meta, "source_chunk_ids")) != 1 {
+					t.Fatal("input mutated")
+				}
+			}
+		})
+	}
+	chat := &judgmentChat{partial: true}
+	judge := NewLLMMergeDecider(chat, "llm", hashEmbedder{dim: 8}, .99)
+	out, err := judge.DecideBatch(t.Context(), pairs)
+	if err != nil || len(out) != 6 {
+		t.Fatal(err)
+	}
+	for i, r := range out {
+		if (r.Decision == DecisionMerge) != (i == 5) {
+			t.Fatal("ambiguous or invalid index", i)
+		}
+	}
+	if _, err := judge.DecideBatch(t.Context(), nil); err != nil || len(chat.calls) != 1 {
+		t.Fatal("empty batch made requests", err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if _, err := judge.DecideBatch(ctx, pairs); err != context.Canceled || len(chat.calls) != 1 {
+		t.Fatal("cancelled call", err)
+	}
+	failed := NewLLMMergeDecider(&judgmentChat{}, "llm", nil, .99)
+	if _, err := failed.DecideBatch(t.Context(), pairs); err == nil || len(failed.Aliases()) != 0 {
+		t.Fatal("failed embedding committed aliases")
+	}
 }

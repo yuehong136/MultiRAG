@@ -42,26 +42,52 @@ type provenanceDecider struct {
 }
 
 func (d *provenanceDecider) Decide(ctx context.Context, a, b kc.Product, score float64) (structure.MergeDecision, kc.Product, error) {
-	if score < d.threshold || a.ID == "" || text(a.Meta, "kind") != text(b.Meta, "kind") || a.DocID == b.DocID {
-		return structure.DecisionKeepBoth, kc.Product{}, nil
+	results, err := d.DecideBatch(ctx, []structure.MergePair{{Existing: a, Incoming: b, Score: score}})
+	if err != nil {
+		return structure.DecisionKeepBoth, kc.Product{}, err
+	}
+	return results[0].Decision, results[0].Replacement, nil
+}
+
+func (d *provenanceDecider) DecideBatch(ctx context.Context, pairs []structure.MergePair) ([]structure.MergeResult, error) {
+	out := make([]structure.MergeResult, len(pairs))
+	var eligible []structure.MergePair
+	var positions []int
+	for i, pair := range pairs {
+		a, b := pair.Existing, pair.Incoming
+		if pair.Score < d.threshold || a.ID == "" || text(a.Meta, "kind") != text(b.Meta, "kind") || a.DocID == b.DocID || partition(a) != partition(b) {
+			continue
+		}
+		eligible = append(eligible, pair)
+		positions = append(positions, i)
+	}
+	if len(eligible) == 0 {
+		return out, nil
 	}
 	if d.judge == nil {
 		deps, err := d.resolve()
 		if err != nil {
-			return structure.DecisionKeepBoth, kc.Product{}, err
+			return nil, err
 		}
 		d.judge = structure.NewLLMMergeDecider(deps.Chat, d.model, deps.Embed, d.threshold)
+		d.judge.SetMaxBatchTokens(deps.LLMMaxLength, deps.LLMMaxOutput)
+		d.judge.Tokenizer = deps.Tokenizer
 	}
-	decision, p, err := d.judge.Decide(ctx, a, b, score)
-	if err == nil && decision == structure.DecisionMerge {
-		if len(p.Vector) != len(a.Vector) {
-			return structure.DecisionKeepBoth, kc.Product{}, errors.New("compiled merge vector dimension changed")
+	results, err := d.judge.DecideBatch(ctx, eligible)
+	if err != nil {
+		return nil, err
+	}
+	for i, result := range results {
+		if result.Decision == structure.DecisionMerge {
+			a, b := eligible[i].Existing, eligible[i].Incoming
+			p := result.Replacement
+			p.Meta["source_doc_ids"] = union(a.Meta["source_doc_ids"], b.Meta["source_doc_ids"])
+			p.Meta["source_chunk_ids"] = union(a.Meta["source_chunk_ids"], b.Meta["source_chunk_ids"])
+			d.aliases[b.ID] = p.ID
 		}
-		p.Meta["source_doc_ids"] = union(a.Meta["source_doc_ids"], b.Meta["source_doc_ids"])
-		p.Meta["source_chunk_ids"] = union(a.Meta["source_chunk_ids"], b.Meta["source_chunk_ids"])
-		d.aliases[b.ID] = p.ID
+		out[positions[i]] = result
 	}
-	return decision, p, err
+	return out, nil
 }
 
 // Partition by persisted template identity, never by its display name.
@@ -120,13 +146,8 @@ func deduplicate(ctx context.Context, items []kc.Product, resolve func() (kc.Dep
 		if len(rows) > 1 && rows[0].Variant == kc.VariantStructure {
 			decider := &provenanceDecider{resolve: resolve, model: model, threshold: kc.Param{}.Defaults().SimilarityThreshold, aliases: aliases}
 			g := structure.NewGroupedDeduper(decider)
-			for _, p := range rows {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				if err := g.Add(ctx, p); err != nil {
-					return nil, err
-				}
+			if err := g.AddBatch(ctx, rows, decider.threshold); err != nil {
+				return nil, err
 			}
 			if judge := decider.judge; judge != nil {
 				if err := g.RewriteRelations(ctx, judge.Aliases(), judge.Embed); err != nil {

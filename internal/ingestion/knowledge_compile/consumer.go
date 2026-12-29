@@ -66,6 +66,7 @@ func (w consumer) prepare(ctx context.Context, c claim) (string, error) {
 		return "", err
 	}
 	binding := ModelScope(kb, tenant)
+	binding.Variant = kc.VariantStructure
 	products, retained, err := w.readChanges(ctx, kb, c)
 	if err != nil {
 		return "", err
