@@ -414,12 +414,17 @@ def test_canvas_type_filters_visible_rows_before_count_and_pagination(source_env
     assert query(**common) == (2, ["Quarter A", "Quarter B"])
     assert query(**common, owner_ids=team) == (1, ["Quarter B"])
     assert query(**common, owner_ids=owner) == (1, ["Quarter A"])
-    # The Python selection view returns the complete selected owners list.
-    assert query(**common, owner_ids=f"{owner},{team}", page=2, page_size=1) == (2, ["Quarter A", "Quarter B"])
+    # An explicit owner filter must still page the authorized results in title order.
+    selected = f"{team},{owner}"
+    assert query(**common, owner_ids=selected) == (2, ["Quarter A", "Quarter B"])
+    assert query(**common, owner_ids=selected, page=1, page_size=1) == (2, ["Quarter A"])
+    assert query(**common, owner_ids=selected, page=2, page_size=1) == (2, ["Quarter B"])
+    assert query(**common, owner_ids=selected, page=3, page_size=1) == (2, [])
     assert query(**common, owner_ids="", page=2, page_size=1) == (2, ["Quarter B"])
     assert client.get("/api/v1/agents", params={**common, "owner_ids": f"{owner},{other}"}).json()["retcode"] != 0
     with source_env["sessions"]() as db:
         db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == team, UserTenant.user_id == owner).values(status="0"))
         db.commit()
     assert query(**common) == (1, ["Quarter A"])
+    assert client.get("/api/v1/agents", params={**common, "owner_ids": selected}).json()["retcode"] != 0
     assert client.get("/api/v1/agents", params={**common, "owner_ids": team}).json()["retcode"] != 0
