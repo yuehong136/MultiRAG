@@ -39,14 +39,14 @@ async def test_delete_one_source_preserves_shared_pages_and_recovers_cleanup(rap
             "id": name,
             "compile_kwd": "wiki_page",
             "doc_id": dataset,
-            "slug_kwd": name,
+            "slug_kwd": f"concept/{name}",
             "page_type_kwd": "concept",
             "title_kwd": name,
             "topic_kwd": "Nautical",
             "content_with_weight": "帆" * 20000,
             "source_doc_ids": owners,
             "source_chunk_ids": chunks,
-            "outlinks_kwd": ["first", "second", "shared"],
+            "outlinks_kwd": ["concept/first", "concept/second", "concept/shared"],
             "outlinks_int": 3,
             "input_signature": "published",
             "q_2_vec": [0.0, 1.0],
@@ -60,7 +60,7 @@ async def test_delete_one_source_preserves_shared_pages_and_recovers_cleanup(rap
         {"id": "map-b", "compile_kwd": "wiki_map_extract", "doc_id": second, "source_chunk_ids": [second_chunk]},
         {"id": "plan", "compile_kwd": "wiki_compilation_plan", "doc_id": dataset},
         {"id": "reduce", "compile_kwd": "wiki_reduce_result", "doc_id": dataset},
-        {"id": "draft", "compile_kwd": "wiki_page_draft", "doc_id": dataset, "wiki_slug_kwd": "shared"},
+        {"id": "draft", "compile_kwd": "wiki_page_draft", "doc_id": dataset, "wiki_slug_kwd": "concept/shared"},
         {"id": "topic", "compile_kwd": "wiki_page_topic", "doc_id": dataset, "topic_kwd": "Nautical"},
     ]
     wiki_sources.stamp(rows, {first, second})
@@ -161,10 +161,14 @@ async def test_delete_one_source_preserves_shared_pages_and_recovers_cleanup(rap
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             assert (await client.get(base + "/concept/first")).status_code == 404
-            result = (await client.get(base + "/concept/shared")).json()["data"]
+            assert (await client.get(base + "/concept/concept/shared")).status_code == 404
+            response = await client.get(base + "/concept/shared")
+            assert response.status_code == 200
+            result = response.json()["data"]
+            assert result["slug"] == "shared" and result["page_type"] == "concept"
             assert result["source_doc_ids"] == [second] and result["source_chunk_ids"] == [second_chunk]
             graph = (await client.get(base + "/graph")).json()["data"]
-            assert {"from": "shared", "to": "second"} in graph["relations"]
+            assert {"from": "shared", "to": "second", "from_type": "concept", "to_type": "concept"} in graph["relations"]
             assert all("first" not in edge.values() and edge["from"] != edge["to"] for edge in graph["relations"])
             with Session(env["engine"]) as db:
                 undo = detach_compilation(db, tenant, dataset, second)
