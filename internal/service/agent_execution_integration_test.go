@@ -29,6 +29,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"multirag/internal/agent/component"
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
@@ -76,6 +77,38 @@ type agentExecutionFixture struct {
 	owner, team, invited, revoked, disabled string
 	keys                                    []string
 	modelCalls                              atomic.Int32
+}
+
+// Tool message IDs are generated inside the run. Reserve the exact keys
+// before the Redis transaction and independently verify cleanup.
+type agentLogJournal struct {
+	sync.Mutex
+	f    *agentExecutionFixture
+	keys map[string]bool
+}
+
+func (j *agentLogJournal) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (j *agentLogJournal) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (j *agentLogJournal) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		j.Lock()
+		defer j.Unlock()
+		for _, cmd := range cmds {
+			if cmd.Name() != "set" {
+				continue
+			}
+			key, _ := cmd.Args()[1].(string)
+			if j.keys[key] || (!strings.HasPrefix(key, "agent-log-task:") && !strings.HasSuffix(key, "-logs")) {
+				continue
+			}
+			j.f.journal.Event("reserve-tool-log", map[string]any{"key": key})
+			if count, err := j.f.redisRead.Exists(ctx, key).Result(); err != nil || count != 0 {
+				return errors.New("agent tool log key already occupied")
+			}
+			j.keys[key] = true
+		}
+		return next(ctx, cmds)
+	}
 }
 
 func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
@@ -202,6 +235,8 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 	options := &redis.Options{Addr: net.JoinHostPort(redisHost, fmt.Sprint(redisPort)), Password: cfg.GetString("redis.password"), DB: cfg.GetInt("redis.db")}
 	f.redis = redis.NewClient(options)
 	f.redisRead = redis.NewClient(options)
+	logs := &agentLogJournal{f: f, keys: map[string]bool{}}
+	f.redis.AddHook(logs)
 	t.Cleanup(func() { _ = f.redis.Close(); _ = f.redisRead.Close() })
 	if f.redis.Ping(ready).Err() != nil {
 		t.Fatal("required Redis unavailable")
@@ -211,6 +246,11 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 		defer cancel()
 		var cleanupErr, errorRead error
 		var remaining int64
+		logs.Lock()
+		for key := range logs.keys {
+			f.keys = append(f.keys, key)
+		}
+		logs.Unlock()
 		if len(f.keys) > 0 {
 			cleanupErr = f.redis.Del(ctx, f.keys...).Err()
 			remaining, errorRead = f.redisRead.Exists(ctx, f.keys...).Result()
@@ -2285,6 +2325,39 @@ func TestAgentExecutionIntegrationQuerit(t *testing.T) {
 	if err != nil || bytes.Contains(encoded, []byte("configured-secret")) || bytes.Contains(encoded, []byte("internal-only")) {
 		t.Fatal("private search fields in agent events")
 	}
+	message := agentEvent(t, events, "message_end").MessageID
+	index, logs := agentLogIndex(row.ID, message), agentLogKey(run, message)
+	for _, key := range []string{index, logs} {
+		if ttl, err := f.redisRead.TTL(ctx, key).Result(); err != nil || ttl <= 0 || ttl > 10*time.Minute {
+			t.Fatalf("missing or unbounded tool log: %v %v", ttl, err)
+		}
+	}
+	if task, err := f.redisRead.Get(ctx, index).Result(); err != nil || task != fmt.Sprintf("%q", run) {
+		t.Fatal("log index did not match the executing run")
+	}
+	raw, err := f.redisRead.Get(ctx, logs).Bytes()
+	if err != nil || !bytes.Contains(raw, []byte("find report")) || !bytes.Contains(raw, []byte("reference text")) || bytes.Contains(raw, []byte("configured-secret")) || bytes.Contains(raw, []byte("internal-only")) {
+		t.Fatalf("invalid tool log: %v", err)
+	}
+	private, code, err := s.GetAgentLogs(ctx, f.owner, row.ID, message)
+	if err != nil || code != common.CodeSuccess || !bytes.Equal(private.(json.RawMessage), raw) {
+		t.Fatalf("private log: %v %v", code, err)
+	}
+	if _, code, err := s.GetAgentLogs(ctx, f.team, row.ID, message); err == nil || code == common.CodeSuccess {
+		t.Fatal("TEAM access disclosed builder diagnostics")
+	}
+	visible, code, err := readAgentLogs(ctx, s.runClient, row.ID, message, true)
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("public log: %v %v", code, err)
+	}
+	steps := visible.([]agentLogStep[publicAgentCall])
+	if len(steps) != 1 || steps[0].ComponentID != "a" || len(steps[0].Trace) != 1 || steps[0].Trace[0].ToolName != "querit_search" || steps[0].Trace[0].ElapsedTime == nil {
+		t.Fatalf("wrong tool timeline: %+v", steps)
+	}
+	public, _ := json.Marshal(visible)
+	if bytes.Contains(public, []byte("report")) || bytes.Contains(public, []byte("untrusted")) || bytes.Contains(public, []byte("reference text")) {
+		t.Fatal("private tool data reached shared timeline")
+	}
 	end := agentEvent(t, events, "message_end").Data
 	ref, ok := end["reference"].(map[string]any)
 	if !ok || ref["total"] != 1 {
@@ -2297,4 +2370,56 @@ func TestAgentExecutionIntegrationQuerit(t *testing.T) {
 		t.Fatalf("session readback: %q %q %d err=%v", content, source, total, err)
 	}
 	f.journal.Event("agent-querit-readback", map[string]any{"references": total, "requests": calls.Load()})
+}
+
+func TestAgentLogConcurrentCallsAndCancellation(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	ctx := t.Context()
+	client := f.service().runClient
+	id, run := agentTestID(), agentTestID()
+	a := &agentToolLog{client: f.redis, canvasID: id, runID: run, messageID: agentTestID()}
+	b := &agentToolLog{client: f.redis, canvasID: id, runID: run, messageID: agentTestID()}
+	var calls sync.WaitGroup
+	for _, writer := range []*agentToolLog{a, b} {
+		for n := range 8 {
+			calls.Add(1)
+			go func() {
+				defer calls.Done()
+				writer.record(ctx, "agent", component.AgentToolInvocation{Path: "agent", ToolName: fmt.Sprintf("lookup-%d", n), Result: writer.messageID})
+			}()
+		}
+	}
+	calls.Wait()
+	for _, writer := range []*agentToolLog{a, b} {
+		raw, code, err := readAgentLogs(ctx, client, id, writer.messageID, false)
+		if err != nil || code != common.CodeSuccess {
+			t.Fatal("missing log", code, err)
+		}
+		var steps []agentLogStep[component.AgentToolInvocation]
+		if err := json.Unmarshal(raw.(json.RawMessage), &steps); err != nil || len(steps) != 1 || len(steps[0].Trace) != 8 {
+			t.Fatal("concurrent calls lost", err)
+		}
+		seen := map[string]bool{}
+		for _, call := range steps[0].Trace {
+			if seen[call.ToolName] || call.Result != writer.messageID {
+				t.Fatal("wrong message or duplicate call")
+			}
+			seen[call.ToolName] = true
+		}
+	}
+	a.close(true)
+	a.record(ctx, "agent", component.AgentToolInvocation{Path: "late", ToolName: "late"})
+	if n, err := f.redisRead.Exists(ctx, agentLogKey(run, a.messageID), agentLogIndex(id, a.messageID)).Result(); err != nil || n != 0 {
+		t.Fatal("cancelled run retained logs")
+	}
+	b.close(false)
+	key := agentLogKey(run, b.messageID)
+	if ok, err := f.redis.PExpire(ctx, key, time.Millisecond).Result(); err != nil || !ok {
+		t.Fatal("missing successful tool log")
+	}
+	time.Sleep(15 * time.Millisecond)
+	empty, code, err := readAgentLogs(ctx, client, id, b.messageID, false)
+	if err != nil || code != common.CodeSuccess || len(empty.(map[string]any)) > 0 {
+		t.Fatal("expired trace must be empty", code, err)
+	}
 }

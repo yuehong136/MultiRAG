@@ -515,7 +515,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if req.RunID != "" {
 			input = nil
 		}
-		streamCtx, delivery := newAgentDelivery(runCtx, graph, !req.buffered && req.webhookPayload == nil, emit)
+		trace := &agentToolLog{client: client, canvasID: canvasID, runID: runID, messageID: messageID}
+		executionCtx := component.WithInvocationRecorder(runCtx, trace.record)
+		streamCtx, delivery := newAgentDelivery(executionCtx, graph, !req.buffered && req.webhookPayload == nil, emit)
 		result := canvas.Run(canvas.WithRunMeta(streamCtx, emit), compiled, graph, state, runID, input)
 		if err := delivery.complete(&result, state); err != nil {
 			result = canvas.RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Unable to finalize the Agent answer."}}
@@ -544,6 +546,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		persistCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 		ref := state.GetRetrievalReference()
 		status, err := finalizeAgentTurn(persistCtx, client, runID, token, record, req, messageID, result.Messages, ref)
+		trace.close(err != nil || status == "cancelled")
 		if err != nil {
 			common.Warn("RunAgent finalize failed", zap.String("run", runID), zap.String("type", fmt.Sprintf("%T", err)))
 			event = "error"
