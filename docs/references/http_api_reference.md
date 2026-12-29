@@ -1119,9 +1119,14 @@ DELETE /datasets/{dataset_id}
 以下路径以 `/api/v1/datasets/{dataset_id}` 为前缀。先认证并校验知识库权限。
 
 - `HEAD /artifacts` 和 `HEAD /skills` 检查 Wiki 和技能树是否可读。存在时返回 200，缺失或知识库不可见时返回 404。响应无正文且禁止缓存。
-- `GET /artifacts/topics` 按已发布的概念和实体页面统计主题，支持 `page` 与 `page_size`。结构通过 `GET /artifacts/structure` 读取。
-- `GET /navigation` 返回完整快照、修订号和首层的 `items` 与 `total`。传入 `keywords` 时，列表显示命中项及其上级路径，命中项带 `matched` 标记。
-- `GET /navigation/{name}/children` 使用 URL 编码后的分支名称，返回直接子级，可用 `keywords` 筛选。未知分支返回 404。删除时向 `DELETE /navigation/{node_id}` 提交节点 ID，并通过 `revision` 传入当前快照修订号。修订过期时返回 409，须刷新后重新确认。
+- `GET /artifacts` 以 `page_type`、`topic` 筛选页面。`GET /artifacts/topics` 按已发布的概念和实体页面统计主题。两者返回 `items` 和 `total`。与模板组列表一样，`page` 默认 1，`page_size` 默认 30、最大 100。逐页取完需要的记录，重复、非正或非整数分页值会被拒绝。
+- `GET /artifacts/{page_type}/{slug}` 读取正文及 `can_edit`。路径中类型单独占一段，其后逐段编码响应的原始 `slug`。例如 `page_type=concept` 且 `slug=space/earth` 时使用 `/artifacts/concept/space/earth`。同路径 `PUT` 提交 `content_md`，可附 `title` 和 `comments` 说明本次修改。
+- `GET /commits?slug=concept%2Fspace%2Fearth` 按完整页面键查询版本列表。`GET /commits/{commit_id}` 返回正文及差异，`GET /api/v1/workspace-files/{file_id}/versions` 以页面的 `id` 查询该文件的版本。
+- `GET /artifacts/graph` 接受 `node`、`keywords` 与单个十进制整数 `top_n`。指定节点使用完整页面键。关系中的 `from_type` 与 `from`、`to_type` 与 `to` 分别标识两端，避免同名页面混淆。
+- `GET /artifacts/alteration?kind=wiki` 查看来源变化。`GET /artifacts/structure?kind=graph` 和 `GET /documents/{document_id}/structure/graph` 按模板分组返回结构，支持 `keywords`。从文档移除某个模板的图时，向后者发送 `DELETE` 并提供唯一的 `template_id`。
+- `GET /navigation` 返回首层 `items`，`total` 统计分组。传入 `keywords` 时返回命中文档及其上级路径，`total` 对命中文档的直接父组去重。孤立的可见文档可能单独出现在根层，即使分组数为零也应展示 `items`。命中文档可带 `matched`、`match_kind` 和 `matched_chapters`。
+- `GET /navigation/{name}/children` 使用 URL 编码后的分支名称，返回直接子级及其总数，可用 `keywords` 筛选。生产服务的导航管理还返回节点 ID、权限和快照修订号。删除时向 `DELETE /navigation/{node_id}` 提交节点 ID，并通过 `revision` 传入当前修订号。修订过期时返回 409，须刷新后重新确认。
+- `GET /skills` 返回 `tree`、节点总数 `total` 及 `can_delete`，可用 `kwd` 精确查询。`GET /skills/{kwd}` 返回 `content_md`、上下级链接和来源。向详情路径发送 `DELETE` 删除指定分支及其后代。只有明确清空整棵树时才对 `/skills` 发送 `DELETE`，不得使用查询参数指定删除目标。
 
 ### 元数据模板配置
 

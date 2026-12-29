@@ -256,13 +256,26 @@ async def has_skill(db: DB, kb: Read, user: User) -> Response:
     return _probe(bool(root and await _live_skills(kb, user, db, root)))
 
 
+async def _validate_skill_delete(request: Request, target: str | None) -> None:
+    # Clearing a tree is only valid when the request carries no selector.
+    if request.scope.get("query_string"):
+        raise CommitError(422, "Use an exact skill path")
+    if target is not None and any(not part.strip() or part in (".", "..") or "\\" in part or "\ufffd" in part or re.search(r"[\x00-\x1f\x7f-\x9f]", part) for part in target.split("/")):
+        raise CommitError(422, "Use an exact skill path")
+    async for chunk in request.stream():
+        if chunk:
+            raise CommitError(422, "Use an exact skill path")
+
+
 @router.delete("/skills")
-async def clear_skills(db: DB, kb: Write) -> Data:
+async def clear_skills(request: Request, db: DB, kb: Write) -> Data:
+    await _validate_skill_delete(request, None)
     return success({"deleted": await delete_skills(db, kb, None)})
 
 
 @router.delete("/skills/{skill_kwd:path}")
-async def delete_skill_page(db: DB, kb: Write, skill_kwd: str) -> Data:
+async def delete_skill_page(request: Request, db: DB, kb: Write, skill_kwd: str) -> Data:
+    await _validate_skill_delete(request, skill_kwd)
     return success({"deleted": await delete_skills(db, kb, skill_kwd)})
 
 
@@ -357,7 +370,7 @@ async def artifacts(db: DB, kb: Read, user: User, response: Response, page: Page
         query = query.where(Row.payload["topic_kwd"].astext == topic.strip())
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     query = query.order_by(Row.payload["page_type_kwd"].astext, Row.payload["title_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
-    manifests = list(await db.scalars(query))
+    manifests: list[Data] = list(await db.scalars(query))
     try:
         rows = await _read(kb, manifests)
     except KeyError as error:
