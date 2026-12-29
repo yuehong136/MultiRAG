@@ -210,7 +210,7 @@ TASK_TYPE_TO_PIPELINE_TASK_TYPE = {
     "mindmap": PipelineTaskType.MINDMAP,
     **STRUCTURE_TASKS,
     "skill": PipelineTaskType.SKILL,
-    "artifact": PipelineTaskType.ARTIFACT,
+    "wiki": PipelineTaskType.ARTIFACT,
     "memory": PipelineTaskType.MEMORY,
     # analyze_v2 不需要记录 pipeline 操作日志（直传文件，无 Document 记录）
 }
@@ -408,7 +408,7 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
         if not structure_task:
             redis_msg.ack()
             return None, None
-    elif task_type in {"skill", "artifact"}:
+    elif task_type in {"skill", "wiki"}:
         from api.db.services.compilation_task_service import admit_compilation
 
         admitted = admit_compilation(db, msg)
@@ -479,7 +479,7 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
                 task["doc_id"] = msg["doc_id"]  # 保持使用fake_doc_id
                 task["doc_ids"] = msg.get("doc_ids", []) or []  # 文档列表
                 logging.info(f"Task {msg['id']}: merged DB config with Redis message (doc_id={task['doc_id']}, doc_ids count={len(task['doc_ids'])})")
-            elif dataset_id or task_type in {"skill", "artifact"}:
+            elif dataset_id or task_type in {"skill", "wiki"}:
                 redis_msg.ack()
                 return None, None
             else:
@@ -3356,7 +3356,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
     # Read and parse ordinary sources before probing an embedding provider or
     # creating an index. Missing content must have no model/index side effects.
     chunks: list[dict[str, Any]] = []
-    if task_type in {"artifact", "skill"}:
+    if task_type in {"wiki", "skill"}:
         from core.svr.knowledge_compilation import run_compilation
 
         progress_callback(prog=0.1, msg=f"Compiling {task_type}")

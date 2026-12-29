@@ -53,14 +53,14 @@ logger = logging.getLogger(__name__)
 # 统一索引任务的类型表。graph / mindmap 是对外名称，任务、绑定列和产物都由结构图谱承担。
 # 旧 GraphRAG 的任务与图数据只在清空 graph 时处理，退役安排见 docs/ragflow-porting/graphrag-retirement.md。
 _STRUCTURE_INDEX_TYPES = ("structure_graph", "structure_mindmap", "timeline", "session_graph", "session_essence", "structure")
-VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill", *_STRUCTURE_INDEX_TYPES)
+VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "wiki", "skill", *_STRUCTURE_INDEX_TYPES)
 
 _INDEX_TYPE_TO_TASK_TYPE = {
     **{key: key for key in _STRUCTURE_INDEX_TYPES},
     "graph": "structure_graph",
     "raptor": "raptor",
     "mindmap": "structure_mindmap",
-    "artifact": "artifact",
+    "wiki": "wiki",
     "skill": "skill",
 }
 
@@ -69,7 +69,7 @@ _INDEX_TYPE_TO_TASK_ID_FIELD = {
     "graph": "structure_graph_task_id",
     "raptor": "raptor_task_id",
     "mindmap": "structure_mindmap_task_id",
-    "artifact": "artifact_task_id",
+    "wiki": "wiki_task_id",
     "skill": "skill_task_id",
 }
 
@@ -78,7 +78,7 @@ _INDEX_TYPE_TO_DISPLAY_NAME = {
     "graph": "Graph",
     "raptor": "RAPTOR",
     "mindmap": "Mindmap",
-    "artifact": "Artifact",
+    "wiki": "Wiki",
     "skill": "Skill",
 }
 
@@ -763,7 +763,7 @@ def run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> 
 
         return queue_structure(db, kb, tenant_id, task_type)
 
-    if index_type in {"artifact", "skill"}:
+    if index_type in {"wiki", "skill"}:
         from api.db.services.compilation_task_service import queue_compilation
 
         return queue_compilation(db, kb, tenant_id, index_type)
@@ -900,7 +900,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         return success, result
 
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
-    if index_type in {"artifact", "skill"} or (index_type == "raptor" and wipe):
+    if index_type in {"wiki", "skill"} or (index_type == "raptor" and wipe):
         from api.db.services.document_ingest_service import writable_kb
 
         if not writable_kb(db, kb.id, tenant_id, lock=True):
@@ -930,7 +930,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         return True, {}
 
     index_name = search.index_name_one(kb.tenant_id, kb.name)
-    if index_type in {"artifact", "skill"}:
+    if index_type in {"wiki", "skill"}:
         from core.utils.compilation_index import CompilationIndex
 
         index = CompilationIndex(kb.tenant_id, kb.id, kb.name)

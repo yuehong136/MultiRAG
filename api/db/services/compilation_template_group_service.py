@@ -33,7 +33,7 @@ class Template(BaseModel):
     id: str | None = None
     name: Name
     description: str = Field(default="", max_length=1024)
-    kind: Literal["artifacts", "tree", "mind_map", "page_index", "timeline", "knowledge_graph", "session_graph", "session_essence", "empty", "hypergraph", "list", "set"]
+    kind: Literal["wiki", "tree", "mind_map", "page_index", "timeline", "knowledge_graph", "session_graph", "session_essence", "empty", "hypergraph", "list", "set"]
     config: dict[str, Any]
 
     @model_validator(mode="after")
@@ -97,9 +97,9 @@ class GroupCreate(GroupPatch):
 
 
 def validate_combination(templates: list[dict[str, Any]], *, single_group: bool = False) -> None:
-    artifacts = sum(t["kind"] == "artifacts" for t in templates)
-    if artifacts > 1 or (single_group and artifacts and len(templates) != 1):
-        raise ValueError("An artifacts template must have its own group and can be selected only once")
+    wiki_count = sum(t["kind"] == "wiki" for t in templates)
+    if wiki_count > 1 or (single_group and wiki_count and len(templates) != 1):
+        raise ValueError("A wiki template must have its own group and can be selected only once")
     if sum(t["kind"] == "tree" and bool(t["config"].get("raptor", {}).get("rechunk")) for t in templates) > 1:
         raise ValueError("Only one tree may enable rechunking")
 
@@ -155,7 +155,7 @@ async def saved_template_names(db: AsyncSession, tenant_id: str, template_ids: s
 
 def resolve_pipeline_templates(db: Session, tenant_id: str, groups: str | list[str], *, lock: bool = False) -> list[dict[str, Any]]:
     templates = resolve_templates(db, tenant_id, {GROUP_FIELD: groups}, lock=lock)
-    return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] != "artifacts"]
+    return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] != "wiki"]
 
 
 @lru_cache(maxsize=1)
@@ -232,7 +232,7 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
             key = child.id
             if key and key not in old:
                 # Only the create endpoint accepts a builtin as the seed.
-                if not isinstance(body, GroupCreate) or key not in {"artifacts", *(t["id"] for t in builtin_templates())}:
+                if not isinstance(body, GroupCreate) or key not in {"wiki", *(t["id"] for t in builtin_templates())}:
                     raise ValueError("Template does not belong to this group")
                 key = None
             if not key:
@@ -245,7 +245,7 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
                 raise ValueError("Duplicate template ID")
             seen.add(key)
             children.append({**child.model_dump(), "id": key, "config": {"kind": child.kind, **child.config}})
-        group.scope = "dataset" if children[0]["kind"] == "artifacts" else "file"
+        group.scope = "dataset" if children[0]["kind"] == "wiki" else "file"
         group.templates = children
     db.add(group)
     try:

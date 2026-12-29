@@ -34,8 +34,10 @@ def test_group_validation_and_partial_patch() -> None:
     tree = {"name": "Tree", "kind": "tree", "config": {"raptor": {"rechunk": True}}}
     with pytest.raises(ValidationError, match="Only one tree"):
         GroupCreate(name="Duplicates", templates=[tree, {**tree, "name": "Tree2"}])
-    with pytest.raises(ValidationError, match="artifacts"):
-        GroupCreate(name="Mixed", templates=[tree, {"name": "Artifact", "kind": "artifacts", "config": {}}])
+    with pytest.raises(ValidationError, match="wiki"):
+        GroupCreate(name="Mixed", templates=[tree, {"name": "Wiki", "kind": "wiki", "config": {}}])
+    with pytest.raises(ValidationError, match="kind"):
+        GroupCreate(name="Obsolete", templates=[{"name": "Old", "kind": "artifacts", "config": {}}])
     with pytest.raises(ValidationError, match="model ID"):
         GroupCreate(name="Foreign", templates=[{**tree, "config": {"llm_id": "unregistered"}}])
     old = {"pages": [[1, 3]], "extra": {"legacy": True}}
@@ -228,7 +230,7 @@ def test_wiki_links_ignore_unrelated_markdown_and_malformed_paths(text: str) -> 
 
 async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
-    doc = source("artifacts")
+    doc = source("wiki")
     store = CompilationStore("tenant", "kb", doc["chunks"], [])
     extractor = AsyncMock(
         side_effect=[
@@ -240,16 +242,16 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet. [[concept/space]] [mars](artifact/kb/concept/mars)"))
     with store.activate():
         for _ in range(2):
-            await worker.compile_artifacts(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
-        page = next(r for r in store.rows.values() if r["compile_kwd"] == "artifact_page")
+            await worker.compile_wiki(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
+        page = next(r for r in store.rows.values() if r["compile_kwd"] == "wiki_page")
         page.update(manual_edit=True, content_with_weight=page["content_with_weight"] + " edited")
-        await worker.compile_artifacts(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
+        await worker.compile_wiki(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
     assert extractor.await_count == 2
     assert chat.async_chat.await_count == 1
-    pages = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
+    pages = [r for r in store.rows.values() if r["compile_kwd"] == "wiki_page"]
     assert len(pages) == 1
     assert pages[0]["topic_kwd"] == "Mars"
-    assert [r["slug_kwd"] for r in store.rows.values() if r["compile_kwd"] == "artifact_page_topic"] == ["topic/mars"]
+    assert [r["slug_kwd"] for r in store.rows.values() if r["compile_kwd"] == "wiki_page_topic"] == ["topic/mars"]
     assert pages[0]["content_with_weight"].endswith(" edited")
     assert pages[0]["outlinks_kwd"] == ["concept/mars"]
     assert pages[0]["source_doc_ids"] == ["document"]

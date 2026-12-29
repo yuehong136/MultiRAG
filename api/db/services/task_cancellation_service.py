@@ -101,7 +101,7 @@ async def cancel_task(db: AsyncSession, task_id: str, principal_id: str) -> None
                 kb = await db.scalar(
                     select(Knowledgebase).where(
                         Knowledgebase.status == "1",
-                        or_(*(getattr(Knowledgebase, f"{name}_task_id") == task_id for name in ("graphrag", "raptor", "mindmap", "artifact", "skill", *STRUCTURE_TASKS))),
+                        or_(*(getattr(Knowledgebase, f"{name}_task_id") == task_id for name in ("graphrag", "raptor", "mindmap", "wiki", "skill", *STRUCTURE_TASKS))),
                     )
                 )
             else:

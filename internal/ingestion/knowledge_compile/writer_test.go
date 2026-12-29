@@ -250,7 +250,7 @@ func TestCompilationSemanticMergeHonorsScope(t *testing.T) {
 func TestWikiHistoryAndParentLinks(t *testing.T) {
 	c, key, store := fixture(t)
 	wiki := sample(key, "first", "# Earth", "pages")
-	wiki["compile_kwd"], wiki["compilation_template_kind_kwd"], wiki["kc_kind"] = "artifact_page", "wiki", "page"
+	wiki["compile_kwd"], wiki["compilation_template_kind_kwd"], wiki["kc_kind"] = "wiki_page", "wiki", "page"
 	wiki["kc_title"], wiki["kc_slug"] = "Earth", "planet"
 	child := maps.Clone(wiki)
 	child["content_with_weight"], child["kc_kind"], child["parent_kwd"], child["id"] = "Surface", "section", wiki["id"], "child"

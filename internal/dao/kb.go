@@ -268,7 +268,7 @@ func (dao *KnowledgebaseDAO) GetDetail(ctx context.Context, db *gorm.DB, kbID st
 			t_ai_knowledgebases.graphrag_task_id, t_ai_knowledgebases.graphrag_task_finish_at,
 			t_ai_knowledgebases.raptor_task_id, t_ai_knowledgebases.raptor_task_finish_at,
 			t_ai_knowledgebases.mindmap_task_id, t_ai_knowledgebases.mindmap_task_finish_at,
-			t_ai_knowledgebases.artifact_task_id, t_ai_knowledgebases.artifact_task_finish_at,
+			t_ai_knowledgebases.wiki_task_id, t_ai_knowledgebases.wiki_task_finish_at,
 			t_ai_knowledgebases.skill_task_id, t_ai_knowledgebases.skill_task_finish_at,
 			t_ai_knowledgebases.create_time, t_ai_knowledgebases.update_time`).
 		Joins("LEFT JOIN t_ai_user_canvases ON t_ai_knowledgebases.pipeline_id = t_ai_user_canvases.id").

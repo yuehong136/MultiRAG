@@ -2140,7 +2140,7 @@ class DocumentService(CommonService):
                         Knowledgebase.name,
                         Knowledgebase.tenant_id,
                         select(CompilationRow.id)
-                        .where(CompilationRow.kb_id == Knowledgebase.id, CompilationRow.tenant_id == Knowledgebase.tenant_id, CompilationRow.domain == "artifact")
+                        .where(CompilationRow.kb_id == Knowledgebase.id, CompilationRow.tenant_id == Knowledgebase.tenant_id, CompilationRow.domain == "wiki")
                         .exists()
                         .label("has_wiki"),
                     )
@@ -2238,7 +2238,7 @@ class DocumentService(CommonService):
             from api.db.services.compilation_service import detach_compilation
 
             retired = detach_compilation(db, kb_row["tenant_id"], doc_row["kb_id"], doc_id, has_wiki=bool(kb_row.get("has_wiki")))
-            wiki_cleanup = wiki_sources.stage(db, kb_row["tenant_id"], doc_row["kb_id"], [item["payload"] for item in retired if item["domain"] == "artifact"])
+            wiki_cleanup = wiki_sources.stage(db, kb_row["tenant_id"], doc_row["kb_id"], [item["payload"] for item in retired if item["domain"] == "wiki"])
             structures = [row["payload"] for row in retired if row["domain"] == dataset_structure_service.DOMAIN]
             structure_cleanup = dataset_structure_service.stage_retired(db, kb_row["tenant_id"], doc_row["kb_id"], structures)
             return DeleteDocumentSnapshot(
@@ -2251,7 +2251,7 @@ class DocumentService(CommonService):
                 candidate_file_ids=candidate_file_ids,
                 orphan_file_payloads=tuple(orphan_file_payloads),
                 task_ids=task_ids,
-                compiled=tuple(item["payload"] for item in retired if item["domain"] not in {"artifact", dataset_structure_service.DOMAIN}),
+                compiled=tuple(item["payload"] for item in retired if item["domain"] not in {"wiki", dataset_structure_service.DOMAIN}),
                 wiki_cleanup=wiki_cleanup,
                 structure_cleanup=structure_cleanup,
             )

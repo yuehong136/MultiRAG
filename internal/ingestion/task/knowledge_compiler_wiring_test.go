@@ -46,11 +46,12 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 	}
 	for _, v := range [][3]string{
 		{"two", "t", `[{"id":"b","name":"same","kind":"tree"},{"id":"a","kind":"knowledge_graph","llm_id":"registered"}]`},
-		{"one", "t", `[{"id":"a","name":"same","kind":"knowledge_graph"},{"id":"c","kind":"artifacts"}]`},
+		{"one", "t", `[{"id":"a","name":"same","kind":"knowledge_graph"},{"id":"c","kind":"wiki"}]`},
 		{"other", "x", `[{"id":"d","kind":"mind_map"}]`},
 		{"nested", "t", `[{"id":"g","kind":"session_graph","config":{"llm_id":"custom","kind":"knowledge_graph","entity":{"fields":[]}}},{"id":"r","kind":"tree","config":{"raptor":{"rechunk":true}}}]`},
 		{"other-tree", "t", `[{"id":"rr","kind":"tree","config":{"raptor":{"rechunk":true}}}]`},
-		{"other-wiki", "t", `[{"id":"artifact","kind":"artifacts","config":{}}]`},
+		{"other-wiki", "t", `[{"id":"wiki","kind":"wiki","config":{}}]`},
+		{"legacy", "t", `[{"id":"bad","kind":"artifacts"}]`},
 		{"broken", "t", `[{"id":"z","kind":"list","config":[]}]`},
 		{"mismatch", "t", `[{"id":"q","kind":"list","config":{"kind":"tree"}}]`},
 		{"empty", "t", "[]"},
@@ -70,7 +71,7 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 	if _, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"nested", "other-tree"}); err == nil {
 		t.Fatal("two rechunkers accepted")
 	}
-	for _, id := range []string{"", "other", "missing", "empty", "broken", "mismatch", "other-wiki"} {
+	for _, id := range []string{"", "other", "missing", "empty", "broken", "mismatch", "other-wiki", "legacy"} {
 		rows, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"one", id})
 		if len(rows) != 0 || err == nil {
 			t.Fatal("partial selection accepted", id)

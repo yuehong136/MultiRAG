@@ -560,14 +560,14 @@ func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID strin
 
 func (s *DatasetService) deleteDataset(ctx context.Context, tenantID string, kb *entity.Knowledgebase) error {
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID, kb.ArtifactTaskID, kb.SkillTaskID} {
+		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID, kb.WikiTaskID, kb.SkillTaskID} {
 			if id != nil && *id != "" {
 				// Tasks attached to this dataset's documents are removed below.
 				// For a deleted sample document, only its sole referencing dataset
 				// may reclaim the orphan index task.
-				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap", "artifact", "skill"}).
+				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap", "wiki", "skill"}).
 					Where("NOT EXISTS (SELECT 1 FROM t_ai_documents d WHERE d.id=t_ai_tasks.doc_id)").
-					Where("NOT EXISTS (SELECT 1 FROM t_ai_knowledgebases k WHERE k.id<>? AND (k.graphrag_task_id=? OR k.raptor_task_id=? OR k.mindmap_task_id=? OR k.artifact_task_id=? OR k.skill_task_id=?))", kb.ID, *id, *id, *id, *id, *id).
+					Where("NOT EXISTS (SELECT 1 FROM t_ai_knowledgebases k WHERE k.id<>? AND (k.graphrag_task_id=? OR k.raptor_task_id=? OR k.mindmap_task_id=? OR k.wiki_task_id=? OR k.skill_task_id=?))", kb.ID, *id, *id, *id, *id, *id).
 					Delete(&entity.Task{}).Error; err != nil {
 					return err
 				}

@@ -104,10 +104,10 @@ func TestDatasetCompilationTimesAndDocumentDefaults(t *testing.T) {
 	if err := f.DB.AutoMigrate(models...); err != nil {
 		t.Fatal(err)
 	}
-	artifact, skill := "artifact-1", "skill-1"
+	wiki, skill := "wiki-1", "skill-1"
 	finished := time.Date(2026, 4, 30, 23, 59, 59, 123456000, time.UTC)
 	if err := f.DB.Model(&entity.Knowledgebase{}).Where("id=?", tagKB).Updates(map[string]any{
-		"artifact_task_id": artifact, "artifact_task_finish_at": finished, "skill_task_id": skill, "skill_task_finish_at": nil,
+		"wiki_task_id": wiki, "wiki_task_finish_at": finished, "skill_task_id": skill, "skill_task_finish_at": nil,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -129,18 +129,18 @@ func TestDatasetCompilationTimesAndDocumentDefaults(t *testing.T) {
 		}
 	}
 	var completion string
-	if err := f.Read.QueryRow("SELECT artifact_task_finish_at::text FROM t_ai_knowledgebases WHERE id=$1", tagKB).Scan(&completion); err != nil || completion != "2026-04-30 23:59:59.123456" {
+	if err := f.Read.QueryRow("SELECT wiki_task_finish_at::text FROM t_ai_knowledgebases WHERE id=$1", tagKB).Scan(&completion); err != nil || completion != "2026-04-30 23:59:59.123456" {
 		t.Fatal("compilation wall time changed", completion, err)
 	}
 	row, code, err := NewDatasetService().GetDataset(t.Context(), tagUUID, "owner")
-	if err != nil || code != 0 || row["language"] != "English" || row["artifact_task_id"] != artifact || row["skill_task_id"] != skill || row["artifact_task_finish_at"] != "2026-04-30 23:59:59" {
+	if err != nil || code != 0 || row["language"] != "English" || row["wiki_task_id"] != wiki || row["skill_task_id"] != skill || row["wiki_task_finish_at"] != "2026-04-30 23:59:59" {
 		t.Fatal(code, err, row)
 	}
 	if _, ok := row["skill_task_finish_at"]; ok {
 		t.Fatal("pending skill has a completion time")
 	}
 	detail, err := (&dao.KnowledgebaseDAO{}).GetDetail(t.Context(), dao.DB, tagKB)
-	if err != nil || detail.ArtifactTaskID == nil || *detail.ArtifactTaskID != artifact || detail.SkillTaskID == nil || *detail.SkillTaskID != skill || detail.ArtifactTaskFinishAt == nil || detail.SkillTaskFinishAt != nil {
+	if err != nil || detail.WikiTaskID == nil || *detail.WikiTaskID != wiki || detail.SkillTaskID == nil || *detail.SkillTaskID != skill || detail.WikiTaskFinishAt == nil || detail.SkillTaskFinishAt != nil {
 		t.Fatal("joined task projection", err)
 	}
 }

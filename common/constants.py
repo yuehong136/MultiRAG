@@ -140,7 +140,7 @@ class PipelineTaskType(StrEnum):
     RAPTOR = "RAPTOR"
     GRAPH_RAG = "GraphRAG"
     MINDMAP = "Mindmap"
-    ARTIFACT = "Artifact"
+    ARTIFACT = "Wiki"
     SKILL = "Skill"
     STRUCTURE_GRAPH = "StructureGraph"
     STRUCTURE_MINDMAP = "StructureMindmap"

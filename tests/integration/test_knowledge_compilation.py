@@ -76,7 +76,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             templates = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
-            assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "artifacts", "session_graph", "session_essence"}
+            assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
             retired = {"name": "Blank", "kind": "empty", "config": {"kind": "empty"}}
             assert (await client.post(groups, json={"name": "Former", "templates": [retired]})).json()["code"] != 0
             legacy_group, legacy_child = uuid4().hex, uuid4().hex
@@ -91,7 +91,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             preset = presets[1]
             config = {"global_rules": preset["instruction"], "example": preset["page_example"]}
             assert all(config.values())
-            group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "artifacts", "name": "Mars", "kind": "artifacts", "config": config}]})).json()["data"]
+            group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "wiki", "name": "Mars", "kind": "wiki", "config": config}]})).json()["data"]
             assert group["templates"][0]["config"].items() >= config.items()
             group_id = group["id"]
             edited = (await client.put(f"{groups}/{group_id}", json={"name": "Planets"})).json()["data"]
@@ -132,12 +132,12 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 drift = await client.get(drift_url)
                 assert drift.headers["cache-control"] == "private, no-store"
                 assert drift.json()["data"] == {"involved_doc_ids": [], "eligible_doc_ids": [document], "newly_uploaded_doc_ids": [document], "removed_doc_ids": [], "newly_uploaded": 1, "removed": 0}
-                assert not tasks.queue_compilation(db, kb, tenant, "artifact")[0]
-                assert db.get(Knowledgebase, dataset).artifact_task_id is None
+                assert not tasks.queue_compilation(db, kb, tenant, "wiki")[0]
+                assert db.get(Knowledgebase, dataset).wiki_task_id is None
                 assert db.scalar(select(Task.id)) is None
                 queue.return_value = True
-                ok, receipt = tasks.queue_compilation(db, kb, tenant, "artifact")
-                assert ok and receipt["task_id"] == kb.artifact_task_id
+                ok, receipt = tasks.queue_compilation(db, kb, tenant, "wiki")
+                assert ok and receipt["task_id"] == kb.wiki_task_id
                 assert tasks.admit_compilation(db, queue.call_args.kwargs["message"])
                 task = {"id": receipt["task_id"], "tenant_id": tenant, "kb_id": dataset}
                 sources = [{"id": document, "templates": resolve_templates(db, tenant, config)}]
@@ -145,7 +145,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                     "id": page,
                     "doc_id": dataset,
                     "kb_id": dataset,
-                    "compile_kwd": "artifact_page",
+                    "compile_kwd": "wiki_page",
                     "page_type_kwd": "concept",
                     "title_kwd": "Mars",
                     "slug_kwd": "concept/mars",
@@ -154,7 +154,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                     "q_2_vec": [1.0, 0.0],
                     "source_doc_ids": [document],
                 }
-                tasks.publish(db, task, "artifact", [row], sources)
+                tasks.publish(db, task, "wiki", [row], sources)
             assert (await client.get(drift_url)).json()["data"] == {
                 "involved_doc_ids": [document],
                 "eligible_doc_ids": [document],
@@ -169,17 +169,17 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 assert [r["pk"] for r in stored()] == prior["parts"]
                 assert db.scalar(select(CompilationVersion.snapshot))["content_after"] == "Mars"
                 published = db.get(Knowledgebase, dataset)
-                assert published.artifact_task_id == task["id"] and published.artifact_task_finish_at is not None
+                assert published.wiki_task_id == task["id"] and published.wiki_task_finish_at is not None
                 assert published.skill_task_id is None and published.skill_task_finish_at is None
                 # An aborted commit must discard staged keys without touching the visible version.
                 with monkeypatch.context() as fail:
                     fail.setattr(db, "commit", Mock(side_effect=RuntimeError("commit failed")))
                     with pytest.raises(RuntimeError, match="commit failed"):
-                        tasks.publish(db, task, "artifact", [{**row, "content_with_weight": "discard"}], sources)
+                        tasks.publish(db, task, "wiki", [{**row, "content_with_weight": "discard"}], sources)
                 with monkeypatch.context() as cancel:
                     cancel.setattr(tasks, "has_canceled", Mock(side_effect=[False, True]))
                     with pytest.raises(TaskCanceledException):
-                        tasks.publish(db, task, "artifact", [{**row, "content_with_weight": "cancel"}], sources)
+                        tasks.publish(db, task, "wiki", [{**row, "content_with_weight": "cancel"}], sources)
                 assert [r["pk"] for r in stored()] == prior["parts"]
                 db.get(Task, task["id"]).progress = 1.0
                 db.commit()
@@ -239,7 +239,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 restore_compilation(db, db.get(Knowledgebase, dataset), document, retired)
                 db.commit()
             assert (await client.get(url)).json()["data"]["content_md_rendered"] == latest["content_after"]
-            assert (await client.delete(base + "/artifacts")).json()["data"]["deleted"] == {"artifact_page": 1}
+            assert (await client.delete(base + "/artifacts")).json()["data"]["deleted"] == {"wiki_page": 1}
             assert (await client.get(url)).status_code == 404
             with Session(env["engine"]) as db:
                 assert db.scalar(select(CompilationRow.id)) is None
@@ -291,7 +291,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     with Session(env["engine"]) as db:
         db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="controlled"))
         db.add(UserTenant(id=uuid4().hex, user_id=tenant, tenant_id=tenant, role="owner", invited_by=tenant))
-        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "artifacts", "config": {}}]))
+        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "wiki", "config": {}}]))
         db.add(Document(id=doc, kb_id=kb, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
         db.commit()
     source = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": "Mars is a planet.", "available_int": 1, "q_2_vec": [1.0, 0.0], "extra": {}}
@@ -299,12 +299,12 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     old = []
     for _ in range(2):
         with Session(env["engine"]) as db:
-            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "artifact")
+            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "wiki")
             assert ok
             message = queue.call_args.kwargs["message"]
             assert tasks.admit_compilation(db, message)
             assert message["doc_ids"] == [doc]
-            await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+            await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "wiki")
             db.get(Task, message["id"]).progress = 1
             db.commit()
         with Session(env["engine"]) as reader:
@@ -317,18 +317,18 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         assert f"[The Red Planet](artifact/{kb}/concept/mars) Red Dwarf" in page["content_with_weight"]
         assert page["outlinks_kwd"] == ["concept/mars"]
         assert "entity/red-dwarf" not in page["content_with_weight"]
-        plan, draft = (json.loads(index.read([next(m for m in live if m["compile_kwd"] == kind)])[0]["content_with_weight"]) for kind in ("artifact_compilation_plan", "artifact_page_draft"))
+        plan, draft = (json.loads(index.read([next(m for m in live if m["compile_kwd"] == kind)])[0]["content_with_weight"]) for kind in ("wiki_compilation_plan", "wiki_page_draft"))
         assert plan["estimated_page_count"] == len(plan["pages"]) == 1
         assert plan["pages"][0]["slug"] == draft["slug"] == page["slug_kwd"]
         assert draft["outlinks"] == ["concept/mars"] and "[[entity/red-dwarf]]" in draft["content_md_raw"]
         assert draft["content_md_rendered"] == page["content_with_weight"]
-        (folder_manifest,) = [m for m in live if m["compile_kwd"] == "artifact_page_topic"]
+        (folder_manifest,) = [m for m in live if m["compile_kwd"] == "wiki_page_topic"]
         (folder,) = index.read([folder_manifest])
         assert folder["content_with_weight"] == folder["topic_kwd"] == "Solar System"
         assert folder["slug_kwd"] == "topic/solar-system" and not folder_manifest.get("vector_field")
         if old:
-            assert [m["id"] for m in old if m["compile_kwd"] == "artifact_page_topic"] == [folder["id"]]
-        assert page["compile_kwd"] == "artifact_page" and page["source_chunk_ids"] == [chunk] and "A planet" in page["content_with_weight"]
+            assert [m["id"] for m in old if m["compile_kwd"] == "wiki_page_topic"] == [folder["id"]]
+        assert page["compile_kwd"] == "wiki_page" and page["source_chunk_ids"] == [chunk] and "A planet" in page["content_with_weight"]
         physical = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["pk"], consistency_level="Strong")
         assert {r["pk"] for r in physical} == {chunk, *(part for row in live for part in row["parts"])}
         old = live
@@ -362,13 +362,13 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
 
     async def rebuild() -> None:
         with Session(env["engine"]) as db:
-            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "artifact")
+            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "wiki")
             assert ok
             message = queue.call_args.kwargs["message"]
             assert tasks.admit_compilation(db, message)
             assert sorted(message["doc_ids"]) == sorted([doc, doc2])
             try:
-                await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+                await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "wiki")
             except (RuntimeError, ValueError):
                 # This fixture invokes the worker without the queue executor.
                 # Mark its failed task terminal before admitting a retry.
@@ -383,13 +383,13 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     assert extract.await_count == 5 and chat.async_chat.await_count == 2
     with Session(env["engine"]) as reader:
         published = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
-    (page,) = index.read([row for row in published if row["compile_kwd"] == "artifact_page"])
+    (page,) = index.read([row for row in published if row["compile_kwd"] == "wiki_page"])
     assert set(page["source_chunk_ids"]) == {chunk, chunk2}
     assert set(page["source_doc_ids"]) == {doc, doc2}
     derived = {row["compile_kwd"]: row for row in published}
-    for kind in ("artifact_page", "artifact_page_topic", "artifact_page_draft", "artifact_reduce_result", "artifact_compilation_plan"):
+    for kind in ("wiki_page", "wiki_page_topic", "wiki_page_draft", "wiki_reduce_result", "wiki_compilation_plan"):
         assert set(derived[kind]["source_doc_ids"]) == {doc, doc2}
-    assert {r["doc_id"]: r["source_doc_ids"] for r in published if r["compile_kwd"] == "artifact_map_extract"} == {doc: [doc], doc2: [doc2]}
+    assert {r["doc_id"]: r["source_doc_ids"] for r in published if r["compile_kwd"] == "wiki_map_extract"} == {doc: [doc], doc2: [doc2]}
     # Replan the same published sources with only an invalid response. No
     # partial plan or draft can replace the last readable publication.
     with monkeypatch.context() as planned:
@@ -400,7 +400,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         with Session(env["engine"]) as reader:
             unchanged = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
         assert sorted(unchanged, key=lambda row: row["id"]) == sorted(published, key=lambda row: row["id"])
-        assert index.read([derived["artifact_page"]])[0]["content_with_weight"] == page["content_with_weight"]
+        assert index.read([derived["wiki_page"]])[0]["content_with_weight"] == page["content_with_weight"]
     monkeypatch.setattr(wiki, "wiki_reduce_from_extracts", AsyncMock(side_effect=RuntimeError("failed reduction")))
     with pytest.raises(RuntimeError, match="failed reduction"):
         await rebuild()
@@ -1078,7 +1078,7 @@ def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage
     queue = Mock(return_value=True)
     monkeypatch.setattr(tasks.REDIS_CONN, "queue_product", queue)
     monkeypatch.setattr(tasks, "has_canceled", lambda _: False)
-    template = {"id": uuid4().hex, "kind": "artifacts", "name": "Waves", "config": {}}
+    template = {"id": uuid4().hex, "kind": "wiki", "name": "Waves", "config": {}}
     dsl = {"components": {"Compiler:main": {"obj": {"component_name": "Compiler", "params": {"compilation_template_group_ids": [group, group]}}}}}
     with Session(raptor_storage["engine"]) as db:
         kb = Knowledgebase(id=kb_id, tenant_id=tenant, created_by=tenant, name="Tides", pipeline_id=pipeline, embd_id="controlled")
@@ -1120,10 +1120,10 @@ def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage
             event.remove(connection, "before_cursor_execute", capture)
         assert list(bindings(db, kb, docs, user=other)) == [docs[1].id]
         db.commit()
-        ok, receipt = tasks.queue_compilation(db, kb, tenant, "artifact")
+        ok, receipt = tasks.queue_compilation(db, kb, tenant, "wiki")
         assert ok and set(queue.call_args.kwargs["message"]["doc_ids"]) == set(selected)
         db.get(UserCanvas, pipeline).dsl = {"components": {}}
         db.commit()
         with pytest.raises(TaskCanceledException):
-            tasks.publish(db, {"id": receipt["task_id"], "kb_id": kb_id, "tenant_id": tenant}, "artifact", [{"id": "not-published"}], [{"id": doc_id, "templates": [template]} for doc_id in selected])
+            tasks.publish(db, {"id": receipt["task_id"], "kb_id": kb_id, "tenant_id": tenant}, "wiki", [{"id": "not-published"}], [{"id": doc_id, "templates": [template]} for doc_id in selected])
         assert not db.scalar(select(CompilationRow.id).where(CompilationRow.kb_id == kb_id))

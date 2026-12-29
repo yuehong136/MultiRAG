@@ -73,9 +73,9 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 			t.Variant = kc.VariantStructure
 		case "dataset_nav", "datasetnav":
 			t.Variant = kc.VariantDatasetnav
-		case "artifacts", "wiki":
+		case "wiki":
 			if wiki {
-				return nil, errors.New("multiple artifacts templates")
+				return nil, errors.New("multiple wiki templates")
 			}
 			wiki = true
 			t.Variant = kc.VariantWiki

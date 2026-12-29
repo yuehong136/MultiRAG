@@ -35,7 +35,7 @@ def test_migration(bootstrapped_engine: Engine) -> None:
     expected = {f"{name}_task_{suffix}" for name in STRUCTURE_TASKS for suffix in ("id", "finish_at")}
     with Session(bootstrapped_engine) as db:
         tenant, kb = uuid4().hex, uuid4().hex
-        db.add(Knowledgebase(id=kb, name=f"old_{kb}", tenant_id=tenant, created_by=tenant, embd_id="test", artifact_task_id=kb))
+        db.add(Knowledgebase(id=kb, name=f"old_{kb}", tenant_id=tenant, created_by=tenant, embd_id="test", wiki_task_id=kb))
         db.flush()
         conn = db.connection()
 
@@ -48,7 +48,7 @@ def test_migration(bootstrapped_engine: Engine) -> None:
                 assert not columns() & expected
                 migration["upgrade"]()
                 assert columns() >= expected
-                assert db.scalar(select(Knowledgebase.artifact_task_id).where(Knowledgebase.id == kb)) == kb
+                assert db.scalar(select(Knowledgebase.wiki_task_id).where(Knowledgebase.id == kb)) == kb
         db.rollback()
 
 
@@ -568,3 +568,131 @@ def test_last_document_delete_keeps_failed_cleanup_claim_until_retry(structures:
     for _ in range(2):
         index_request(env, "DELETE", "structure_graph")
         assert not parts(env) and not _sql(env, "structure_gc")
+
+
+def test_alteration_counts_distinguish_live_bindings_and_published_products(structures: Data) -> None:
+    env = structures
+    url = "/artifacts/alteration"
+    first, second = env["documents"]
+
+    def drift(kind: str) -> Data:
+        response = request(env, "GET", url, params={"kind": kind})
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "private, no-store", response.text
+        return response.json()["data"]
+
+    assert request(env, "GET", url, params={"kind": "session_graph"}).status_code == 400
+    assert request(env, "GET", url, params={"kind": "graph"}, token="invalid").status_code in {401, 403}
+    assert request({**env, "dataset": env["foreign"]}, "GET", url, params={"kind": "graph"}).status_code == 404
+    with Session(env["engine"]) as db:
+        group = db.get_one(CompilationTemplateGroup, env["group_id"])
+        group.templates = [*group.templates, {"id": "pages", "kind": "page_index", "name": "Pages", "config": {}}]
+        db.execute(update(Document).where(Document.kb_id == env["dataset"]).values(parser_config={"compilation_template_group_id": [group.id]}))
+        db.add(
+            CompilationRow(
+                tenant_id=group.tenant_id, kb_id=env["dataset"], id="pages", doc_id=first, domain="structure", kind="page_index", payload={"id": "pages", "doc_id": first, "compile_kwd": "page_index"}
+            )
+        )
+        db.commit()
+    both = sorted(env["documents"])
+    for kind in (" Graph ", "mindmap", "timeline"):
+        assert drift(kind) == {"eligible_doc_ids": both, "involved_doc_ids": [], "newly_uploaded_doc_ids": both, "removed_doc_ids": [], "removed": 0, "newly_uploaded": 2}
+    assert not drift("wiki")["eligible_doc_ids"]
+    assert drift("tree")["newly_uploaded_doc_ids"] == [second]
+    execute(env, "structure_graph")
+    assert drift("graph") == {"eligible_doc_ids": both, "involved_doc_ids": both, "newly_uploaded_doc_ids": [], "removed_doc_ids": [], "removed": 0, "newly_uploaded": 0}
+    assert not drift("timeline")["involved_doc_ids"]
+    with Session(env["engine"]) as db:
+        db.get_one(Document, first).parser_config = {}
+        db.get_one(Document, second).status = "0"
+        db.commit()
+    assert drift("graph") == {"eligible_doc_ids": [], "involved_doc_ids": both, "newly_uploaded_doc_ids": [], "removed_doc_ids": [second], "removed": 1, "newly_uploaded": 0}
+
+
+def test_dataset_graph_uses_only_current_document_previews_for_missing_templates(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services import structure_graph_service
+
+    env = structures
+    first, second = env["documents"]
+    with Session(env["engine"]) as db:
+        db.get_one(Document, first).parser_config = {"compilation_template_group_id": [env["group_id"]]}
+        db.commit()
+    previews = graph(env, "graph")["templates"]
+    assert {item["template_name"] for item in previews} == {"Planets", "Stars"}
+    assert all(item["document_preview"] for item in previews)
+    assert first in json.dumps(previews) and second not in json.dumps(previews)
+
+    execute(env, "structure_graph")
+    assert all("document_preview" not in item for item in graph(env, "graph")["templates"])
+    with Session(env["engine"]) as db:
+        for row in db.scalars(select(CompilationRow).where(CompilationRow.kb_id == env["dataset"], CompilationRow.domain == jobs.DOMAIN)):
+            if row.payload["compilation_template_ids"] == [env["templates"][1]["id"]]:
+                db.delete(row)
+        db.commit()
+    result = {item["template_name"]: item for item in graph(env, "graph")["templates"]}
+    assert set(result) == {"Planets", "Stars"}
+    assert "document_preview" not in result["Planets"] and second in json.dumps(result["Planets"])
+    assert result["Stars"]["document_preview"] and second not in json.dumps(result["Stars"])
+    url = "/artifacts/structure"
+    params = {"kind": "graph", "keywords": "STARS"}
+    assert request(env, "GET", url, params=params).json()["data"]["templates"] == [result["Stars"]]
+    display = structure_graph_service.display
+
+    async def revoke(*args: Any, **kwargs: Any) -> list[Data]:
+        result = await display(*args, **kwargs)
+        with Session(env["engine"]) as db:
+            db.get_one(Document, first).parser_config = {}
+            db.commit()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(structure_graph_service, "display", revoke)
+        assert request(env, "GET", url, params=params).status_code == 409
+    assert request(env, "GET", url, params=params).json()["data"]["templates"] == []
+
+
+def test_research_prefers_verified_dataset_graph_and_restricts_document_routes(structures: Data) -> None:
+    from functools import partial
+    from types import SimpleNamespace
+
+    from api.db.services.dialog_service import _research_sources
+    from common import settings
+    from core.advanced_rag import RAGTools
+    from core.advanced_rag.harness.tools.exploration import graph_explore
+    from core.nlp.search import Dealer
+
+    env = structures
+    first, second = env["documents"]
+    dataset, owner = env["dataset"], env["owners"][0]
+    dialog = SimpleNamespace(kb_ids=[dataset], tenant_id=owner)
+    index = env["index"]
+    rows = [{**env["rows"]["dataset"][1], "id": "e-" + title, "doc_id": doc, "content_with_weight": "Planets " + title} for doc, title in [(first, "West"), (second, "East")]]
+    assert not settings.docStoreConn.insert(rows, index.collection, dataset)
+
+    class OutlineJudge:
+        async def async_chat(self, system: str, messages: list[Data], params: Data, *, allow_tools: bool) -> str:
+            assert not allow_tools and "Planets" in messages[0]["content"]
+            return '{"is_sufficient":false}'
+
+    def recall(docs: list[str] | None) -> set[tuple[str, str]]:
+        with Session(env["engine"]) as db:
+            bindings = _research_sources(db, dialog, 4)[dataset][1]
+        assert len([item for item in bindings if item.get("scope_kwd") == "dataset"]) == 10
+        lookup = partial(Dealer(settings.docStoreConn).retrieval, tenant_id=[owner], kb_ids=[dataset], kb_names=["search_" + dataset], doc_ids=docs, embd_mdl=None, filter_exp="", page=1, page_size=8)
+        tools = RAGTools(OutlineJudge(), {}, lookup, reader_id=owner, compilation={dataset: bindings})
+        result = asyncio.run(graph_explore(tools, "Planets"))
+        return {(item["doc_id"], item["chunk_id"]) for item in result["chunks"]}
+
+    try:
+        execute(env, "structure_graph")
+        assert recall(None) == {(first, "e-West"), (second, "e-East")}
+        assert recall([first]) == {(first, "e-West")}
+        assert not recall([])
+        with Session(env["engine"]) as db:
+            db.get_one(Document, second).status = "0"
+            db.commit()
+        with Session(env["engine"]) as db:
+            current = _research_sources(db, dialog, 4)[dataset][1]
+            assert all(row["doc_id"] == first and row.get("scope_kwd") != "dataset" for row in current)
+    finally:
+        env["reader"].delete(index.collection, ids=["e-West", "e-East"])
+        assert not env["reader"].query(index.collection, filter='pk in ["e-West", "e-East"]', output_fields=["pk"], consistency_level="Strong")

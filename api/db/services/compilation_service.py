@@ -107,7 +107,7 @@ def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retire
     """Restore a compensated write without overwriting a newer publication."""
     row = cast(Table, CompilationRow.__table__)
     for domain in {r["domain"] for r in retired}:
-        if domain not in {"structure", "raptor", "artifact", "skill", "method", "structure_kb"}:
+        if domain not in {"structure", "raptor", "wiki", "skill", "method", "structure_kb"}:
             raise ValueError("Unexpected compilation domain")
         rows = [r for r in retired if r["domain"] == domain]
 
@@ -124,7 +124,7 @@ def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retire
 
         if not all(owned(r) for r in rows):
             raise ValueError("Mismatched compilation recovery scope")
-        if domain == "artifact" and "_after" in rows[0]:
+        if domain == "wiki" and "_after" in rows[0]:
             wiki_sources.restore(db, kb.tenant_id, kb.id, rows)
             continue
         query = select(row.c.id).where(row.c.tenant_id == kb.tenant_id, row.c.kb_id == kb.id, row.c.domain == domain)

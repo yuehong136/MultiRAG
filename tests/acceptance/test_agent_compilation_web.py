@@ -43,7 +43,7 @@ def _desktop(page: Page, view: WebAcceptance, env: dict[str, Any]) -> str:
     save.click()
     page.get_by_role("checkbox", name="Knowledge graph", exact=True).click()
     page.get_by_role("checkbox", name="Tree — RAPTOR-based document tree").click()
-    expect(page.get_by_role("checkbox", name="Artifacts — Graph-based wiki")).to_be_disabled()
+    expect(page.get_by_role("checkbox", name="Wiki")).to_be_disabled()
     page.get_by_label("Template name", exact=True).first.fill("Project graph")
     preview = page.locator("form > details")
     preview.locator("summary").click()

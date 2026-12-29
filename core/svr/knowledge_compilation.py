@@ -178,7 +178,7 @@ async def synthesize_graph(store: CompilationStore, source: Row, task: Row, temp
 async def compile_structure(store: CompilationStore, source: Row, task: Row, bundles: dict[str, Any], embedding: Any, progress: Callable[[str], None] | None = None) -> None:
     jobs: list[StructureInput] = []
     for template in source["templates"]:
-        if template["kind"] == "artifacts":
+        if template["kind"] == "wiki":
             continue
         check_task(task)
         config = template["config"]
@@ -221,7 +221,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
     await run_structure_compile_over_batches(jobs, embedding, store.tenant_id, store.kb_id, source["id"], lambda: has_canceled(task["id"]), progress)
     page_summaries: list[tuple[str, str]] = []
     for order, template in enumerate(source["templates"]):
-        if template["kind"] == "artifacts":
+        if template["kind"] == "wiki":
             continue
         check_task(task)
         key = template["id"]
@@ -241,7 +241,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
         source["navigation_templates"] = [key for key, _ in page_summaries]
 
 
-WIKI_PAGE_TOPIC_COMPILE_KWD = "artifact_page_topic"
+WIKI_PAGE_TOPIC_COMPILE_KWD = "wiki_page_topic"
 
 
 def _wiki_topic_from_page(page: Row, fallback: str = "") -> str:
@@ -259,23 +259,23 @@ def _wiki_topic_slug(topic: str) -> str:
     return f"topic/{slug[:80]}"
 
 
-def artifact_template(doc: Row) -> Row:
-    return next(t for t in doc["templates"] if t["kind"] == "artifacts")
+def wiki_template(doc: Row) -> Row:
+    return next(t for t in doc["templates"] if t["kind"] == "wiki")
 
 
 WIKI_MODEL_CONCURRENCY = 20
 WIKI_MODEL_PENDING = 25
 
 
-async def compile_artifacts(store: CompilationStore, sources: list[Row], task: Row, bundles: dict[str, Any], embedding: Any, name: str, description: str) -> None:
+async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, bundles: dict[str, Any], embedding: Any, name: str, description: str) -> None:
     if not sources:
         raise ValueError("No Wiki source documents")
     pool = structure.LLMCallPool(WIKI_MODEL_CONCURRENCY, max_pending=WIKI_MODEL_PENDING)
-    first = artifact_template(sources[0])
+    first = wiki_template(sources[0])
 
     async def map_document(doc: Row) -> None:
         check_task(task)
-        template = artifact_template(doc)
+        template = wiki_template(doc)
         # Compare all chunks of a document once. A partial input would cause
         # the resume sweep to drop this document's other batches.
         await wiki.wiki_map_from_chunks(
@@ -300,27 +300,27 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
     await wiki.wiki_reduce_from_extracts(*args)
     retained = {}
     if prior_hash and prior_hash == await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id):
-        retained = {r["slug_kwd"]: r for r in store.rows.values() if r.get("manual_edit") and r["compile_kwd"] == "artifact_page"}
+        retained = {r["slug_kwd"]: r for r in store.rows.values() if r.get("manual_edit") and r["compile_kwd"] == "wiki_page"}
     check_task(task)
     plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description)
     check_task(task)
     pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, example=first["config"].get("example"))
     slugs = {page["slug"] for page in pages}
     if not pages or len(slugs) != len(pages) or len(slugs) != len(plan.get("pages", [])) or slugs != {p.get("slug") for p in plan["pages"]}:
-        raise ValueError("Incomplete artifact compilation")
+        raise ValueError("Incomplete Wiki compilation")
     vectors = await encode(embedding, [p["title"] + " " + p.get("summary", "") for p in pages])
-    store.delete({"compile_kwd": "artifact_page"}, store.kb_id, store.kb_id)
+    store.delete({"compile_kwd": "wiki_page"}, store.kb_id, store.kb_id)
     store.delete({"compile_kwd": WIKI_PAGE_TOPIC_COMPILE_KWD}, store.kb_id, store.kb_id)
     topics: set[str] = set()
     for page, vector in zip(pages, vectors, strict=True):
         slug = page["slug"]
         if not slug or not page["content_md_rendered"] or not len(vector):
-            raise ValueError("Missing artifact page data")
+            raise ValueError("Missing Wiki page data")
         links = page.get("outlinks", [])
         row = {
             "id": stable_row_id(store.kb_id, slug),
             "doc_id": store.kb_id,
-            "compile_kwd": "artifact_page",
+            "compile_kwd": "wiki_page",
             "slug_kwd": slug,
             "title_kwd": page["title"],
             "page_type_kwd": page["page_type"],
@@ -362,20 +362,20 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         raise TaskCanceledException("Dataset binding no longer valid")
     ids = [task["doc_id"]] if domain == "structure" else task["doc_ids"]
     docs = list(db.scalars(select(Document).where(Document.kb_id == kb_id, Document.id.in_(ids), Document.status == "1").order_by(Document.id)))
-    selected = wiki_sources.bindings(db, kb, docs) if domain == "artifact" else {}
-    if domain == "artifact":
+    selected = wiki_sources.bindings(db, kb, docs) if domain == "wiki" else {}
+    if domain == "wiki":
         current = db.get(Task, task["id"])
         if current is None or set(selected) != set(ids) or (current.digest and current.digest != wiki_sources.digest(selected)):
             raise TaskCanceledException("Wiki inputs no longer current")
     sources = []
     for doc in docs:
-        templates = [selected[doc.id].template] if domain == "artifact" else resolve_templates(db, tenant, doc.parser_config) if domain == "structure" else []
+        templates = [selected[doc.id].template] if domain == "wiki" else resolve_templates(db, tenant, doc.parser_config) if domain == "structure" else []
         sources.append({"id": doc.id, "name": doc.name, "update_time": doc.update_time, "templates": templates, "llm_id": doc.parser_config.get("llm_id")})
     if len(sources) != len(ids) or not ids:
         raise ValueError("Invalid or unavailable document selection")
     name, description, embedding_id = kb.name, kb.description or "", kb.tenant_embd_id or kb.embd_id
     previous = []
-    if domain == "artifact":
+    if domain == "wiki":
         previous = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain)))
     db.commit()
     if domain == "structure" and pipeline_templates:
@@ -384,7 +384,7 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         by_id = {template["id"]: template for template in source["templates"]}
         by_id.update({template["id"]: template for template in pipeline_templates})
         source["templates"] = list(by_id.values())
-    if domain == "structure" and all(t["kind"] == "artifacts" for t in sources[0]["templates"]):
+    if domain == "structure" and all(t["kind"] == "wiki" for t in sources[0]["templates"]):
         return
     for source in sources:
         source["chunks"] = await thread_pool_exec(load_chunks, tenant, kb_id, source["id"])
@@ -394,7 +394,7 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
     bundles: dict[str, Any] = {}
     for source in sources:
         for template in source["templates"]:
-            if (domain == "artifact") != (template["kind"] == "artifacts") or template["id"] in bundles:
+            if (domain == "wiki") != (template["kind"] == "wiki") or template["id"] in bundles:
                 continue
             ref = template["config"].get("llm_id") or template.get("pipeline_model") or source["llm_id"]
             options = {"lang": template.get("pipeline_language") or task["language"], **template.get("pipeline_options", {})}
@@ -412,7 +412,7 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
             chat = await build_default_bundle_async(tenant, "chat", lang=task["language"])
             store.insert(await generate_skills(kb_id, sources, chat, embedding, lambda: has_canceled(task["id"])), kb_id, kb_id)
         else:
-            await compile_artifacts(store, sources, task, bundles, embedding, name, description)
+            await compile_wiki(store, sources, task, bundles, embedding, name, description)
     check_task(task)
     rows = [{**row, "input_signature": signature} for row in store.rows.values()]
     if domain != "structure" or "navigation" not in sources[0]:

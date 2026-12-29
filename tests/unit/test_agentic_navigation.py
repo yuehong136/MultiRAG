@@ -98,7 +98,7 @@ async def test_graph_uses_incoming_edges_once_and_never_joins_another_template(d
 
 @pytest.mark.parametrize("overrides", [{"source_doc_ids": []}, {"source_chunk_ids": []}, {"source_chunk_ids": ["disabled"]}, {"source_doc_ids": ["book", "forbidden"]}])
 async def test_empty_scope_and_missing_references_cannot_retry_as_a_global_search(overrides: Row) -> None:
-    row = published("wiki", "artifact_page", content_with_weight="River", source_doc_ids=["book"], source_chunk_ids=["origin"])
+    row = published("wiki", "wiki_page", content_with_weight="River", source_doc_ids=["book"], source_chunk_ids=["origin"])
     turn = Turn([{**row, **overrides}], docs=["book"] if "forbidden" in str(overrides) else None)
     if turn.tools.compilation["kb"]:
         turn.answers = [{"tool": "wiki_query", "arguments": {"query": "River"}}, {"tool": "generate_report"}]
@@ -110,7 +110,7 @@ async def test_empty_scope_and_missing_references_cannot_retry_as_a_global_searc
 
 
 async def test_manifest_scope_is_rechecked_after_native_page_hydration(monkeypatch: pytest.MonkeyPatch) -> None:
-    row = published("wiki", "artifact_page", doc_id="kb", parts=["part"])
+    row = published("wiki", "wiki_page", doc_id="kb", parts=["part"])
     turn = Turn([row], docs=["book"])
     full = {**row, "title_kwd": "River", "source_doc_ids": ["book"], "source_chunk_ids": ["origin"]}
     monkeypatch.setattr(CompilationIndex, "read", lambda self, manifests: [full])
@@ -235,7 +235,7 @@ def test_map_vector_and_text_fallback_do_not_mask_denied_access(monkeypatch: pyt
         search_dataset_nav(index, rows, "River", embed)
 
 
-@pytest.mark.parametrize(("kind", "dataset", "catalog"), [("dataset_nav", True, False), ("tree", True, True), ("toc", False, True), ("artifact_page", False, False), ("", False, False)])
+@pytest.mark.parametrize(("kind", "dataset", "catalog"), [("dataset_nav", True, False), ("tree", True, True), ("toc", False, True), ("wiki_page", False, False), ("", False, False)])
 def test_claim_tools_require_a_published_map_and_eligible_mode(kind: str, dataset: bool, catalog: bool) -> None:
     turn = Turn([published("id", kind)] if kind else [])
     for depth in (2, 3, 4):

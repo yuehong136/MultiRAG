@@ -85,10 +85,41 @@ def _desktop(page: Page, env: Data, view: WebAcceptance, errors: list[str], monk
     view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
     page.get_by_role("radio", name="Structures", exact=True).click()
     expect(page.get_by_text("Compile a document", exact=False)).to_be_visible(timeout=15000)
+    with Session(env["engine"]) as db:
+        doc = db.get_one(Document, env["doc"])
+        original = doc.parser_config
+        doc.parser_config = {**original, "compilation_template_group_id": [env["group_id"]]}
+        db.commit()
+    panel = page.locator('[data-scroll-root="dataset-structures"]')
+    with page.expect_response(lambda r: urlsplit(r.url).path.endswith("/artifacts/alteration")) as delta:
+        panel.get_by_role("button", name="Refresh", exact=True).click()
+    assert parse_qs(urlsplit(delta.value.url).query) == {"kind": ["graph"]}
+    assert delta.value.json()["data"]["newly_uploaded_doc_ids"] == [env["doc"]]
+    expect(panel.get_by_text("Documents added 1 · Removed 0")).to_be_visible()
+    expect(panel.get_by_text("Document preview.", exact=False)).to_be_visible()
+    expect(panel.get_by_role("button", name="Delete results", exact=True)).to_have_count(0)
+    _select(page, "Find a node", "West")
+    expect(panel.locator('a[href*="/chunks"]')).to_have_count(1)
+    expect(panel.get_by_text("Loading page", exact=True)).to_have_count(0)
+    view._screenshot(page, "preview", "light", (1400, 960), status="One document source and preview")
+    with Session(env["engine"]) as db:
+        db.get_one(Document, env["doc"]).parser_config = original
+        db.commit()
     task = _run(env, page, "structure", "Generate all types")
     expect(page.get_by_role("button", name="Stop", exact=True)).to_be_visible()
+    panel.get_by_role("button", name="View log").click()
+    log = page.get_by_role("dialog", name="Compilation log")
+    expect(log.get_by_text("Request submitted")).to_be_visible()
+    view._screenshot(page, "running-log", "light", (1400, 960), status="Open the active structure build log")
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(consume, env).result(timeout=90)
+    expect(log.get_by_text("100%", exact=True).first).to_be_visible(timeout=18000)
+    page.keyboard.press("Escape")
+    expect(log).to_have_count(0)
+    panel.get_by_role("button", name="View log").click()
+    expect(log.get_by_text("100%", exact=True).first).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(panel.get_by_text("Documents added", exact=False)).to_have_count(0)
     assert index_request(env, "GET", "structure")["progress"] == 1
     with Session(env["engine"]) as db:
         assert db.get(Task, task).progress == 1
@@ -138,7 +169,20 @@ def _desktop(page: Page, env: Data, view: WebAcceptance, errors: list[str], monk
     search.get_by_role("button", name="Back to overview").click()
     expect(page.get_by_role("combobox", name="Template name")).to_contain_text("Stars")
     prior = parts(env)
-    pending = _run(env, page, "structure_graph", "Generate")
+    second = env["documents"][1]
+    with Session(env["engine"]) as db:
+        db.get_one(Document, second).status = "0"
+        db.commit()
+    try:
+        panel.get_by_role("button", name="Refresh", exact=True).click()
+        expect(panel.get_by_text("Documents added 0 · Removed 1")).to_be_visible()
+        expect(panel.get_by_role("button", name="Update", exact=True)).to_be_enabled()
+        view._screenshot(page, "changed", "light", (1400, 960), status="Update just this graph after a removal")
+        pending = _run(env, page, "structure_graph", "Update")
+    finally:
+        with Session(env["engine"]) as db:
+            db.get_one(Document, second).status = "1"
+            db.commit()
     with page.expect_response(lambda r: r.request.method == "DELETE") as stop:
         page.get_by_role("button", name="Stop", exact=True).click()
     assert parse_qs(urlsplit(stop.value.url).query) == {"type": ["structure_graph"], "task_id": [pending], "wipe": ["false"]}

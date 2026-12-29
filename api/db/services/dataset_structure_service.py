@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, Knowledgebase, Task, UserTenant
+from api.db.services import wiki_sources
 from api.db.services.compilation_service import _visible_dataset
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from common import settings
@@ -103,12 +104,35 @@ def document_ids(inputs: Sources) -> list[str]:
     return sorted({m["doc_id"] for rows in inputs.values() for m in rows})
 
 
-async def visible_graph_sources(db: AsyncSession, kb: Knowledgebase, kind: str) -> tuple[list[Data], bool, dict[str, list[Data]]]:
-    """Bind the graph and its source rows to the same publication signature."""
-    graphs: list[Data] = list(await db.scalars(select(CompilationRow.payload).where(*scope(kb, kind)).order_by(CompilationRow.id)))
-    if not graphs:
-        return [], False, {}
-    inputs = _group_sources(await db.scalars(_inputs(kb)), await db.scalars(_groups(kb)), kind)
+async def structure_documents(db: AsyncSession, kb: Knowledgebase, kind: str) -> set[str]:
+    """Read the last published input set even if its generation is now stale."""
+    if kind == "tree":
+        query = (
+            select(CompilationRow.doc_id)
+            .where(
+                CompilationRow.tenant_id == kb.tenant_id,
+                CompilationRow.kb_id == kb.id,
+                CompilationRow.domain == "structure",
+                CompilationRow.kind.in_(("tree", "page_index")),
+                CompilationRow.payload["doc_id"].astext == CompilationRow.doc_id,
+            )
+            .distinct()
+        )
+        return set(await db.scalars(query))
+    payload = CompilationRow.payload
+    stmt = select(payload["input_document_ids"]).where(
+        *scope(kb, kind),
+        CompilationRow.doc_id == kb.id,
+        payload["scope_kwd"].astext == "dataset",
+        payload["compilation_template_kind_kwd"].astext == kind,
+        payload["knowledge_graph_kwd"].astext.in_(("entity", "relation")),
+        payload["doc_ids_kwd"] == payload["input_document_ids"],
+    )
+    rows = await db.stream_scalars(stmt.execution_options(yield_per=1000))
+    return {doc async for ids in rows for doc in wiki_sources.identifiers(ids)}
+
+
+def _published_graphs(kb: Knowledgebase, kind: str, inputs: Sources, graphs: list[Data]) -> tuple[list[Data], set[str]]:
     versions = {key: signature(rows) for (_, key), rows in inputs.items()}
     documents = {key: {row["doc_id"] for row in rows} for (_, key), rows in inputs.items()}
     grouped: dict[str, list[Data]] = defaultdict(list)
@@ -132,13 +156,34 @@ async def visible_graph_sources(db: AsyncSession, kb: Knowledgebase, kind: str) 
             for row in records
         ):
             live.extend(records)
+    return live, set(grouped)
+
+
+def research_graphs(db: Session, kb: Knowledgebase, records: list[Data]) -> list[Data]:
+    """Research must use the same complete generation as the graph reader."""
+    live, _ = _published_graphs(kb, "knowledge_graph", source_rows(db, kb, "structure_graph"), records)
+    return [row for row in live if row.get("scope_kwd") == "dataset"]
+
+
+async def visible_graph_sources(db: AsyncSession, kb: Knowledgebase, kind: str, user: str) -> tuple[list[Data], bool, dict[str, list[Data]]]:
+    """Bind the graph and its source rows to the same publication signature."""
+    graphs: list[Data] = list(await db.scalars(select(CompilationRow.payload).where(*scope(kb, kind)).order_by(CompilationRow.id)))
+    inputs = _group_sources(await db.scalars(_inputs(kb)), await db.scalars(_groups(kb)), kind)
+    live, grouped = _published_graphs(kb, kind, inputs, graphs)
     keys = {g["compilation_template_ids"][0] for g in live}
-    return live, len(live) != len(graphs), {key: rows for (_, key), rows in inputs.items() if key in keys}
-
-
-async def visible_graphs(db: AsyncSession, kb: Knowledgebase, kind: str) -> tuple[list[Data], bool]:
-    graphs, stale, _ = await visible_graph_sources(db, kb, kind)
-    return graphs, stale
+    sources = {key: rows for (_, key), rows in inputs.items() if key in keys}
+    # Never replace a failed publication check with an unverified graph.
+    # For templates without any publication, preview only documents whose
+    # current compiler binding the reader can still see.
+    missing = {key for _, key in inputs if key not in grouped}
+    if missing:
+        docs = await db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value))
+        selected = await db.run_sync(wiki_sources.template_bindings, kb, list(docs), {kind}, user=user)
+        allowed = {(doc, entry.template["id"]) for doc, entries in selected.items() for entry in entries}
+        for (_, key), rows in inputs.items():
+            if key in missing and (preview := [row for row in rows if (row["doc_id"], key) in allowed]):
+                sources[key] = preview
+    return live, len(live) != len(graphs), sources
 
 
 def _conflict(db: Session, kb: Knowledgebase, job: str, *, include_self: bool) -> bool:

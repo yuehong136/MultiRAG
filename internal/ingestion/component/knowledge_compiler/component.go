@@ -322,10 +322,10 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 // variantCompileKWD maps each Go variant to the compile_kwd discriminator value
 // Python writes into ES (core/advanced_rag/knowlege_compile). It is the primary
 // key that distinguishes compiled knowledge units from ordinary chunks and
-// routes retrieval-side filters (e.g. "compile_kwd": ["artifact_page"]).
+// routes retrieval-side filters (e.g. "compile_kwd": ["wiki_page"]).
 var variantCompileKWD = map[common.Variant]string{
 	common.VariantStructure:  "structure",
-	common.VariantWiki:       "artifact_page",
+	common.VariantWiki:       "wiki_page",
 	common.VariantRaptor:     "raptor",
 	common.VariantMindmap:    "mindmap",
 	common.VariantDatasetnav: "dataset_nav",
@@ -496,13 +496,13 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 		}
 
 	case common.VariantWiki:
-		// One artifact_page row per wiki page; section rows reuse the same
+		// One wiki_page row per wiki page; section rows reuse the same
 		// page-level columns so retrieval-side filters work uniformly.
 		if v := metaString(p.Meta, "slug"); v != "" {
 			if err := doc.SetExtraValue("slug_kwd", v); err != nil {
 				return err
 			}
-			if err := doc.SetExtraValue("artifact_slug_kwd", v); err != nil {
+			if err := doc.SetExtraValue("wiki_slug_kwd", v); err != nil {
 				return err
 			}
 		}
