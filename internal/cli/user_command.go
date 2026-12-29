@@ -302,25 +302,14 @@ func (c *MultiRAGClient) APIListDatasetsCommand(cmd *Command) (ResponseIf, error
 			return c.HTTPClient.RequestWithIterations("GET", "/datasets", "api", nil, nil, iterations)
 		}
 	}
-	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
+	rows, duration, err := c.listResources("dataset", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list datasets", resp, true); err != nil {
-		return nil, err
-	}
-	var result CommonResponse
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data == nil {
-		return nil, fmt.Errorf("invalid dataset list")
-	}
-	for _, row := range result.Data {
-		if row == nil {
-			return nil, fmt.Errorf("invalid dataset")
-		}
+	for _, row := range rows {
 		delete(row, "avatar")
 	}
-	result.Duration = resp.Duration
-	return &result, nil
+	return &CommonResponse{Data: rows, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListDatasetDocumentsCommand(cmd *Command) (ResponseIf, error) {
@@ -422,45 +411,6 @@ func (c *MultiRAGClient) APIRemoveTaskCommand(cmd *Command) (ResponseIf, error) 
 	}
 	result.Duration, result.Message = resp.Duration, ""
 	return &result, nil
-}
-
-func (c *MultiRAGClient) getDatasetID(datasetName string) (string, error) {
-	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
-	if err != nil {
-		return "", fmt.Errorf("failed to list datasets: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("failed to list datasets: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return "", fmt.Errorf("invalid JSON response: %w", err)
-	}
-
-	code, ok := resJSON["code"].(float64)
-	if !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return "", fmt.Errorf("failed to list datasets: %s", msg)
-	}
-
-	data, ok := resJSON["data"].([]interface{})
-	if !ok {
-		return "", fmt.Errorf("invalid response format")
-	}
-
-	for _, kb := range data {
-		if kbMap, ok := kb.(map[string]interface{}); ok {
-			if name, _ := kbMap["name"].(string); name == datasetName {
-				if id, _ := kbMap["id"].(string); id != "" {
-					return id, nil
-				}
-			}
-		}
-	}
-
-	return "", fmt.Errorf("dataset '%s' not found", datasetName)
 }
 
 // formatEmptyArray converts empty arrays to "[]" string
@@ -1674,78 +1624,36 @@ func (c *MultiRAGClient) APIListAgentsCommand(cmd *Command) (ResponseIf, error) 
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.Request("GET", "/agents", "api", nil, nil)
+	rows, duration, err := c.listResources("agent", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list agents", resp, true); err != nil {
-		return nil, err
-	}
-	var result struct {
-		Data ListAgentsResponse `json:"data"`
-	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.Canvas == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.Canvas)) {
-		return nil, fmt.Errorf("invalid agents list or total")
-	}
-	for _, row := range result.Data.Canvas {
-		if row == nil {
-			return nil, fmt.Errorf("invalid agents entry")
-		}
-	}
-	result.Data.Duration = resp.Duration
-	return &result.Data, nil
+	total := int64(len(rows))
+	return &ListAgentsResponse{Canvas: rows, Total: &total, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListChatsCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.Request("GET", "/chats", "api", nil, nil)
+	rows, duration, err := c.listResources("chat", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list chats", resp, true); err != nil {
-		return nil, err
-	}
-	var result struct {
-		Data ListChatsResponse `json:"data"`
-	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.Chats == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.Chats)) {
-		return nil, fmt.Errorf("invalid chats list or total")
-	}
-	for _, row := range result.Data.Chats {
-		if row == nil {
-			return nil, fmt.Errorf("invalid chats entry")
-		}
-	}
-	result.Data.Duration = resp.Duration
-	return &result.Data, nil
+	total := int64(len(rows))
+	return &ListChatsResponse{Chats: rows, Total: &total, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListSearchesCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.Request("GET", "/searches", "api", nil, nil)
+	rows, duration, err := c.listResources("search", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list searches", resp, true); err != nil {
-		return nil, err
-	}
-	var result struct {
-		Data ListSearchesResponse `json:"data"`
-	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.SearchApps == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.SearchApps)) {
-		return nil, fmt.Errorf("invalid searches list or total")
-	}
-	for _, row := range result.Data.SearchApps {
-		if row == nil {
-			return nil, fmt.Errorf("invalid searches entry")
-		}
-	}
-	result.Data.Duration = resp.Duration
-	return &result.Data, nil
+	total := int64(len(rows))
+	return &ListSearchesResponse{SearchApps: rows, Total: &total, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListModelInstanceTasksCommand(cmd *Command) (ResponseIf, error) {
@@ -1771,14 +1679,7 @@ func (c *MultiRAGClient) APIListMemoriesCommand(cmd *Command) (ResponseIf, error
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.RequestBounded("GET", "/memories", "api", nil, nil, 4<<20)
-	if err != nil {
-		return nil, fmt.Errorf("list memories request failed")
-	}
-	if err := checkResponse("list memories", resp, true); err != nil {
-		return nil, err
-	}
-	rows, count, err := resourceCollections["memory"].decodePage(resp.Body)
+	rows, duration, err := c.listResources("memory", "")
 	if err != nil {
 		return nil, err
 	}
@@ -1796,8 +1697,8 @@ func (c *MultiRAGClient) APIListMemoriesCommand(cmd *Command) (ResponseIf, error
 		}
 		rows[i] = item
 	}
-	total := int64(count)
-	return &ListMemoriesResponse{MemoryList: rows, TotalCount: &total, Duration: resp.Duration}, nil
+	total := int64(len(rows))
+	return &ListMemoriesResponse{MemoryList: rows, TotalCount: &total, Duration: duration}, nil
 }
 
 // ChatCompletions dispatches the parsed CHAT COMPLETIONS command to

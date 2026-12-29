@@ -13,7 +13,7 @@ import (
 
 func TestSearchOptionsParserExecuteHTTPModes(t *testing.T) {
 	const syntax = `SEARCH 'q' ON DATASETS 'a' 'b' WITH TOP_K 0 PAGE 2 PAGE_SIZE 3 SIMILARITY_THRESHOLD 0 VECTOR_SIMILARITY_WEIGHT 0 KEYWORD false USE_KG false TENANT_RERANK_ID 9007199254740993 SEARCH_ID 'saved' META_DATA_FILTER '{"method":"manual","conditions":[{"key":"serial","op":"eq","value":9007199254740993}]}' CROSS_LANGUAGES [] DOC_IDS [];`
-	const expectedJSON = `{"question":"q","dataset_ids":["a-id","b-id"],"top_k":0,"page":2,"size":3,"similarity_threshold":0,"vector_similarity_weight":0,"keyword":false,"use_kg":false,"tenant_rerank_id":9007199254740993,"search_id":"saved","meta_data_filter":{"method":"manual","conditions":[{"key":"serial","op":"eq","value":9007199254740993}]},"cross_languages":[],"doc_ids":[]}`
+	const expectedJSON = `{"question":"q","dataset_ids":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"top_k":0,"page":2,"size":3,"similarity_threshold":0,"vector_similarity_weight":0,"keyword":false,"use_kg":false,"tenant_rerank_id":9007199254740993,"search_id":"saved","meta_data_filter":{"method":"manual","conditions":[{"key":"serial","op":"eq","value":9007199254740993}]},"cross_languages":[],"doc_ids":[]}`
 	for _, mode := range []string{"normal", "native", "concurrent"} {
 		t.Run(mode, func(t *testing.T) {
 			var searches, lookups atomic.Int32
@@ -27,7 +27,7 @@ func TestSearchOptionsParserExecuteHTTPModes(t *testing.T) {
 					if r.Method != http.MethodGet {
 						t.Error("dataset lookup method", r.Method)
 					}
-					fmt.Fprint(w, `{"code":0,"data":[{"id":"a-id","name":"a"},{"id":"b-id","name":"b"}]}`)
+					fmt.Fprint(w, `{"code":0,"total_datasets":2,"data":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a"},{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"b"}]}`)
 				case "/api/v1/datasets/search":
 					searches.Add(1)
 					if r.Method != http.MethodPost {
@@ -102,7 +102,7 @@ func TestSearchOptionsOmittedAndExplicitScopeHTTP(t *testing.T) {
 			var searches atomic.Int32
 			client := batchTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/datasets" {
-					fmt.Fprint(w, `{"code":0,"data":[{"id":"a-id","name":"a"}]}`)
+					fmt.Fprint(w, `{"code":0,"total_datasets":1,"data":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a"}]}`)
 					return
 				}
 				if r.URL.Path != "/api/v1/datasets/search" {

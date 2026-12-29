@@ -816,47 +816,32 @@ func (c *CLI) DeleteAdminServerCommand(cmd *Command) (ResponseIf, error) {
 
 // A dataset name may itself look like a UUID. Only DOCUMENTS permits an ID.
 func (c *MultiRAGClient) getDatasetIDByName(reference string) (string, error) {
-	match := ""
-	for page := 1; page <= 100; page++ {
-		query := url.Values{"keywords": {reference}, "page": {fmt.Sprint(page)}, "page_size": {"100"}}
-		response, err := c.HTTPClient.RequestBounded("GET", "/datasets?"+query.Encode(), "api", nil, nil, 4*1024*1024)
-		if err != nil {
-			return "", err
-		}
-		if err := checkAuthResponse("resolve dataset", response); err != nil {
-			return "", err
-		}
-		var envelope struct {
-			Data *[]struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"data"`
-			Total *int `json:"total_datasets"`
-		}
-		if err := json.Unmarshal(response.Body, &envelope); err != nil || envelope.Data == nil {
-			return "", fmt.Errorf("invalid dataset list")
-		}
-		for _, dataset := range *envelope.Data {
-			if dataset.Name != reference {
-				continue
-			}
-			if match != "" {
-				return "", fmt.Errorf("dataset name is ambiguous; use its ID")
-			}
-			id, err := uuid.Parse(dataset.ID)
-			if err != nil || id == uuid.Nil {
-				return "", fmt.Errorf("invalid resolved dataset ID")
-			}
-			match = strings.ReplaceAll(id.String(), "-", "")
-		}
-		if len(*envelope.Data) < 100 || envelope.Total != nil && *envelope.Total <= page*100 {
-			if match == "" {
-				return "", fmt.Errorf("dataset name not found")
-			}
-			return match, nil
-		}
+	if strings.TrimSpace(reference) == "" {
+		return "", fmt.Errorf("dataset name required")
 	}
-	return "", fmt.Errorf("dataset name lookup exceeds limit; use its ID")
+	rows, _, err := c.listResources("dataset", reference)
+	if err != nil {
+		return "", err
+	}
+	match := ""
+	for _, row := range rows {
+		if row["name"] != reference {
+			continue
+		}
+		if match != "" {
+			return "", fmt.Errorf("dataset name is ambiguous; use its ID")
+		}
+		raw, _ := row["id"].(string)
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil {
+			return "", fmt.Errorf("invalid resolved dataset ID")
+		}
+		match = strings.ReplaceAll(id.String(), "-", "")
+	}
+	if match == "" {
+		return "", fmt.Errorf("dataset name not found")
+	}
+	return match, nil
 }
 
 // CommonShowCurrentCommand returns the selected connection and output settings.

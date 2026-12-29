@@ -139,7 +139,7 @@ func TestServerSwitchRoutesAuthContextAndInference(t *testing.T) {
 					}
 					fmt.Fprint(w, `{"code":0,"data":{"message":"answer"}}`)
 				} else {
-					fmt.Fprint(w, `{"code":0,"data":[]}`)
+					fmt.Fprint(w, `{"code":0,"data":[],"total_datasets":0}`)
 				}
 			default:
 				t.Error("unexpected route")

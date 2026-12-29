@@ -24,7 +24,7 @@ func TestDatasetSearchRESTContract(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/api/v1/datasets":
-					fmt.Fprint(w, `{"code":0,"data":[{"id":"a-id","name":"a"},{"id":"b-id","name":"b"}]}`)
+					fmt.Fprint(w, `{"code":0,"total_datasets":2,"data":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a"},{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"b"}]}`)
 				case "/api/v1/datasets/search":
 					searches.Add(1)
 					var body struct {
@@ -36,10 +36,10 @@ func TestDatasetSearchRESTContract(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					if r.Method != http.MethodPost || len(body.DatasetIDs) != 2 || body.DatasetIDs[0] != "a-id" || body.DatasetIDs[1] != "b-id" || body.KBID != nil || body.Question != "question" {
+					if r.Method != http.MethodPost || len(body.DatasetIDs) != 2 || body.DatasetIDs[0] != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || body.DatasetIDs[1] != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" || body.KBID != nil || body.Question != "question" {
 						t.Errorf("wrong search payload: %+v", body)
 					}
-					fmt.Fprint(w, `{"code":0,"data":{"chunks":[{"chunk_id":"chunk","doc_id":"doc","kb_id":"a-id","content_with_weight":"answer"}]}}`)
+					fmt.Fprint(w, `{"code":0,"data":{"chunks":[{"chunk_id":"chunk","doc_id":"doc","kb_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","content_with_weight":"answer"}]}}`)
 				default:
 					t.Errorf("obsolete or unknown path: %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -103,7 +103,7 @@ func TestDatasetSearchRejectsBusinessFailure(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			server := support.RegisteredHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/datasets" {
-					fmt.Fprint(w, `{"code":0,"data":[{"id":"a-id","name":"a"}]}`)
+					fmt.Fprint(w, `{"code":0,"total_datasets":1,"data":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a"}]}`)
 					return
 				}
 				fmt.Fprint(w, body)
@@ -143,7 +143,7 @@ func TestDatasetSearchSingleIterationBenchmark(t *testing.T) {
 		t.Run(test.want, func(t *testing.T) {
 			server := support.RegisteredHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/datasets" {
-					fmt.Fprint(w, `{"code":0,"data":[{"id":"a-id","name":"a"}]}`)
+					fmt.Fprint(w, `{"code":0,"total_datasets":1,"data":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a"}]}`)
 					return
 				}
 				if r.URL.Path != "/api/v1/datasets/search" {

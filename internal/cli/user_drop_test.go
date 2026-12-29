@@ -46,6 +46,8 @@ func TestDropExactResource(t *testing.T) {
 					items := []map[string]string{{"id": strings.Repeat("b", 32), tc.field: name + " copy"}, {"id": id, tc.field: name}}
 					result := map[string]any{"retcode": 0, "data": map[string]any{tc.list: items, tc.count: len(items)}}
 					if tc.kind == "dataset" {
+						delete(result, "retcode")
+						result["code"] = 0
 						result["data"] = items
 						result[tc.count] = len(items)
 					}
