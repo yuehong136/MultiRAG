@@ -635,8 +635,9 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	var calls atomic.Int32
 	modelHTTP := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Model    string
-			Messages []struct{ Role, Content string }
+			Model     string
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct{ Role, Content string }
 		}
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+key || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "gpt-4o-mini" || len(body.Messages) != 2 {
 			t.Error("compiler issued the wrong model request")
@@ -647,14 +648,21 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		if calls.Add(1) > 1 {
 			expected = compileSummary
 		}
-		if body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, expected) || strings.Contains(body.Messages[0].Content, "{cluster_content}") {
-			t.Error("tree task did not include the expected source or child summary")
+		// The model's registered output budget is independent of the tree
+		// node target. Source text must stay out of the trusted instruction.
+		system, user := body.Messages[0], body.Messages[1]
+		if system.Role != "system" || system.Content != "Write a title on the first line, then summarize in the source language in at most 512 tokens." {
+			t.Errorf("unexpected tree instruction %q %q", system.Role, system.Content)
 		}
-		if body.Messages[1].Role != "user" || !strings.Contains(body.Messages[1].Content, "give a title at the first line") {
-			t.Error("missing tree title instruction")
+		if body.MaxTokens != 1024 {
+			t.Errorf("tree request max_tokens = %d, want the registered limit 1024", body.MaxTokens)
+		}
+		prompt, paragraphs, ok := strings.Cut(user.Content, "\nParagraphs:\n")
+		if user.Role != "user" || !ok || !strings.Contains(prompt, "First line: a concise title only.") || strings.Contains(user.Content, "{cluster_content}") || strings.TrimSpace(paragraphs) != expected {
+			t.Errorf("wrong tree template or source in %q message %q, want source %q", user.Role, user.Content, expected)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{"id": "test", "model": "gpt-4o-mini", "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": compileSummary}, "finish_reason": "stop"}}, "usage": map[string]int{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string]any{"id": "test", "model": "gpt-4o-mini", "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": "\n  " + compileSummary + "  \n"}, "finish_reason": "stop"}}, "usage": map[string]int{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}); err != nil {
 			t.Error(err)
 		}
 	}))
@@ -761,12 +769,18 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	for _, r := range products {
 		id := r["id"].(string)
 		hidden := readChunk(id, true)
+		if r["kc_title"] != compileTitle || hidden["title_kwd"] != compileTitle || hidden["content_with_weight"] != compileSummary {
+			t.Fatal("wrong document title or summary", r, hidden)
+		}
 		if hidden["doc_id"] != doc || hidden["compile_kwd"] != "tree" || readChunk(id, false) != nil {
 			t.Fatal("prematurely public document product", id)
 		}
 	}
 	for _, r := range rows {
 		item := readChunk(r["id"].(string), false)
+		if r["kc_title"] != compileTitle || item["title_kwd"] != compileTitle {
+			t.Fatal("missing published title", r, item)
+		}
 		if item["doc_id"] != kb || item["compile_kwd"] != "tree" || item["q_2_vec"] == nil || item["content_with_weight"] != compileSummary || !reflect.DeepEqual(item["source_doc_ids"], []any{doc}) || !reflect.DeepEqual(item["compilation_template_ids"], []any{template}) {
 			t.Fatal("missing indexed result", item)
 		}
@@ -829,7 +843,8 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	t.Log("verified compiler, scoped HTTP models, duplicate delivery, hidden source products and visible dataset rows")
 }
 
-const compileSummary = "Compiled summary from the registered tenant model"
+const compileTitle = "Compiled summary"
+const compileSummary = compileTitle + "\nSummary from the registered tenant model"
 
 func queueCompletedTask(task entity.IngestionTask) error {
 	data, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: task.DatasetID, AttemptID: task.AttemptID})
