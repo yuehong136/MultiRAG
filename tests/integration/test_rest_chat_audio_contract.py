@@ -163,6 +163,9 @@ def test_speech_stream_and_failure_contract(rest_chat_contract: RestChatContract
     assert response.status_code == 200 and response.headers["content-type"].startswith("audio/mpeg")
     assert response.headers["cache-control"] == "no-cache" and response.headers["x-accel-buffering"] == "no"
     assert response.content == "audio:第一句|audio:第二句|".encode() and audio["tts"] == ["第一句", "第二句"]
+    # The standalone media endpoint reads caller-supplied text literally.
+    direct = ctx.request("POST", path, credential=credential, json={"text": "first<br>second a<b>c"})
+    assert direct.content == b"audio:first<br>second a<b>c|" and audio["tts"][-1] == "first<br>second a<b>c"
     partial = ctx.request("POST", path, credential=credential, json={"text": "失败。第一句！失败：第二句；失败"})
     assert partial.status_code == 200 and partial.headers["content-type"].startswith("audio/mpeg")
     assert partial.content == response.content

@@ -781,7 +781,7 @@ def test_empty_search_returns_one_answer_across_completion_protocols(rest_chat_c
         return {"total": 0, "chunks": [], "doc_aggs": []}
 
     monkeypatch.setattr(settings.retriever, "retrieval", empty_search)
-    fallback = "No matching passages."
+    fallback = '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>'
     config = {"system": "Answer from {knowledge}", "parameters": [{"key": "knowledge"}], "empty_response": fallback, "refine_multiturn": False}
     chat = ctx.create_chat(credential=credential, dataset_ids=[kb], prompt_config=config)
     chat_id = chat["id"]
