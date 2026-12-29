@@ -10,7 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // Exercise actual constructors before replacing only the SDK transport. The
@@ -21,24 +21,24 @@ func TestRuntimeUploadAdapterConstructedS3UsesConfiguredNamespace(t *testing.T) 
 		for _, prefix := range []string{"", "prefix"} {
 			t.Run(construction+"/"+prefix, func(t *testing.T) {
 				t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-				cfg := server.S3Config{
+				cfg := serverconfig.S3Config{
 					AccessKey: "owned-test", SecretKey: "owned-test", Region: "us-east-1",
 					EndpointURL: "http://storage.invalid", Bucket: "physical", PrefixPath: prefix,
 				}
 				var original *S3Storage
 				if construction == "constructor" {
-					store, err := NewS3Storage(&cfg)
+					store, err := NewS3Storage(t.Context(), cfg)
 					if err != nil {
 						t.Fatal(err)
 					}
 					original = store
 				} else {
-					factory := &StorageFactory{config: &server.StorageConfig{}}
-					if err := factory.initS3(&cfg); err != nil {
+					isolateStorage(t)
+					if err := Init(t.Context(), serverconfig.StorageConfig{Type: serverconfig.StorageS3, S3: &cfg}); err != nil {
 						t.Fatal(err)
 					}
 					var ok bool
-					original, ok = factory.GetStorage().(*S3Storage)
+					original, ok = GetStorageFactory().GetStorage().(*S3Storage)
 					if !ok {
 						t.Fatal("S3 factory returned a different storage type")
 					}
@@ -134,7 +134,7 @@ func TestRuntimeUploadAdapterConstructedS3UsesConfiguredNamespace(t *testing.T) 
 				if len(objects) != 0 {
 					t.Fatal("configured runtime Remove used a different mapping")
 				}
-				if original.bucket != originalBucket || original.prefixPath != originalPrefix || original.config != &cfg {
+				if original.bucket != originalBucket || original.prefixPath != originalPrefix || original.config != cfg {
 					t.Fatal("runtime adapter changed the ordinary S3 storage instance")
 				}
 				for _, actor := range []string{"alice-downloads", "bob-downloads"} {

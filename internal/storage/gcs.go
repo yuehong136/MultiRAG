@@ -29,33 +29,35 @@ import (
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // GCSStorage maps each logical bucket to its own prefix in the configured
 // physical bucket, matching the Python object layout.
 type GCSStorage struct {
 	client *storage.Client
-	config *server.GCSConfig
+	config serverconfig.GCSConfig
 }
 
-func NewGCSStorage(config *server.GCSConfig) (*GCSStorage, error) {
-	if config == nil || strings.TrimSpace(config.Bucket) == "" || strings.Contains(config.Bucket, "/") {
+func NewGCSStorage(ctx context.Context, cfg serverconfig.GCSConfig) (*GCSStorage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.Bucket) == "" || strings.Contains(cfg.Bucket, "/") {
 		return nil, errors.New("gcs.bucket is required")
 	}
-	cfg := *config
 	cfg.PrefixPath = strings.Trim(cfg.PrefixPath, "/")
 	if cfg.PrefixPath != "" {
 		cfg.PrefixPath += "/"
 	}
-	m := &GCSStorage{config: &cfg}
-	if err := m.connect(); err != nil {
+	m := &GCSStorage{config: cfg}
+	if err := m.connect(ctx); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-func (m *GCSStorage) connect() error {
+func (m *GCSStorage) connect(ctx context.Context) error {
 	var opts []option.ClientOption
 	if endpoint := m.config.EndpointURL; endpoint != "" {
 		u, err := url.Parse(endpoint)
@@ -69,7 +71,7 @@ func (m *GCSStorage) connect() error {
 			opts = append(opts, option.WithoutAuthentication())
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	client, err := storage.NewClient(ctx, opts...)
 	if err != nil {

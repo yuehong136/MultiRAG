@@ -7,7 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/testsupport"
 	"net"
 	"net/http"
@@ -58,11 +58,11 @@ func TestAfter7fbStorageReadinessIsReadOnly(t *testing.T) {
 			var store Storage
 			switch kind {
 			case "s3":
-				store = &S3Storage{client: client, config: &server.S3Config{Bucket: "owned-bucket"}}
+				store = &S3Storage{client: client, config: serverconfig.S3Config{Bucket: "owned-bucket"}}
 			case "oss":
 				store = &OSSStorage{client: client, bucket: "owned-bucket"}
 			case "minio":
-				store, err = NewMinioStorage(&server.MinioConfig{Host: address, User: "owned", Password: "owned-password", Bucket: "owned-bucket", Region: "us-east-1"})
+				store, err = NewMinioStorage(serverconfig.MinioConfig{Host: address, User: "owned", Password: "owned-password", Bucket: "owned-bucket", Region: "us-east-1"})
 				if err != nil {
 					t.Fatal(err)
 				}

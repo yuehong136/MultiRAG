@@ -31,7 +31,7 @@ import (
 
 	"github.com/minio/minio-go/v7"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func newTestMinioStorage(t *testing.T) *MinioStorage {
@@ -74,7 +74,7 @@ func testMinioBucket(t *testing.T, storage *MinioStorage) string {
 
 func TestNewMinioStorage(t *testing.T) {
 	storage := newTestMinioStorage(t)
-	if storage.client == nil || storage.config == nil {
+	if storage.client == nil || storage.config.Host == "" {
 		t.Fatal("MinIO client and config are required")
 	}
 }
@@ -620,9 +620,9 @@ func TestListObjectsScopedAcrossStores(t *testing.T) {
 	if err := root.Put(physical, "stage/tenant2/other", []byte("foreign")); err != nil {
 		t.Fatal(err)
 	}
-	cfg := *root.config
+	cfg := root.config
 	cfg.Bucket, cfg.PrefixPath = physical, "stage"
-	store, err := NewMinioStorage(&cfg)
+	store, err := NewMinioStorage(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,11 +634,11 @@ func TestListObjectsScopedAcrossStores(t *testing.T) {
 	if region == "" {
 		region = "us-east-1"
 	}
-	awsStore, err := NewS3Storage(&server.S3Config{AccessKey: cfg.User, SecretKey: cfg.Password, EndpointURL: endpoint, Region: region, Bucket: physical, PrefixPath: "stage", AddressingStyle: "path"})
+	awsStore, err := NewS3Storage(t.Context(), serverconfig.S3Config{AccessKey: cfg.User, SecretKey: cfg.Password, EndpointURL: endpoint, Region: region, Bucket: physical, PrefixPath: "stage", AddressingStyle: "path"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ossStore, err := NewOSSStorage(&server.OSSConfig{AccessKey: cfg.User, SecretKey: cfg.Password, EndpointURL: endpoint, Region: region, Bucket: physical, PrefixPath: "stage", AddressingStyle: "path"})
+	ossStore, err := NewOSSStorage(t.Context(), serverconfig.OSSConfig{AccessKey: cfg.User, SecretKey: cfg.Password, EndpointURL: endpoint, Region: region, Bucket: physical, PrefixPath: "stage", AddressingStyle: "path"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,6 +646,77 @@ func TestListObjectsScopedAcrossStores(t *testing.T) {
 		names, err := s.ListObjects("tenant")
 		if err != nil || len(names) != 1 || names[0] != "folder/key" {
 			t.Fatalf("%T names %v err %v", s, names, err)
+		}
+	}
+}
+
+func TestRuntimeUploadStorageSnapshotsPreserveOwners(t *testing.T) {
+	root := newTestMinioStorage(t)
+	endpoint := "http://" + root.config.Host
+	if root.config.Secure {
+		endpoint = "https://" + root.config.Host
+	}
+	region := root.config.Region
+	if region == "" {
+		region = "us-east-1"
+	}
+	for _, kind := range []serverconfig.StorageType{serverconfig.StorageMinio, serverconfig.StorageOSS, serverconfig.StorageS3} {
+		for _, prefix := range []string{"", "stage"} {
+			t.Run(string(kind)+"/"+prefix, func(t *testing.T) {
+				isolateStorage(t)
+				bucket := testMinioBucket(t, root)
+				if err := root.client.MakeBucket(t.Context(), bucket, minio.MakeBucketOptions{Region: region}); err != nil {
+					t.Fatal(err)
+				}
+				local := root.config
+				local.Bucket, local.PrefixPath = bucket, prefix
+				cfg := serverconfig.StorageConfig{
+					Type: kind, Minio: &local,
+					S3: &serverconfig.S3Config{
+						AccessKey: local.User, SecretKey: local.Password, Region: region,
+						EndpointURL: endpoint, AddressingStyle: "path", Bucket: bucket, PrefixPath: prefix,
+					},
+					OSS: &serverconfig.OSSConfig{
+						AccessKey: local.User, SecretKey: local.Password, Region: region,
+						EndpointURL: endpoint, AddressingStyle: "path", Bucket: bucket, PrefixPath: prefix,
+					},
+				}
+				if err := Init(t.Context(), cfg); err != nil {
+					t.Fatal(err)
+				}
+				cfg.S3.PrefixPath, cfg.OSS.PrefixPath, cfg.Minio.PrefixPath = "changed", "changed", "changed"
+				uploads := ForRuntimeUploads(GetStorageFactory().GetStorage())
+				const key = "shared-id"
+				for _, actor := range []string{"alice-downloads", "bob-downloads"} {
+					if err := uploads.Put(actor, key, []byte(actor)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				path := func(actor string) string {
+					if prefix != "" {
+						return prefix + "/" + actor + "/" + key
+					}
+					return actor + "/" + key
+				}
+				// Read the physical namespace independently of the configured client.
+				data, err := root.GetContext(t.Context(), bucket, path("alice-downloads"))
+				if err != nil || string(data) != "alice-downloads" {
+					t.Fatalf("first object %q, %v", data, err)
+				}
+				if err := uploads.Remove("alice-downloads", key); err != nil {
+					t.Fatal(err)
+				}
+				if exists, err := root.ObjectExistsContext(t.Context(), bucket, path("alice-downloads")); exists || err != nil {
+					t.Fatalf("first object remains: %t, %v", exists, err)
+				}
+				data, err = root.GetContext(t.Context(), bucket, path("bob-downloads"))
+				if err != nil || string(data) != "bob-downloads" {
+					t.Fatalf("other owner's object %q, %v", data, err)
+				}
+				if err := uploads.Remove("bob-downloads", key); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
 	}
 }

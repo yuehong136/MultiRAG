@@ -13,7 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestRuntimeUploadAdapterRetainsActorForEntireObjectLifecycle(t *testing.T) {
@@ -72,7 +72,7 @@ func TestRuntimeUploadAdapterRetainsActorForEntireObjectLifecycle(t *testing.T) 
 				})
 				var original Storage
 				if kind == "s3" {
-					original = &S3Storage{client: client, bucket: "physical", prefixPath: prefix}
+					original = &S3Storage{client: client, bucket: "physical", prefixPath: prefix, config: serverconfig.S3Config{Bucket: "physical", PrefixPath: prefix}}
 				} else {
 					original = &OSSStorage{client: client, bucket: "physical", prefixPath: prefix}
 				}
@@ -145,7 +145,7 @@ func TestRuntimeUploadAdapterRetainsActorForEntireObjectLifecycle(t *testing.T) 
 func TestRuntimeUploadAdapterLeavesNamespacePreservingStoresUnchanged(t *testing.T) {
 	for name, store := range map[string]Storage{
 		"nil": nil, "minio": &MinioStorage{bucket: "physical"}, "s3-bucket-per-actor": &S3Storage{},
-		"s3-prefix": &S3Storage{bucket: "physical", prefixPath: "prefix"}, "oss-bucket-per-actor": &OSSStorage{},
+		"s3-prefix": &S3Storage{bucket: "physical", prefixPath: "prefix", config: serverconfig.S3Config{Bucket: "physical", PrefixPath: "prefix"}}, "oss-bucket-per-actor": &OSSStorage{},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if ForRuntimeUploads(store) != store {
@@ -153,7 +153,7 @@ func TestRuntimeUploadAdapterLeavesNamespacePreservingStoresUnchanged(t *testing
 			}
 		})
 	}
-	s3Store := &S3Storage{bucket: "physical"}
+	s3Store := &S3Storage{bucket: "physical", config: serverconfig.S3Config{Bucket: "physical"}}
 	ossStore := &OSSStorage{bucket: "physical", prefixPath: "prefix"}
 	ForRuntimeUploads(s3Store)
 	ForRuntimeUploads(ossStore)
@@ -176,8 +176,9 @@ func TestRuntimeUploadAdapterS3ConfigurationSnapshotHonorsExplicitEmptyValues(t 
 		{"both-empty", "", ""},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
-			configuration := server.S3Config{Bucket: entry.bucket, PrefixPath: entry.prefix}
-			original := &S3Storage{bucket: "cached-bucket", prefixPath: "cached-prefix", config: &configuration}
+			configuration := serverconfig.S3Config{Bucket: entry.bucket, PrefixPath: entry.prefix}
+			initial := configuration
+			original := &S3Storage{bucket: "cached-bucket", prefixPath: "cached-prefix", config: configuration}
 			runtime := ForRuntimeUploads(original)
 			var snapshot *S3Storage
 			if wrapped, ok := runtime.(*runtimeUploadStorage); ok {
@@ -185,15 +186,19 @@ func TestRuntimeUploadAdapterS3ConfigurationSnapshotHonorsExplicitEmptyValues(t 
 			} else {
 				snapshot = runtime.(*S3Storage)
 			}
-			if snapshot == original || snapshot.config == original.config || snapshot.bucket != entry.bucket || snapshot.prefixPath != entry.prefix {
+			if snapshot == original || snapshot.config != original.config || snapshot.bucket != entry.bucket || snapshot.prefixPath != entry.prefix {
 				t.Fatal("runtime resolver did not snapshot authoritative S3 configuration")
 			}
 			configuration.Bucket, configuration.PrefixPath = "later-bucket", "later-prefix"
 			if snapshot.config.Bucket != entry.bucket || snapshot.config.PrefixPath != entry.prefix || snapshot.bucket != entry.bucket || snapshot.prefixPath != entry.prefix {
 				t.Fatal("caller configuration mutation changed the runtime snapshot")
 			}
-			if original.bucket != "cached-bucket" || original.prefixPath != "cached-prefix" || original.config != &configuration {
+			if original.bucket != "cached-bucket" || original.prefixPath != "cached-prefix" || original.config != initial {
 				t.Fatal("runtime snapshot changed the ordinary storage instance")
+			}
+			original.config = configuration
+			if snapshot.config != initial {
+				t.Fatal("runtime uploads still depend on the source instance")
 			}
 		})
 	}

@@ -14,7 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/minio/minio-go/v7"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 type contextReadBody struct {
@@ -63,7 +63,7 @@ func TestStorageContextReadCancellationClosesBody(t *testing.T) {
 					}
 					store = &MinioStorage{client: client, bucket: "physical", prefixPath: prefix}
 				case "s3":
-					store = &S3Storage{client: awsClient, config: &server.S3Config{Bucket: "physical", PrefixPath: prefix}}
+					store = &S3Storage{client: awsClient, config: serverconfig.S3Config{Bucket: "physical", PrefixPath: prefix}}
 				case "oss":
 					store = &OSSStorage{client: awsClient, bucket: "physical", prefixPath: prefix}
 				}

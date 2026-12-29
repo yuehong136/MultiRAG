@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // Test the actual cloud storage client and factory against a controlled JSON
@@ -119,22 +119,27 @@ func TestGCSFactoryObjectLifecycle(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("gcs:\n  bucket: ignored\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.Init(cfg); err != nil {
+	snapshot, err := serverconfig.Load(cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InitStorageFactory(); err != nil {
+	section := snapshot.StorageEngine()
+	isolateStorage(t)
+	if err := Init(t.Context(), section); err != nil {
 		t.Fatal(err)
 	}
-	defer CloseStorage()
-	store := GetStorageFactory().GetStorage()
-	if !store.Health() || Readiness(t.Context()) != nil || GetStorageFactory().GetStorageType() != StorageGCS {
+	store, ok := GetStorageFactory().GetStorage().(*GCSStorage)
+	if !ok || !store.Health() || Readiness(t.Context()) != nil {
 		t.Fatal("factory readiness")
 	}
-	duplicate, err := GetStorageFactory().Create(StorageGCS)
+	duplicate, err := NewGCSStorage(t.Context(), *section.GCS)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer duplicate.Close()
+	if duplicate == store || section.GCS.PrefixPath != "/stage/" || store.config.PrefixPath != "stage/" {
+		t.Fatal("GCS initialization must normalize an independent copy")
+	}
 	if err = store.Put("tenant", "folder/same", []byte("payload")); err != nil {
 		t.Fatal(err)
 	}
@@ -158,13 +163,12 @@ func TestGCSFactoryObjectLifecycle(t *testing.T) {
 	if _, err = store.Get("tenant", "moved"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	concrete := store.(*GCSStorage)
-	if _, err = concrete.ObjectExistsContext(t.Context(), "tenant", "denied"); err == nil {
+	if _, err = store.ObjectExistsContext(t.Context(), "tenant", "denied"); err == nil {
 		t.Fatal("403 treated as absent")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err = concrete.RemoveContext(ctx, "tenant2", "same"); err == nil {
+	if err = store.RemoveContext(ctx, "tenant2", "same"); err == nil {
 		t.Fatal("canceled delete")
 	}
 	mu.Lock()

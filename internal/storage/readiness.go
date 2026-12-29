@@ -40,7 +40,7 @@ func readinessFor(ctx context.Context, store Storage) error {
 		return err
 	case *S3Storage:
 		bucket := s.bucket
-		if bucket == "" && s.config != nil {
+		if bucket == "" {
 			bucket = s.config.Bucket
 		}
 		if s.client == nil {
