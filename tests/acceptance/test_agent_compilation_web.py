@@ -194,3 +194,107 @@ def test_compilation_editor_and_mixed_catalog(tmp_path: Path) -> None:
             api.session.close()
             report.contact_sheets()
             report.save()
+
+
+def _compiler_canvas(env: dict[str, Any]) -> str:
+    canvas_id = seed_agent(env, title=f"Research files {uuid4().hex[:8]}", category="dataflow_canvas")
+    params = {"llm_id": "", "compilation_template_group_ids": [], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+    node = "Compiler:notes"
+    with Session(env["engine"]) as db:
+        canvas = db.get(UserCanvas, canvas_id)
+        assert canvas is not None
+        canvas.dsl = {
+            "components": {
+                "File": {"obj": {"component_name": "File", "params": {}}, "downstream": [node], "upstream": []},
+                node: {"obj": {"component_name": "Compiler", "params": params}, "downstream": [], "upstream": ["File"]},
+            },
+            "graph": {
+                "nodes": [
+                    {"id": "File", "type": "beginNode", "data": {"label": "File", "name": "File", "form": {}}, "position": {"x": 50, "y": 50}},
+                    {"id": node, "type": "contextNode", "data": {"label": "Compiler", "name": "Study notes", "form": params}, "position": {"x": 370, "y": 50}},
+                ],
+                "edges": [{"id": "file-notes", "source": "File", "target": node, "sourceHandle": "start", "targetHandle": "end"}],
+            },
+            "path": [],
+        }
+        db.commit()
+    return canvas_id
+
+
+def _create_in_canvas(page: Page, view: WebAcceptance, env: dict[str, Any], canvas_id: str, theme: str, size: tuple[int, int]) -> None:
+    wide = theme == "light"
+    title = f"Notes {theme}"
+    route = f"/agent/{canvas_id}"
+    view._navigate(page, route)
+    page.locator('[data-id="Compiler:notes"]').click()
+    create = page.get_by_role("button", name="New template group" if wide else "新建模板组", exact=True)
+    create.focus()
+    create.press("Enter")
+    dialog = page.get_by_role("dialog").filter(has=page.locator('input[id$="-groupName"]'))
+    expect(dialog).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    expect(create).to_be_focused()
+    create.click()
+    expect(dialog).to_be_visible()
+    dialog.locator('input[id$="-groupName"]').fill(title)
+    dialog.locator('form button[type="submit"]').click()
+    editor = page.get_by_role("dialog").filter(has=page.locator("form:has([aria-current=step])"))
+    expect(editor.get_by_role("checkbox", name="Wiki", exact=True)).to_have_count(0)
+    editor.get_by_role("checkbox").first.click()
+    expect(editor.locator('form button[type="submit"]')).to_be_enabled()
+    assert editor.evaluate("(node) => node.scrollWidth <= node.clientWidth + 1")
+    view._screenshot(page, "in-canvas", theme, size, status="File templates in the active compiler")
+    with page.expect_response(lambda item: item.request.method == "POST" and urlsplit(item.url).path == GROUP_PATH) as response:
+        editor.locator('form button[type="submit"]').click()
+    key = response.value.json()["data"]["id"]
+    assert _read(env, key)
+    expect(editor).not_to_be_visible()
+    expect(create).to_be_focused()
+    expect(page.get_by_role("combobox").filter(has_text=title)).to_be_visible()
+    assert urlsplit(page.url).path == route
+    view._screenshot(page, "selected", theme, size, status="Created group selected without leaving the canvas")
+    with Session(env["engine"]) as db:
+        saved = db.get(UserCanvas, canvas_id)
+        assert saved is not None
+        assert saved.dsl["components"]["Compiler:notes"]["obj"]["params"]["compilation_template_group_ids"] == []
+    if wide:
+        with page.expect_response(lambda item: item.request.method == "PUT" and urlsplit(item.url).path.endswith("/agents/" + canvas_id)) as update:
+            page.get_by_role("button", name="Save", exact=True).first.click()
+        receipt = update.value.json()
+        assert update.value.status == 200 and receipt["retcode"] == 0 and receipt["data"]["update_time"] > 0
+        with Session(env["engine"]) as db:
+            saved = db.get(UserCanvas, canvas_id)
+            assert saved is not None
+            params = saved.dsl["components"]["Compiler:notes"]["obj"]["params"]
+            assert params["compilation_template_group_ids"] == [key]
+            assert "compilation_template_group_id" not in params
+
+
+def test_create_file_group_inside_pipeline(tmp_path: Path) -> None:
+    evidence = Path(os.environ.get("AGENT_RELEASE_EVIDENCE", str(tmp_path))) / "compiler-groups"
+    report = Evidence(evidence, mode="full")
+    with scratch_database(tmp_path) as engine, tags_http_api(engine, evidence) as env:
+        api = ProductAPI(env["base"], env["jwts"][0], uuid4().hex)
+        report.secrets.extend(env["jwts"])
+        try:
+            with product_web_server(env["base"], report) as web, sync_playwright() as playwright, playwright.chromium.launch(headless=True) as browser:
+                view = WebAcceptance(api, report, web, lambda: None)
+                for theme, size, locale in [("light", (1440, 960), "en-US"), ("dark", (390, 844), "zh-CN")]:
+                    errors: list[str] = []
+                    canvas_id = _compiler_canvas(env)
+                    with view._context(browser, theme, size, errors) as context:
+                        context.add_init_script(f"localStorage.setItem('i18n_language', '{locale}');")
+                        context.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, content_type="text/css", body=""))
+                        page = context.new_page()
+                        view._observe(page, errors, [])
+                        try:
+                            _create_in_canvas(page, view, env, canvas_id, theme, size)
+                        except Exception:
+                            view._screenshot(page, "failure", theme, size, status="Failed")
+                            raise
+            report.completed = True
+        finally:
+            api.session.close()
+            report.contact_sheets()
+            report.save()
