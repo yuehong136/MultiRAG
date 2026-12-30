@@ -126,6 +126,34 @@ async def test_manifest_scope_is_rechecked_after_native_page_hydration(monkeypat
     assert len(turn.calls) == 1
 
 
+async def test_wiki_combines_published_body_and_dense_ranks_then_refreshes_sources() -> None:
+    class Embedding:
+        def encode_queries(self, query: str) -> tuple[list[float], int]:
+            assert query == "harbor"
+            return [1.0, 0.0], 1
+
+    rows = [published(f"unrelated-{i}", "wiki_page", content_with_weight="other", source_chunk_ids=["edge"]) for i in range(80)]
+    rows += [
+        published("draft", "wiki_page_draft", content_with_weight="harbor", q_2_vec=[1.0, 0.0], source_chunk_ids=["edge"]),
+        published("private", "wiki_page", content_with_weight="harbor", q_2_vec=[1.0, 0.0], source_doc_ids=["book", "foreign"], source_chunk_ids=["edge"]),
+        published("body", "wiki_page", content_with_weight="the harbor area", source_chunk_ids=["next"]),
+        published("semantic", "wiki_page", content_with_weight="pier", q_2_vec=[1.0, 0.0], source_chunk_ids=["far"]),
+        published("both", "wiki_page", title_kwd="Harbor", q_2_vec=[0.9, 0.1], source_chunk_ids=["origin"]),
+    ]
+    turn = Turn(rows, docs=["book"], embedding=Embedding())
+    hits = await wiki_query(turn.tools, "harbor")
+    assert [c["chunk_id"] for c in hits["chunks"]] == ["origin", "far", "next"]
+    assert all(c["content_with_weight"] == turn.texts[c["chunk_id"]] for c in hits["chunks"])
+    assert all(call["must_not"] == {"exists": "compile_kwd"} for call in turn.calls)
+    turn.texts.clear()
+    assert not (await wiki_query(turn.tools, "harbor"))["chunks"]
+    assert len(turn.calls) == 6
+
+    lexical = Turn(rows, docs=["book"])
+    assert [c["chunk_id"] for c in (await wiki_query(lexical.tools, "harbor"))["chunks"]] == ["origin", "next"]
+    assert not (await wiki_query(lexical.tools, "harbor", "unrelated keyword"))["chunks"]
+
+
 async def test_cache_cannot_broaden_a_source_request_or_accept_unrequested_chunks() -> None:
     turn = Turn([])
     for ids in ([], ["origin"], ["next"], ["origin", "origin"]):

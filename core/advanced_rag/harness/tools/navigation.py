@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import batched
 
 from common.asyncio_utils import finish_owned_work
+from common.wiki_search import rank_wiki_pages
 from core.advanced_rag.knowlege_compile.dataset_nav import navigation_groups, search_dataset_nav
 from core.advanced_rag.knowlege_compile.structure import _struct_graph_entity, _struct_graph_relation
 from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
@@ -234,6 +237,46 @@ def _aggregate_sources(row: Row) -> dict[str, list[str]]:
     return documents
 
 
+def _validated_documents(tools: RAGTools, index: CompilationIndex, manifest: Row, row: Row) -> list[str]:
+    kb_id = index.kb_id
+    if row.get("kb_id", kb_id) != kb_id or row.get("tenant_id", index.tenant_id) != index.tenant_id or row["id"] != manifest["id"] or _scope(row) != _scope(manifest):
+        raise PermissionError("Invalid compilation binding")
+    if any(row.get(k) != manifest.get(k) for k in ("scope_kwd", "knowledge_graph_kwd", "compilation_template_kind_kwd")):
+        raise PermissionError("Invalid compilation projection")
+    docs = _ids(row.get("source_doc_ids", row.get("doc_ids_kwd", [row.get("doc_id")])))
+    if not docs or (tools.doc_ids is not None and not set(docs).issubset(tools.doc_ids)):
+        return []
+    return docs
+
+
+def _wiki_sources(tools: RAGTools, index: CompilationIndex, rows: list[Row], query: str, vector: list[float]) -> list[_Sources]:
+    # Only immutable page rows participate. Hydrate in batches so a lexical
+    # match after the first vector window can still win, even without an encoder.
+    sources: dict[str, _Sources] = {}
+
+    def pages() -> Iterator[Row]:
+        for group in batched(rows, 64):
+            for manifest, row in zip(group, index.read(list(group)), strict=True):
+                docs = _validated_documents(tools, index, manifest, row)
+                if not docs:
+                    continue
+                ids = _ids(row.get("source_chunk_ids")) if "source_chunk_ids" in row else None
+                if ids == []:
+                    continue
+                sources[row["id"]] = _Sources(index.kb_id, docs, ids[:24] if ids else None)
+                yield row
+
+    lexical = rank_wiki_pages(pages(), query, key="id", include_body=True)
+    eligible = [row for row in rows if row["id"] in sources]
+    dense = [row["id"] for row in index.rank(eligible, vector, 12)] if vector and eligible else []
+    # Reciprocal rank fusion avoids comparing BM25 and cosine scores directly.
+    scores: dict[str, float] = defaultdict(float)
+    for ranking in (lexical, dense):
+        for rank, key in enumerate(ranking[:12], 1):
+            scores[key] += 1 / (60 + rank)
+    return [sources[key] for key in sorted(scores, key=lambda k: -scores[k])[:12]]
+
+
 def _resolve_sources(tools: RAGTools, index: CompilationIndex, rows: list[Row], terms: list[str], vector: list[float], name: str) -> list[_Sources]:
     graph = name == "graph_explore"
     direct = name == "direct"
@@ -245,12 +288,8 @@ def _resolve_sources(tools: RAGTools, index: CompilationIndex, rows: list[Row], 
     anchored: set[str] = set()
     batch: list[_Sources] = []
     for manifest, row in zip(sample, index.read(sample), strict=True):
-        if row.get("kb_id", kb_id) != kb_id or row.get("tenant_id", index.tenant_id) != index.tenant_id or row["id"] != manifest["id"] or _scope(row) != _scope(manifest):
-            raise PermissionError("Invalid compilation binding")
-        if any(row.get(k) != manifest.get(k) for k in ("scope_kwd", "knowledge_graph_kwd", "compilation_template_kind_kwd")):
-            raise PermissionError("Invalid compilation projection")
-        docs = _ids(row.get("source_doc_ids", row.get("doc_ids_kwd", [row.get("doc_id")])))
-        if not docs or (tools.doc_ids is not None and not set(docs).issubset(tools.doc_ids)):
+        docs = _validated_documents(tools, index, manifest, row)
+        if not docs:
             continue
         dense = row["id"] in ranked
         kind = row["compile_kwd"]
@@ -311,7 +350,10 @@ def _source_documents(tools: RAGTools, name: str, query: str) -> list[_Sources]:
         if tools.embed_mdl is not None and not vector:
             encoded, _ = tools.embed_mdl.encode_queries(query)
             vector = [float(v) for v in encoded]
-        sources.extend(_resolve_sources(tools, index, rows, terms, vector, name))
+        if name == "wiki_query":
+            sources.extend(_wiki_sources(tools, index, rows, query, vector))
+        else:
+            sources.extend(_resolve_sources(tools, index, rows, terms, vector, name))
     return sources
 
 
@@ -465,7 +507,7 @@ async def navigate(tools: RAGTools, name: str, query: str, keywords: str = "") -
     sources = await finish_owned_work(asyncio.to_thread(_source_documents, tools, name, effective_query))
     result: Row = {"chunks": [], "doc_aggs": [], "total": 0}
     for source in sources:
-        found = _narrow_result(await tools.lookup(effective_query, kb=source.kb, docs=source.docs, chunk_ids=source.ids), keywords)
+        found = _narrow_result(await tools.lookup(effective_query, kb=source.kb, docs=source.docs, chunk_ids=source.ids, refresh_sources=name == "wiki_query"), keywords)
         if source.outline and found["chunks"]:
             found = await source.outline.refine(tools, effective_query, found)
         tools.merge(result, found)
