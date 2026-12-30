@@ -565,7 +565,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_0"
+                            "name": "Outline research"
                         },
                         "dragging": false,
                         "id": "Tool:SharpPensBurn",
@@ -679,7 +679,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_1"
+                            "name": "Body research"
                         },
                         "dragging": false,
                         "id": "Tool:WickedDeerHeal",
