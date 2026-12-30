@@ -578,6 +578,8 @@ class GreenPT(OpenAIAPICompatible):
 
     def _metadata(self, model: dict[str, Any]) -> ModelMetadata | None:
         name = identifier(model.get("id"))
+        if "@" in name:
+            raise DiscoveryError("Invalid GreenPT model identity")
         if name in {"green-s", "green-s-pro"}:
             return ModelMetadata(name, ["speech2text"], 0, display_name=name)
         if "ocr" in name.lower():

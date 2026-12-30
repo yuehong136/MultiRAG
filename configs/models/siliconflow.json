@@ -91,7 +91,8 @@
       "name": "Qwen/Qwen3.5-4B",
       "max_tokens": 262144,
       "model_types": [
-        "chat"
+        "chat",
+        "vision"
       ],
       "tools": {
         "support": true

@@ -410,6 +410,7 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
             "Fish Audio": "FishAudio",
             "Jina": "Jina",
             "Tongyi-Qianwen": "TongyiQianwen",
+            "Gemini": "Gemini",
             "OpenRouter": "OpenRouter",
             "aimlapi.com": "AIMLAPI",
             "OpenAI-API-Compatible": "OpenAIAPICompatible",
