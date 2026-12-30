@@ -44,12 +44,10 @@ def test_superuser_probes_models_under_the_initialized_tenant(monkeypatch: pytes
     monkeypatch.setattr(init_data.UserService, "query_user_onlywith_email", lambda *_: None)
     monkeypatch.setattr(init_data.UserService, "save", MagicMock())
     monkeypatch.setattr(user_account_service, "initialize_user_tenant", lambda *_: SimpleNamespace(to_dict=lambda: tenant))
-    find_model = MagicMock()
-    chat = SimpleNamespace(async_chat=AsyncMock(return_value="ready"))
-    embedding = SimpleNamespace(encode=MagicMock(return_value=([0.0], 1)))
-    make_bundle = MagicMock(side_effect=[chat, embedding])
+    find_model = MagicMock(side_effect=lambda _db, _tenant, _kind, name: {"llm_factory": "Vendor", "llm_name": name, "api_key": "key", "api_base": None, "max_tokens": 100})
+    verify = AsyncMock(return_value={"verified": True})
     monkeypatch.setattr(init_data, "get_model_config_by_type_and_name", find_model)
-    monkeypatch.setattr(init_data, "LLMBundle", make_bundle)
+    monkeypatch.setattr(init_data, "verify_model", verify)
 
     init_data.init_superuser(db, email="bootstrap@example.test", password="fixture-password")
 
@@ -58,6 +56,5 @@ def test_superuser_probes_models_under_the_initialized_tenant(monkeypatch: pytes
         ("startup-tenant", "chat", "configured-chat"),
         ("startup-tenant", "embedding", "configured-embedding"),
     ]
-    assert [call.args[1] for call in make_bundle.call_args_list] == ["startup-tenant", "startup-tenant"]
-    chat.async_chat.assert_awaited_once()
-    embedding.encode.assert_called_once()
+    assert [call.args[:3] for call in verify.await_args_list] == [("Vendor", "key", "")] * 2
+    assert sorted((call.args[3].model_name, call.args[3].model_types) for call in verify.await_args_list) == [("configured-chat", ["chat"]), ("configured-embedding", ["embedding"])]
