@@ -5,7 +5,6 @@ from collections import Counter
 from typing import Any
 
 import pytest
-import uvicorn  # noqa: F401 -- initialize before legacy Canvas asyncio compatibility
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 

@@ -428,8 +428,5 @@ class Browser(ComponentBase):
                 self.set_output("downloaded_files", files)
         return self.output()
 
-    def _invoke(self, **kwargs: Any) -> dict[str, Any]:
-        return asyncio.run(self._invoke_async(**kwargs))
-
     def thoughts(self) -> str:
         return "Planning and executing browser actions..."

@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import uvicorn  # noqa: F401 -- initialize before legacy Canvas asyncio compatibility
 from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 

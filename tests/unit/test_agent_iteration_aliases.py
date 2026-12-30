@@ -106,7 +106,7 @@ async def test_message_keeps_falsy_values_and_literal_backslashes(monkeypatch: p
     message = canvas.get_component_obj("Message:child")
     monkeypatch.setattr(message, "_save_to_memory", AsyncMock())
     try:
-        message._invoke()
+        await message._invoke_async()
         result = message.output("content")
         if isinstance(result, partial):
             result = "".join([part async for part in result()])
@@ -115,7 +115,7 @@ async def test_message_keeps_falsy_values_and_literal_backslashes(monkeypatch: p
         canvas._thread_pool.shutdown(wait=True)
 
 
-def test_string_transform_merge_isolated_and_split_preserves_empty_input() -> None:
+async def test_string_transform_merge_isolated_and_split_preserves_empty_input() -> None:
     canvas = _canvas([0])
     param = StringTransformParam()
     param.method = "merge"
@@ -125,13 +125,13 @@ def test_string_transform_merge_isolated_and_split_preserves_empty_input() -> No
     canvas.globals.update({"env.zero": 0, "env.false": False, "env.none": None, "env.path": r"C:\10\report"})
     try:
         kwargs = {"env.zero": 0, "env.false": False}
-        transform._merge(kwargs)
+        await transform._merge(kwargs)
         assert kwargs == {"env.zero": 0, "env.false": False}
         assert transform.output("result") == r"0|false||C:\10\report"
-        transform._merge()
+        await transform._merge()
         assert transform.output("result") == r"0|false||C:\10\report"
         canvas.globals["env.zero"] = 7
-        transform._merge()
+        await transform._merge()
         assert transform.output("result") == r"7|false||C:\10\report"
         param.split_ref = "env.path"
         transform._split("")
@@ -152,7 +152,7 @@ def test_string_transform_merge_isolated_and_split_preserves_empty_input() -> No
         ("{% if sys_query %}{{ sys.query }}|{env.answer}|{{ env_answer | upper }}{% endif %}", "env_answer / {env.answer}|done|DONE"),
     ],
 )
-def test_template_references_preserve_jinja_and_literal_values(monkeypatch: pytest.MonkeyPatch, component: str, template: str, expected: str) -> None:
+async def test_template_references_preserve_jinja_and_literal_values(monkeypatch: pytest.MonkeyPatch, component: str, template: str, expected: str) -> None:
     canvas = _canvas(["value"], template, stream=False)
     canvas.globals.update({"sys.query": "env_answer / {env.answer}", "env.answer": "done"})
     canvas.get_component_obj("IterationItem:outer")._invoke()
@@ -160,7 +160,7 @@ def test_template_references_preserve_jinja_and_literal_values(monkeypatch: pyte
         if component == "message":
             node = canvas.get_component_obj("Message:child")
             monkeypatch.setattr(node, "_save_to_memory", AsyncMock())
-            node._invoke()
+            await node._invoke_async()
             actual = node.output("content")
         else:
             param = StringTransformParam()
@@ -168,7 +168,7 @@ def test_template_references_preserve_jinja_and_literal_values(monkeypatch: pyte
             param.script = template
             node = StringTransform(canvas, "StringTransform:child", param)
             canvas.components[node._id] = {"obj": node, "parent_id": "Iteration:outer"}
-            node._merge()
+            await node._merge()
             actual = node.output("result")
         assert actual == expected
     finally:

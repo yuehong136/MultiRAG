@@ -95,7 +95,7 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
     from agent.component.base import ComponentBase
     from api.run_platform import progress, sending, turns, worker
 
-    invoke, invoke_async = ComponentBase.invoke, ComponentBase.invoke_async
+    invoke_async = ComponentBase.invoke_async
     boundary, advance, finish, execute = progress.PostgresJournal.boundary, worker.advance, worker.finish, worker.execute
     turn, perform, permit = turns.TurnJournal.turn, turns.TurnJournal.perform, sending.Sending._permit
     sending.RECONCILE, turns.OBSERVE = faults.reconcile or sending.RECONCILE, faults.observe or turns.OBSERVE
@@ -120,12 +120,8 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
                 time.sleep(0.05)
         return random.uniform(0, faults.slow)
 
-    def hooked(self: ComponentBase, **kwargs: Any) -> Any:
-        time.sleep(node(self))
-        return invoke(self, **kwargs)
-
-    async def hooked_async(self: ComponentBase, **kwargs: Any) -> Any:
-        await asyncio.sleep(node(self))
+    async def hooked(self: ComponentBase, **kwargs: Any) -> Any:
+        await asyncio.sleep(await asyncio.get_running_loop().run_in_executor(self.executor, node, self))
         return await invoke_async(self, **kwargs)
 
     async def saving(self: Any, step: int, document: str) -> None:
@@ -170,8 +166,7 @@ def _install(folder: Path, name: str, faults: Faults) -> None:
             await reach("ended", job.held.run_id)
         return result
 
-    ComponentBase.invoke = hooked
-    ComponentBase.invoke_async = hooked_async
+    ComponentBase.invoke_async = hooked  # type: ignore[method-assign]
     progress.PostgresJournal.boundary = saving
     turns.TurnJournal.turn, turns.TurnJournal.perform, sending.Sending._permit = keeping, performing, permitting  # type: ignore[method-assign]
     for attribute, value in {"advance": advancing, "finish": finishing, "execute": executing}.items():

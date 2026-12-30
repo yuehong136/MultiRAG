@@ -29,7 +29,6 @@ from sqlalchemy.pool import NullPool
 from api.db.db_models import Tenant, User, UserTenant, get_async_db
 from tests.support.database import scratch_database
 from tests.support.resource_journal import ResourceJournal
-from tests.support.uvicorn_runtime import run_server
 from tests.support.web_consumer import pinned_web_checkout, private_consumer_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,7 +128,7 @@ def after5e_consumer_http(request: pytest.FixtureRequest, postgres_service: None
                     break
             assert listener is not None, "No owned consumer HTTP listener available"
             server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error", access_log=False))
-            thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, name="after5e-http-" + journal.run_id)
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, name="after5e-http-" + journal.run_id)
 
             def stop() -> None:
                 server.should_exit = True

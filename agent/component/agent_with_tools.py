@@ -322,10 +322,6 @@ class Agent(LLM, ToolBase):
             res.update(cpn.get_input_form())
         return res
 
-    def _invoke(self, **kwargs):
-        """同步版本 - 内部调用异步版本"""
-        return asyncio.run(self._invoke_async(**kwargs))
-
     async def invoke_async(self, **kwargs: Any) -> Any:
         if self._child_lock is None:
             return await super().invoke_async(**kwargs)

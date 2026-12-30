@@ -123,14 +123,14 @@ def test_initial_query_only_populates_begin_fields(runtime: list[Canvas]) -> Non
     begin = canvas.get_component_obj("begin")
     form = canvas.get_component_obj("UserFillUp:first")
     canvas.globals["sys.query"] = "request"
-    begin.invoke(inputs={})
+    asyncio.run(begin.invoke_async(inputs={}))
     assert begin.output("question") == "request"
-    form.invoke()
+    asyncio.run(form.invoke_async())
     assert "approval" not in form.output() and form.get_input_value("approval") is None
     canvas.globals["sys.query"] = {"question": {"value": False}, "ignored": "other"}
-    begin.invoke(inputs={})
+    asyncio.run(begin.invoke_async(inputs={}))
     assert begin.output("question") is False and "ignored" not in begin.get_input_elements()
-    begin.invoke(inputs={"question": {"value": "explicit"}})
+    asyncio.run(begin.invoke_async(inputs={"question": {"value": "explicit"}}))
     assert begin.output("question") == "explicit"
     canvas.add_user_input({"问题": False})
     assert canvas.globals["sys.history"][-1] == 'user: {"问题": false}'
@@ -172,7 +172,7 @@ def test_declared_json_inputs_reach_begin_and_followup(runtime: list[Canvas], ra
     canvas = load(runtime, dsl)
     for node in ("begin", "UserFillUp:first"):
         component = canvas.get_component_obj(node)
-        component.invoke(inputs={"payload": {"type": "object", "value": raw}, "note": {"type": "line", "value": "[1,2]"}})
+        asyncio.run(component.invoke_async(inputs={"payload": {"type": "object", "value": raw}, "note": {"type": "line", "value": "[1,2]"}}))
         assert component.output("payload") == expected
         assert component.output("note") == "[1,2]"
 
@@ -199,9 +199,9 @@ def test_wait_form_reentry_clears_answers_but_keeps_optional_upload(runtime: lis
     fields["optional"] = {"type": "file", "optional": True, "value": ["known-id"]}
     fields["required"] = {"type": "file", "value": ["old-id"]}
     form = load(runtime, dsl).get_component_obj("UserFillUp:first")
-    form.invoke(inputs={"approval": {"value": False}})
+    asyncio.run(form.invoke_async(inputs={"approval": {"value": False}}))
     assert form.get_input_value("approval") is False and form.output("approval") is False
-    form.invoke()
+    asyncio.run(form.invoke_async())
     assert form.get_input_value("approval") is None
     assert form.get_input_value("required") is None
     assert form.get_input_value("optional") == ["known-id"]

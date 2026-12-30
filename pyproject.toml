@@ -99,7 +99,6 @@ dependencies = [
     "mysql-connector-python>=9.0.0,<10.0.0",
     "moodlepy>=0.23.0",
     "mypy-boto3-s3==1.43.50",
-    "nest-asyncio>=1.6.0,<2.0.0",  # Needed for agent/component/message.py
     "Office365-REST-Python-Client==2.6.2",
     "ollama>=0.5.0",
     "onnxruntime==1.23.2; sys_platform == 'darwin' or platform_machine != 'x86_64'",
@@ -524,6 +523,7 @@ select = [
     "C4",              # flake8-comprehensions
     "RUF",             # ruff 专有规则
     "ASYNC",           # flake8-async：async 函数内的阻塞调用（事件循环保护，与上游一致）
+    "TID251",          # 禁用的 API，清单见下方 banned-api
 ]
 ignore = [
     # ---- 永久忽略（代码库惯用法）----
@@ -562,9 +562,30 @@ ignore = [
     "RUF059",  # 解包未使用变量
 ]
 
+# 组件、工具和对话只有异步入口。需要同步补丁或在业务代码里另起事件循环，说明调用方该改成异步。
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"nest_asyncio".msg = "它会改写整个进程的 asyncio，让取消、超时和 anyio 失效；请改用异步入口。"
+"asyncio.run".msg = "只用于进程入口；业务代码直接 await，阻塞实现交给线程。"
+
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]        # re-export 惯用法
-"tests/**" = ["F811", "B017"]   # fixture 遮蔽、宽泛 pytest.raises
+"tests/**" = ["F811", "B017", "TID251"]   # fixture 遮蔽、宽泛 pytest.raises、同步用例自起事件循环
+"**/test_*.py" = ["TID251"]
+# 自己就是进程入口的文件：服务进程、命令行工具和示例
+"scripts/**" = ["TID251"]
+"tools/firecrawl/**" = ["TID251"]
+"agent/sandbox/studio/__main__.py" = ["TID251"]
+"api/channels/{supervisor,worker}.py" = ["TID251"]
+"api/db/init_data.py" = ["TID251"]
+"api/service/{ai_translate_service,aiforbi_service}/utils/llm_client.py" = ["TID251"]
+"api/service/nl2sql_service/query_data_from_zt_by_sql.py" = ["TID251"]
+"core/benchmark.py" = ["TID251"]
+"core/graphrag/{general,light}/smoke.py" = ["TID251"]
+"core/graphrag/search.py" = ["TID251"]
+"core/svr/sync_data_source.py" = ["TID251"]
+"deepdoc/vision/t_ocr.py" = ["TID251"]
+"memory/maintenance/worker.py" = ["TID251"]
+"workflow_v2/workflow.py" = ["TID251"]
 # TODO: sensitive_word 功能整体被注释禁用（service 层类在 sensitive_word_service.py 中
 # 全部注释掉），路由文件里的 Service 引用因此未定义，端点调用必然 500。
 # 恢复该功能或删除该路由文件后移除本条。

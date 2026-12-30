@@ -1802,7 +1802,7 @@ class RAGFlowPdfParser:
 
         try:
             if self.parallel_limiter:
-                asyncio.run(parallel_ocr(len(self.parallel_limiter)))
+                asyncio.run(parallel_ocr(len(self.parallel_limiter)))  # noqa: TID251 -- runs in a worker thread
             else:
                 for i, img in enumerate(self.page_images):
                     self.__ocr(i + 1, img, prepare(i), zoomin, 0)

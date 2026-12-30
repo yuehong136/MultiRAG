@@ -97,15 +97,11 @@ class Job:
 @contextmanager
 def recorded(job: Job) -> Iterator[None]:
     """Append every invocation to one file, so it survives the process that made it."""
-    sync, native, assigned = ComponentBase.invoke, ComponentBase.invoke_async, VariableAssigner._invoke
+    native, assigned = ComponentBase.invoke_async, VariableAssigner._invoke
 
     def note(node: str) -> None:
         with job.calls.open("a", encoding="utf-8") as out:
             out.write(node + "\n")
-
-    def invoke(self: ComponentBase, **kwargs: Any) -> Any:
-        note(self._id)
-        return sync(self, **kwargs)
 
     async def invoke_async(self: ComponentBase, **kwargs: Any) -> Any:
         note(self._id)
@@ -116,7 +112,7 @@ def recorded(job: Job) -> Iterator[None]:
             time.sleep(60)
         assigned(self, **kwargs)
 
-    with patch.object(ComponentBase, "invoke", invoke), patch.object(ComponentBase, "invoke_async", invoke_async), patch.object(VariableAssigner, "_invoke", hanging):
+    with patch.object(ComponentBase, "invoke_async", invoke_async), patch.object(VariableAssigner, "_invoke", hanging):
         yield
 
 

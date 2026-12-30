@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -59,14 +60,14 @@ def test_debug_uses_owner_metadata_and_isolates_parser_failures(node: PipelineCh
     monkeypatch.setattr(pipeline_chunker, "_load_chunker", lambda _: chunk)
     ref = {"file_id": "a" * 32, "created_by": "resource-owner", "name": "forged.pdf"}
     assert node.get_input_form()["sys.file_refs"]["type"] == "file"
-    output = node.invoke(**{"sys.file_refs": [ref, {"id": "b" * 32}, ref]})
+    output = asyncio.run(node.invoke_async(**{"sys.file_refs": [ref, {"id": "b" * 32}, ref]}))
     assert calls == [("actual.csv", b"value\nowned\n", "caller", 3)] * 2
     assert output["chunks"] == ["first", "second"]
     assert output["chunks_full"] == [{"content_with_weight": "first"}, {"text": "second", "page": 2}]
     assert "Files: 3 | Chunks: 2" in output["summary"] and output["summary"].count("error") == 2
     assert "private" not in json.dumps(output)
     node.reset()
-    assert node.invoke()["chunks"] == []
+    assert asyncio.run(node.invoke_async())["chunks"] == []
     assert node.get_input_form()["sys.file_refs"]["type"] == "file"
 
 
@@ -78,9 +79,9 @@ def test_preflight_checks_later_files(runtime_uploads: tuple[Any, dict[str, Any]
 
 
 def test_cancel_stops_before_read(node: PipelineChunker, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(node, "check_if_canceled", lambda _: True)
+    monkeypatch.setattr(node, "check_if_canceled", lambda stage: stage == "PipelineChunker processing")
     monkeypatch.setattr(FileService, "get_blob", lambda *args: pytest.fail("cancelled file read"))
-    assert node.invoke(**{"sys.file_refs": [{"id": "a" * 32}]})["chunks"] == []
+    assert asyncio.run(node.invoke_async(**{"sys.file_refs": [{"id": "a" * 32}]}))["chunks"] == []
 
 
 @pytest.mark.parametrize("source", ["Begin", "UserFillUp"])
@@ -92,7 +93,7 @@ def test_form_file_references_survive_pause_and_clear_on_reset(source: str, runt
     canvas = Canvas(json.dumps(dsl), "caller")
     try:
         form = canvas.get_component_obj("begin")
-        form._invoke(inputs={"document": {"type": "file", "value": [runtime_uploads[1]]}})
+        asyncio.run(form._invoke_async(inputs={"document": {"type": "file", "value": [runtime_uploads[1]]}}))
         assert form.output("document") == ["parsed"]
         resumed = Canvas(str(canvas), "caller")
         try:

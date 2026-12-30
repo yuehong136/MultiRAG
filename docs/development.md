@@ -54,6 +54,13 @@ Go 管理端心跳间隔 `general.heartbeat_interval` 使用带单位的正时�
 - 使用 `get_async_db` 的 handler，鉴权依赖也用异步版本：`async_token_required`、`async_beta_token_required`、`async_current_tenant_id`、`async_current_user`（`api/utils/api_utils.py`）。
 - `uv run --no-sync python scripts/check_async_sync_db.py` 只检查 `api/apps/` 的 async 路由和纯异步清单文件有没有混入同步 Session 或同步鉴权，其余约定要自己核对。基线文件 `scripts/async_sync_db_baseline.txt` 只删不加；确已处理阻塞的写法在 `async def` 行或上一行注明 `# async-db-ok: <原因>`。
 
+## 异步入口
+
+- Agent 组件和工具只从 `invoke_async` 进入。能异步的实现写 `_invoke_async`，只能阻塞的写 `_invoke`，基类会把它放进线程。
+- 对话、模型工具循环也只有异步版本，不为同步调用方另写一份；同步代码里的测试用 `asyncio.run` 调它。
+- `asyncio.run` 只用于进程入口，其他用法由 ruff 的 TID251 拦下。独立线程确实需要自己的事件循环时，在那一行写 `# noqa: TID251 -- <原因>`，并确认没有调用方在事件循环上直接调用它。PDF、视频解析就属于这种，从 async 代码调用要经过 `thread_pool_exec`；线程里要用当前 session 时，外面再套 `finish_owned_work`，等线程结束才传出取消，免得请求先把 session 关掉。
+- 不使用 `nest_asyncio`。它会改写整个进程的 asyncio，让取消、超时和 anyio 失效，也会掩盖上一条说的错误调用。
+
 ## 离线词表
 
 安装依赖后，首次运行 Python 或 Go 前，在项目根目录准备 cl100k_base。下面第一条命令只读校验。第二条仅在所有本地位置都没有文件时从 OpenAI 下载并校验，再原子发布到首个缓存目录。运行时不会下载或改写本地词表。

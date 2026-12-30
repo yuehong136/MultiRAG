@@ -155,6 +155,7 @@ class Graph:
                 raise ValueError(self.get_component_name(k) + f": {e}")
 
             cpn["obj"] = component_class(cpn["obj"]["component_name"])(self, k, param)
+            cpn["obj"].executor = self._thread_pool
 
         self.path = self.dsl.get("path", [])
 
@@ -269,7 +270,7 @@ class Graph:
             queue.put_nowait((event, data))
             return
         try:
-            # A synchronous tool call runs on a worker thread, with a loop of its own.
+            # A blocking tool runs on a worker thread.
             loop.call_soon_threadsafe(queue.put_nowait, (event, data))
         except RuntimeError:
             # The run's loop is closed: the stream this event was for has ended.
@@ -863,19 +864,15 @@ class Canvas(Graph):
 
         async def _run_batch(f: int, t: int, prepared: dict[str, dict[str, Any]]) -> None:
             _check_batch_cancellation()
-            loop = asyncio.get_running_loop()
             calls: list[Callable[[], Any]] = []
             assignments: list[tuple[VariableAssigner, list[_VariableWrites]]] = []
 
             max_concurrency = getattr(self._thread_pool, "_max_workers", 5)
             sem = asyncio.Semaphore(max_concurrency)
 
-            async def _invoke_one(cpn_obj, sync_fn, call_kwargs, use_async: bool, writes: list[_VariableWrites]):
+            async def _invoke_one(cpn_obj: ComponentBase, call_kwargs: dict[str, Any] | None, writes: list[_VariableWrites]) -> None:
                 async with sem:
-                    if use_async:
-                        await cpn_obj.invoke_async(**(call_kwargs or {}))
-                    else:
-                        await loop.run_in_executor(self._thread_pool, copy_context().run, partial(sync_fn, **(call_kwargs or {})))
+                    await cpn_obj.invoke_async(**(call_kwargs or {}))
                 if progress is not None:
                     await progress.keep(self, cpn_obj._id, writes)
 
@@ -896,10 +893,8 @@ class Canvas(Graph):
                     call_kwargs = {**(call_kwargs or {}), "_assignment_batch": pending}
                 if progress is not None and progress.reuse(self, cpn._id, pending):
                     continue
-                fn_invoke_async = getattr(cpn, "_invoke_async", None)
-                use_async = (fn_invoke_async and asyncio.iscoroutinefunction(fn_invoke_async)) or asyncio.iscoroutinefunction(getattr(cpn, "_invoke", None))
-                _logger.debug("Invoking component: step=%d type=%s inputs=%d async=%s", i, cpn.component_name, len(call_kwargs or {}), use_async)
-                calls.append(partial(_invoke_one, cpn, cpn.invoke, call_kwargs, use_async, pending))
+                _logger.debug("Invoking component: step=%d type=%s inputs=%d", i, cpn.component_name, len(call_kwargs or {}))
+                calls.append(partial(_invoke_one, cpn, call_kwargs, pending))
 
             # Start nothing before every saved result of this batch has been read.
             tasks = [asyncio.create_task(call()) for call in calls]
@@ -1333,16 +1328,6 @@ class Canvas(Graph):
                 continue
             tasks.append(loop.run_in_executor(self._thread_pool, copy_context().run, parse_file, file))
         return await asyncio.gather(*tasks)
-
-    def get_files(self, files: list[dict] | None, layout_recognize: str | None = None) -> list[str]:
-        """
-        Synchronous wrapper for get_files_async, used by sync component invoke paths.
-        """
-        loop = getattr(self, "_loop", None)
-        if loop and loop.is_running():
-            return asyncio.run_coroutine_threadsafe(self.get_files_async(files, layout_recognize), loop).result()
-
-        return asyncio.run(self.get_files_async(files, layout_recognize))
 
     def tool_use_callback(self, agent_id: str, func_name: str, params: dict, result: Any, elapsed_time=None):
         if self._progress is not None:

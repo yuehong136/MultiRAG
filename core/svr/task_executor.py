@@ -1086,7 +1086,7 @@ def build_TOC(task: dict[str, Any], docs: list[dict[str, Any]], progress_callbac
             chat_mdl = LLMBundle(db, task["tenant_id"], model_config, lang=task["language"])
         return await run_toc_from_text([d["content_with_weight"] for d in docs], chat_mdl, progress_callback)
 
-    toc = asyncio.run(generate())
+    toc = asyncio.run(generate())  # noqa: TID251 -- runs in a worker thread
     logging.info("------------ T O C -------------\n" + json.dumps(toc, ensure_ascii=False, indent="  "))
 
     def get_chunk_id(doc: dict[str, Any]) -> str:
@@ -3892,15 +3892,9 @@ def run_task_executor(argv: list[str] | None = None) -> None:
     faulthandler.enable()
     init_root_logger(CONSUMER_NAME)
     try:
-        if sys.platform == "win32":
-            # Windows 上 asyncio.run() 默认 ProactorEventLoop，psycopg 异步模式拒绝运行（InterfaceError），
-            # 记忆写入等 AsyncSession 路径每次回滚。与 api/multirag_server.py 一致改用 SelectorEventLoop。
-            # 用 Runner 而不是 asyncio.run(loop_factory=...)：agent 组件导入时 nest_asyncio.apply() 会把
-            # asyncio.run 换成不接受 loop_factory 的版本。
-            with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-                runner.run(main())
-        else:
-            asyncio.run(main())
+        # Windows 上 asyncio.run() 默认 ProactorEventLoop，psycopg 异步模式拒绝运行（InterfaceError），
+        # 记忆写入等 AsyncSession 路径每次回滚。与 api/multirag_server.py 一致改用 SelectorEventLoop。
+        asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None)  # noqa: TID251 -- the process entry
     except Exception:
         logging.exception("Task executor terminated unexpectedly")
         sys.exit(1)

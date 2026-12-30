@@ -5,18 +5,10 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future, InvalidStateError
 from threading import Lock
-from typing import Any, Protocol
+from typing import Any
 
 from common.mcp_interactions import MCPInteractionPaused
 from common.mcp_tool_call_conn import ToolCallSession
-
-
-class AsyncToolCallSession(ToolCallSession, Protocol):
-    async def tool_call_async(
-        self,
-        name: str,
-        arguments: dict[str, Any],
-    ) -> Any: ...
 
 
 class SerializedInteractionToolCallSession:
@@ -29,29 +21,16 @@ class SerializedInteractionToolCallSession:
     control signal without invoking their delegate.
 
     The tail uses ``concurrent.futures.Future`` rather than an event-loop-bound
-    lock so the sync and async ``ToolCallSession`` entry points share one queue.
+    lock, so callers on different event loops share one queue.
     """
 
-    def __init__(self, delegate: AsyncToolCallSession) -> None:
+    def __init__(self, delegate: ToolCallSession) -> None:
         self._delegate = delegate
         self._state_lock = Lock()
         self._paused: tuple[str, int] | None = None
         initial: Future[None] = Future()
         initial.set_result(None)
         self._tail = initial
-
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> Any:
-        previous, ticket = self._reserve()
-        previous.result()
-        try:
-            self._raise_if_paused()
-            try:
-                return self._delegate.tool_call(name, arguments)
-            except MCPInteractionPaused as paused:
-                self._record_pause(paused)
-                raise
-        finally:
-            self._complete(ticket)
 
     async def tool_call_async(
         self,
@@ -107,10 +86,10 @@ class SerializedInteractionToolCallSession:
 
 
 def maybe_serialize_interaction_tool_calls(
-    session: AsyncToolCallSession,
+    session: ToolCallSession,
     *,
     enabled: bool,
-) -> AsyncToolCallSession:
+) -> ToolCallSession:
     """Keep the ordinary tool path untouched unless interactions are active."""
 
     if not enabled:
@@ -119,7 +98,6 @@ def maybe_serialize_interaction_tool_calls(
 
 
 __all__ = [
-    "AsyncToolCallSession",
     "SerializedInteractionToolCallSession",
     "maybe_serialize_interaction_tool_calls",
 ]

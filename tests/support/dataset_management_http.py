@@ -28,7 +28,6 @@ from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from tests.support.database import scratch_database
 from tests.support.event_loop import UVICORN_LOOP
 from tests.support.resource_journal import ResourceJournal
-from tests.support.uvicorn_runtime import run_server
 
 FIELDS = [{"key": "author", "description": "Author", "enum": ["Alice"], "restrictDefinedValues": True}]
 
@@ -167,7 +166,7 @@ def management_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[
         else:
             raise RuntimeError("Could not bind a preregistered dataset HTTP endpoint")
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error", loop=UVICORN_LOOP))
-        thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         env = {
             "engine": bootstrapped_engine,
             "base": f"http://127.0.0.1:{port}",

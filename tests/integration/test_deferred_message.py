@@ -6,7 +6,6 @@ import time
 from typing import Any
 
 import pytest
-import uvicorn  # noqa: F401 -- initialize before legacy loop patching
 from requests import Session as HTTPSession
 from sqlalchemy import select
 from sqlalchemy.orm import Session

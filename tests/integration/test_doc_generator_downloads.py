@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 import requests
-import uvicorn  # noqa: F401 -- initialize before legacy component nest_asyncio patches
 from sqlalchemy.orm import sessionmaker
 
 from agent.component.docs_generator import DocGenerator, DocGeneratorParam

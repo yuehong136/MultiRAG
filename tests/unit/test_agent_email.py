@@ -1,5 +1,6 @@
 """Both production email entry points use controlled SMTP transports only."""
 
+import asyncio
 import smtplib
 import ssl
 from collections.abc import Iterator
@@ -44,7 +45,7 @@ def tool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Email]:
 def test_email_transport(tool: Email, smtp: tuple[MagicMock, MagicMock], port: int | str, username: str) -> None:
     tool._param.smtp_port = port
     tool._param.smtp_username = username
-    assert tool.invoke(to_email="to@example.test", cc_email="cc@example.test, other@example.test", content="hello") is True
+    assert asyncio.run(tool.invoke_async(to_email="to@example.test", cc_email="cc@example.test, other@example.test", content="hello")) is True
     assert tool.output("success") is True
     plain, secure = smtp
     connection = secure if int(port) == 465 else plain
@@ -84,7 +85,7 @@ def test_email_failure_and_cancellation(tool: Email, smtp: tuple[MagicMock, Magi
     else:
         getattr(server, phase).side_effect = smtplib.SMTPServerDisconnected("diagnostic-only")
 
-    result = tool.invoke(to_email="to@example.test", cc_email="failed@example.test")
+    result = asyncio.run(tool.invoke_async(to_email="to@example.test", cc_email="failed@example.test"))
     secure.assert_not_called()
     assert plain.call_count == (2 if phase == "starttls" else 1)
     assert plain.return_value.__exit__.call_count == plain.call_count
@@ -102,13 +103,13 @@ def test_email_failure_and_cancellation(tool: Email, smtp: tuple[MagicMock, Magi
 
 
 def test_invalid_or_cancelled_input_never_connects(tool: Email, smtp: tuple[MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch) -> None:
-    assert tool.invoke() == ""
+    assert asyncio.run(tool.invoke_async()) == ""
     tool._param.smtp_port = "invalid"
-    assert tool.invoke(to_email="to@example.test") is False
+    assert asyncio.run(tool.invoke_async(to_email="to@example.test")) is False
     assert tool.error() == "Invalid SMTP port"
     tool._param.smtp_port = 465
     monkeypatch.setattr(tool._canvas, "is_canceled", lambda: True)
-    assert tool.invoke(to_email="to@example.test") is None
+    assert asyncio.run(tool.invoke_async(to_email="to@example.test")) is None
     assert "canceled" in tool.error()
     for transport in smtp:
         transport.assert_not_called()
@@ -175,7 +176,7 @@ async def test_email_resolves_saved_and_debug_fields_once(tool: Email, smtp: tup
 @pytest.mark.parametrize(("port", "to"), [(True, "ok@example.test"), (465.4, "ok@example.test"), (65536, "ok@example.test"), (465, "not an address"), (465, ",;")])
 def test_email_rejects_invalid_envelope_before_connect(tool: Email, smtp: tuple[MagicMock, MagicMock], port: object, to: str) -> None:
     tool._param.smtp_port = port
-    assert tool.invoke(to_email=to) is False
+    assert asyncio.run(tool.invoke_async(to_email=to)) is False
     assert tool.output("success") is False and tool.error()
     for transport in smtp:
         transport.assert_not_called()

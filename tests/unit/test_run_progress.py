@@ -30,17 +30,12 @@ def calls(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> 
     monkeypatch.setattr(Graph, "is_canceled", lambda self: False)
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
     invoked: list[str] = []
-    sync, native = ComponentBase.invoke, ComponentBase.invoke_async
-
-    def invoke(self: ComponentBase, **kwargs: Any) -> Any:
-        invoked.append(self._id)
-        return sync(self, **kwargs)
+    native = ComponentBase.invoke_async
 
     async def invoke_async(self: ComponentBase, **kwargs: Any) -> Any:
         invoked.append(self._id)
         return await native(self, **kwargs)
 
-    monkeypatch.setattr(ComponentBase, "invoke", invoke)
     monkeypatch.setattr(ComponentBase, "invoke_async", invoke_async)
     with caplog.at_level("CRITICAL"):
         yield invoked

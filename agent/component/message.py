@@ -14,13 +14,6 @@
 #  limitations under the License.
 #
 import asyncio
-
-try:
-    import nest_asyncio
-
-    nest_asyncio.apply()
-except Exception:
-    pass
 import inspect
 import json
 import logging
@@ -212,7 +205,7 @@ class Message(ComponentBase):
         text = _fallback_message_text(previous.output())
         return {"formalized_content": text} if text else {}
 
-    def get_kwargs(
+    async def get_kwargs(
         self,
         script: str,
         kwargs: dict[str, Any] | None = None,
@@ -232,10 +225,10 @@ class Message(ComponentBase):
             if isinstance(v, partial):
                 iter_obj = v()
                 if inspect.isasyncgen(iter_obj):
-                    ans = asyncio.run(self._consume_async_gen(iter_obj))
+                    async with aclosing(iter_obj) as pieces:
+                        ans = "".join([t async for t in pieces])
                 else:
-                    for t in iter_obj:
-                        ans += t
+                    ans = "".join(iter_obj)
             else:
                 ans = self._stringify_message_value(v, delimiter, downloads)
             if not ans:
@@ -258,13 +251,6 @@ class Message(ComponentBase):
                 script = script.replace("{" + name + "}", key)
                 bindings[key] = value
         return script, bindings, context
-
-    async def _consume_async_gen(self, agen):
-        """Helper to consume an async generator and return the accumulated string."""
-        buf = ""
-        async for t in agen:
-            buf += t
-        return buf
 
     async def _stream(self, rand_cnt: str, *, literal: bool = False) -> AsyncIterator[str]:
         s = 0
@@ -342,10 +328,6 @@ class Message(ComponentBase):
                 content = content.replace(name, str(value))
         return content
 
-    def _invoke(self, **kwargs: Any) -> None:
-        """Keep synchronous consumers while Canvas awaits the native async path."""
-        asyncio.run(self._invoke_async(**kwargs))
-
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)), attempts=1)
     async def _invoke_async(self, **kwargs: Any) -> None:
         if self.check_if_canceled("Message processing"):
@@ -386,7 +368,7 @@ class Message(ComponentBase):
         if literal:
             content = rand_cnt
         else:
-            rand_cnt, bindings, context = self.get_kwargs(rand_cnt, kwargs, downloads=downloads)
+            rand_cnt, bindings, context = await self.get_kwargs(rand_cnt, kwargs, downloads=downloads)
             template = _jinja2_sandbox.from_string(rand_cnt)
             try:
                 content = template.render(context)

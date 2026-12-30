@@ -70,7 +70,6 @@ def serve(work: Path, listener: socket.socket, ready: Connection, actors: list[s
     from api.db.db_models import engine
     from tests.support.deferred_message import Probe, Tool
     from tests.support.event_loop import UVICORN_LOOP
-    from tests.support.uvicorn_runtime import run_server
 
     assert engine.url.database == CONFIGS["postgresql"]["dbname"]
     assert replica_key("a", "u") == CanvasReplicaService._replica_key("a", "u", "u")
@@ -96,7 +95,7 @@ def serve(work: Path, listener: socket.socket, ready: Connection, actors: list[s
         server = uvicorn.Server(uvicorn.Config(apps.app, lifespan="off", log_level="error", loop=UVICORN_LOOP))
         ready.send([apps.manager.create_access_token(data={"sub": actor}) for actor in actors])
         ready.close()
-        run_server(server, sockets=[listener])
+        server.run(sockets=[listener])
 
 
 class Server:

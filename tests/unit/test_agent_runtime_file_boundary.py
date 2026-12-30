@@ -28,7 +28,7 @@ def runtime_uploads(monkeypatch: pytest.MonkeyPatch) -> tuple[RuntimeStorage, di
 
 
 @pytest.mark.parametrize("source", ["Begin", "UserFillUp"])
-def test_direct_component_file_input_uses_caller_namespace(runtime_uploads: tuple[RuntimeStorage, dict[str, Any], dict[str, Any]], monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+async def test_direct_component_file_input_uses_caller_namespace(runtime_uploads: tuple[RuntimeStorage, dict[str, Any], dict[str, Any]], monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     _, own, foreign = runtime_uploads
     dsl = message_dsl("answer")
     dsl["components"]["begin"]["obj"]["component_name"] = source
@@ -36,11 +36,11 @@ def test_direct_component_file_input_uses_caller_namespace(runtime_uploads: tupl
     parsed = []
     monkeypatch.setattr(FileService, "parse", lambda name, blob, raw, owner, layout: parsed.append((name, owner, blob)) or "parsed")
     component = canvas.get_component_obj("begin")
-    component._invoke(inputs={"undeclared": {"type": "file", "value": {**own, "created_by": "resource-owner", "name": "fake.pdf"}}})
+    await component._invoke_async(inputs={"undeclared": {"type": "file", "value": {**own, "created_by": "resource-owner", "name": "fake.pdf"}}})
     assert component.output("undeclared") == ["parsed"]
     assert parsed == [("actual.csv", "caller", b"value\nowned\n")]
     with pytest.raises(RuntimeAttachmentError):
-        component._invoke(inputs={"undeclared": {"type": "file", "value": foreign}})
+        await component._invoke_async(inputs={"undeclared": {"type": "file", "value": foreign}})
     assert len(parsed) == 1
     canvas._thread_pool.shutdown()
 

@@ -28,7 +28,6 @@ from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvid
 from api.db.model_contract import parse_model_id
 from api.utils.api_utils import async_current_user
 from tests.support.resource_journal import ResourceJournal
-from tests.support.uvicorn_runtime import run_server
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -91,7 +90,6 @@ def _consumer(checkout: Path, descriptor: Path, phase: str, evidence: Path, jour
             "pyproject.toml",
             "uv.lock",
             ".github/consumer-web.json",
-            "tests/support/uvicorn_runtime.py",
         )
     )
     if overlay := os.environ.get("MULTIRAG_CONFIG_OVERLAY_FILE"):
@@ -195,7 +193,7 @@ def run_web_discovery(
         server = uvicorn.Server(uvicorn.Config(client.app, lifespan="off", log_level="error", access_log=False))
         name = "web-discovery-" + journal.run_id[:12]
         journal.event("reserve-thread", name=name, listener=list(address))
-        thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, name=name, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, name=name, daemon=True)
         thread.start()
         deadline = time.monotonic() + 30
         while not server.started and thread.is_alive() and time.monotonic() < deadline:

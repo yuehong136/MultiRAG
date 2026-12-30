@@ -130,7 +130,7 @@ async def test_agent_constructor_preserves_colliding_tools_and_canonical_authori
             await registered.agent.toolcall_session.tool_call_async("compat_fail", {})
         assert len(calls) == len(issuer.requests) == 4
         assert await registered.agent.toolcall_session.tool_call_async("compat_echo_0", {"value": "native"}) == "native-result"
-        registered.native.invoke.assert_called_once_with(value="native")
+        registered.native.invoke_async.assert_awaited_once_with(value="native")
 
     with registered_agent(servers, metadata, service, user="bob") as registered:
         aliases = assert_registration(registered, metadata)

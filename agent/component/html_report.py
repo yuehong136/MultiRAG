@@ -9,7 +9,6 @@ HTMLReport 运行期算子:按骨架 + 源料,先展开生成区(open-region)再
 `llm_id`(填充模型)、`temperature`。
 """
 
-import asyncio
 import json
 import logging
 import os
@@ -180,10 +179,6 @@ class HTMLReport(ComponentBase):
 
         self.set_output("report_schema", result.schema)
         self.set_output("success", True)
-
-    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
-    def _invoke(self, **kwargs):
-        return asyncio.run(self._invoke_async(**kwargs))
 
     def thoughts(self) -> str:
         return "Filling the report template section by section…"

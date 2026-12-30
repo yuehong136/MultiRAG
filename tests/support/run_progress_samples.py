@@ -33,17 +33,13 @@ SAMPLES = Path(__file__).parents[1] / "fixtures" / "agent_progress" / f"engine-{
 @contextmanager
 def invoked() -> Iterator[list[str]]:
     calls: list[str] = []
-    sync, native = ComponentBase.invoke, ComponentBase.invoke_async
-
-    def invoke(self: ComponentBase, **kwargs: Any) -> Any:
-        calls.append(self._id)
-        return sync(self, **kwargs)
+    native = ComponentBase.invoke_async
 
     async def invoke_async(self: ComponentBase, **kwargs: Any) -> Any:
         calls.append(self._id)
         return await native(self, **kwargs)
 
-    with patch.object(ComponentBase, "invoke", invoke), patch.object(ComponentBase, "invoke_async", invoke_async):
+    with patch.object(ComponentBase, "invoke_async", invoke_async):
         yield calls
 
 

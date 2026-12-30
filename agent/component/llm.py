@@ -709,11 +709,6 @@ class LLM(ComponentBase):
             else:
                 self.set_output("_ERROR", error)
 
-    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
-    def _invoke(self, **kwargs):
-        """同步版本 - 内部调用异步版本"""
-        return asyncio.run(self._invoke_async(**kwargs))
-
     def _get_chat_template_kwargs(self) -> dict[str, Any]:
         value = self._canvas.globals.get("sys.chat_template_kwargs")
         if value is None:

@@ -1,5 +1,6 @@
 """Variable validation and nested writes through production Canvas components."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -79,7 +80,7 @@ def test_assigner_rejects_incomplete_first_item_before_reads_writes_or_outputs(m
 def test_assigner_set_accepts_falsy_parameters_and_preserves_types(before: Any, value: Any) -> None:
     item = {"variable": "env.target", "operator": "set", "parameter": value}
     with _canvas({"VariableAssigner:test": _node("VariableAssigner", {"variables": [item]})}, {"env.target": before}) as canvas:
-        result = canvas.get_component_obj("VariableAssigner:test").invoke()
+        result = asyncio.run(canvas.get_component_obj("VariableAssigner:test").invoke_async())
         assert not result.get("_ERROR")
         assert canvas.get_variable_value("env.target") == value
         assert type(canvas.get_variable_value("env.target")) is type(value)
@@ -89,7 +90,7 @@ def test_assigner_set_accepts_falsy_parameters_and_preserves_types(before: Any, 
 def test_assigner_overwrite_resolves_variable_references(value: Any) -> None:
     item = {"variable": "env.target", "operator": "overwrite", "parameter": "{env.source}"}
     with _canvas({"VariableAssigner:test": _node("VariableAssigner", {"variables": [item]})}, {"env.target": "old", "env.source": value}) as canvas:
-        result = canvas.get_component_obj("VariableAssigner:test").invoke()
+        result = asyncio.run(canvas.get_component_obj("VariableAssigner:test").invoke_async())
         assert not result.get("_ERROR")
         assert canvas.get_variable_value("env.target") == value
         assert type(canvas.get_variable_value("env.target")) is type(value)
@@ -105,7 +106,7 @@ def test_assigner_no_parameter_operators_accept_missing_or_null_parameter(operat
     if has_parameter:
         item["parameter"] = None
     with _canvas({"VariableAssigner:test": _node("VariableAssigner", {"variables": [item]})}, {"env.target": before}) as canvas:
-        result = canvas.get_component_obj("VariableAssigner:test").invoke()
+        result = asyncio.run(canvas.get_component_obj("VariableAssigner:test").invoke_async())
         assert not result.get("_ERROR")
         assert canvas.get_variable_value("env.target") == expected
 
@@ -150,7 +151,7 @@ def test_loop_accepts_falsy_constants_and_variable_values(type_: str, value: Any
     item = {"variable": "result", "type": type_, "input_mode": mode, "value": value if mode == "constant" else "{env.source}"}
     with _canvas({"Loop:test": _node("Loop", {"loop_variables": [item]})}, {"env.source": value}) as canvas:
         loop = canvas.get_component_obj("Loop:test")
-        result = loop.invoke()
+        result = asyncio.run(loop.invoke_async())
         assert not result.get("_ERROR")
         assert loop.output("result") == value
         assert type(loop.output("result")) is type(value)
@@ -253,7 +254,7 @@ async def test_real_canvas_loop_assignment_and_serialized_readback() -> None:
 def test_production_invoke_records_clear_error_without_changing_variables(name: str, params: dict[str, Any], message: str) -> None:
     with _canvas({"node": _node(name, params)}, {"env.target": {"kept": 1}}) as canvas:
         before = deepcopy(canvas.globals)
-        result = canvas.get_component_obj("node").invoke()
+        result = asyncio.run(canvas.get_component_obj("node").invoke_async())
         assert result["_ERROR"] == message
         assert canvas.globals == before
         assert all(key.startswith("_") for key in result)

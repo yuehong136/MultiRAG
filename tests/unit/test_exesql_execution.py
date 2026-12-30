@@ -1,5 +1,6 @@
 """Statement recovery, cancellation and driver lifecycle at explicit IO seams."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -380,7 +381,7 @@ def test_exesql_canvas_resolves_saved_templates_only_once(monkeypatch: pytest.Mo
         runtime.globals["env.literal"] = "must not expand"
         runtime.get_component_obj("begin").set_output("statement", original)
         attach(monkeypatch, recorder)
-        node.invoke(**node.get_input())
+        asyncio.run(node.invoke_async(**node.get_input()))
         assert recorder.executed == [original]
         assert not node.output("_ERROR")
         assert list(node.get_input_values()) == ["sql"]

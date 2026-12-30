@@ -13,7 +13,6 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-import uvicorn  # noqa: F401 -- initialize before legacy nest_asyncio patches
 from fastapi.responses import StreamingResponse
 from requests import Session as HTTPSession
 from sqlalchemy.orm import Session

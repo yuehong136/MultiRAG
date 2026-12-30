@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-import uvicorn  # noqa: F401 -- load before Canvas patches asyncio
 from sqlalchemy.orm import Session
 
 from api.db import CanvasCategory

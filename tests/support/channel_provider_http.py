@@ -40,7 +40,6 @@ from api.identity.principal import AuthenticatedActor, AuthenticationContext, Au
 from common.app_config import get_app_config
 from common.channel_secret_crypto import ChannelSecretCipher
 from tests.support.resource_journal import ResourceJournal
-from tests.support.uvicorn_runtime import run_server
 
 
 @contextmanager
@@ -122,7 +121,7 @@ def channel_provider_http(engine: sa.Engine, evidence: Path, *, configure: Calla
         journal.event("listener-created", host=address[0], port=address[1], pid=os.getpid(), pgid=os.getpgrp())
         server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False, lifespan="off"))
         journal.event("reserve-thread", name="channel-provider-http", pid=os.getpid(), pgid=os.getpgrp())
-        thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, daemon=True, name="channel-provider-http")
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True, name="channel-provider-http")
         thread.start()
         deadline = time.monotonic() + 15
         while not server.started and thread.is_alive() and time.monotonic() < deadline:

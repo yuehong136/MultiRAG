@@ -13,7 +13,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import asyncio
 import json
 import logging
 import os
@@ -155,10 +154,6 @@ class Categorize(LLM, ABC):
         chosen = self._param.select_category(ans)
         self.set_output("category_name", chosen)
         self.set_output("_next", list(self._param.category_description[chosen]["to"]))
-
-    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
-    def _invoke(self, **kwargs: Any) -> None:
-        return asyncio.run(self._invoke_async(**kwargs))
 
     def thoughts(self) -> str:
         return "Which should it falls into {}? ...".format(",".join([f"`{c}`" for c, _ in self._param.category_description.items()]))

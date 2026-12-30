@@ -5,7 +5,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-import uvicorn  # noqa: F401 -- load the server before legacy Canvas asyncio compatibility
 from sqlalchemy.orm import Session
 
 from agent.component.message import Message

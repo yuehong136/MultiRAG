@@ -688,13 +688,13 @@ class LLMBundle(LLM4Tenant):
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(coro)
+            return asyncio.run(coro)  # noqa: TID251 -- only where no loop is running
 
         result_queue: queue.Queue = queue.Queue()
 
         def runner() -> None:
             try:
-                result_queue.put((True, asyncio.run(coro)))
+                result_queue.put((True, asyncio.run(coro)))  # noqa: TID251 -- the thread owns its loop
             except Exception as e:
                 result_queue.put((False, e))
 

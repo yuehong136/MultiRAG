@@ -1488,8 +1488,6 @@ async def debug(
             if isinstance(component, LLM):
                 component.set_debug_inputs(req["params"])
 
-            # 同步 invoke 会在事件循环上 asyncio.run 组件的 async 实现（靠 nest_asyncio 补丁），
-            # 直接走组件自己的 async 入口
             await component.invoke_async(**{k: o["value"] for k, o in req["params"].items()})
             outputs = component.output()
 

@@ -56,8 +56,8 @@ class CrawlerParam(ToolParamBase):
 class Crawler(ToolBase, ABC):
     component_name = "Crawler"
 
-    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 600)))
-    def _invoke(self, **kwargs: Any) -> str | None:
+    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 600)), attempts=1)
+    async def _invoke_async(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("Crawler processing"):
             return None
         url = kwargs.get("query") or kwargs.get("url")
@@ -65,7 +65,7 @@ class Crawler(ToolBase, ABC):
             self.set_output("formalized_content", "")
             return ""
         try:
-            result = asyncio.run(self.get_web(url)) or ""
+            result = await self.get_web(url) or ""
             if self.check_if_canceled("Crawler processing"):
                 return None
             self.set_output("formalized_content", result)

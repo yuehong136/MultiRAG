@@ -1,5 +1,6 @@
 """Switch branches run through the real Canvas scheduler without model calls."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -102,7 +103,7 @@ def test_canceled_switch_does_not_choose_else(canvases: list[Canvas], monkeypatc
     canvas = load(canvases, [{"logical_operator": "and", "items": [], "to": ["Message:case"]}])
     monkeypatch.setattr(canvas, "is_canceled", lambda: True)
     branch = canvas.get_component_obj("Switch:route")
-    branch.invoke()
+    asyncio.run(branch.invoke_async())
     assert branch.error() == "Task has been canceled"
     assert not branch.output("_next")
     assert not branch.output("next")

@@ -15,6 +15,7 @@
 #
 import asyncio
 import builtins
+import inspect
 import json
 import logging
 import os
@@ -22,6 +23,9 @@ import re
 import time
 from abc import ABC
 from collections.abc import Iterable, Iterator
+from concurrent.futures import Executor
+from contextvars import copy_context
+from functools import partial
 from typing import Any
 
 import pandas as pd
@@ -331,6 +335,8 @@ class ComponentParamBase(ABC):
 
 class ComponentBase(ABC):
     component_name: str
+    # A canvas node runs blocking work on the pool its canvas owns; a tool built by an agent has none and gets its own thread.
+    executor: Executor | None = None
     thread_limiter = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_CHATS", 10)))
     # Accept spacing inside the reference or between braces. Keep surrounding prose intact.
     variable_ref_patt = r"(?:\{+ *)?\{\s*([a-zA-Z_:0-9]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\s*\}(?: *\}+)?"
@@ -374,38 +380,23 @@ class ComponentBase(ABC):
             return True
         return False
 
-    def invoke(self, **kwargs) -> dict[str, Any]:
-        self.set_output("_created_time", time.perf_counter())
-        try:
-            self._invoke(**kwargs)
-        except Exception as e:
-            if self.get_exception_default_value():
-                self.set_exception_default_value()
-            else:
-                self.set_output("_ERROR", str(e))
-            logging.error("Component failed type=%s kind=%s", type(self).__name__, type(e).__name__)
-        self._param.debug_inputs = {}
-        self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))
-        return self.output()
+    async def _execute(self, kwargs: dict[str, Any]) -> Any:
+        """Await an asynchronous implementation; run a blocking one in a worker thread."""
+        run = getattr(self, "_invoke_async", None) or self._invoke
+        if inspect.iscoroutinefunction(run):
+            return await run(**kwargs)
+        if self.executor is None:
+            return await thread_pool_exec(run, **kwargs)
+        return await asyncio.get_running_loop().run_in_executor(self.executor, copy_context().run, partial(run, **kwargs))
 
-    async def invoke_async(self, **kwargs) -> dict[str, Any]:
-        """
-        Async wrapper for component invocation.
-        Prefers coroutine `_invoke_async` if present; otherwise falls back to `_invoke`.
-        Handles timing and error recording consistently with `invoke`.
-        """
+    async def invoke_async(self, **kwargs: Any) -> dict[str, Any] | None:
+        """Run the component, recording its timing and its error among the outputs."""
         self.set_output("_created_time", time.perf_counter())
         try:
             if self.check_if_canceled("Component processing"):
                 return
 
-            fn_async = getattr(self, "_invoke_async", None)
-            if fn_async and asyncio.iscoroutinefunction(fn_async):
-                await fn_async(**kwargs)
-            elif asyncio.iscoroutinefunction(self._invoke):
-                await self._invoke(**kwargs)
-            else:
-                await thread_pool_exec(self._invoke, **kwargs)
+            await self._execute(kwargs)
         except Exception as e:
             if self.get_exception_default_value():
                 self.set_exception_default_value()
@@ -555,9 +546,6 @@ class ComponentBase(ABC):
         if hasattr(self._param, name):
             return getattr(self._param, name)
         return None
-
-    def debug(self, **kwargs):
-        return self._invoke(**kwargs)
 
     def get_parent(self) -> object | None:
         pid = self._canvas.get_component(self._id).get("parent_id")

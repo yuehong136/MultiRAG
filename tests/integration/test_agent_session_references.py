@@ -23,7 +23,6 @@ import psutil
 import pytest
 import requests
 import sqlalchemy as sa
-import uvicorn  # noqa: F401 -- load the runner before legacy nest_asyncio patches
 from PIL import Image
 from redis import Redis
 from sqlalchemy.orm import Session

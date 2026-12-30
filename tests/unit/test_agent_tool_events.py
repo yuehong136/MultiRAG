@@ -142,7 +142,7 @@ async def test_failure_a_tool_wrote_for_the_model_is_read_as_written() -> None:
 async def test_run_as_a_node_of_the_canvas_the_error_is_still_the_nodes(tool_class: type[_FailingTool]) -> None:
     tool = tool_class()
 
-    result = await tool.invoke_async() if tool_class is _FailingAsyncTool else tool.invoke()
+    result = await tool.invoke_async()
 
     assert result == "provider said no"
     assert tool.output("_ERROR") == "provider said no"

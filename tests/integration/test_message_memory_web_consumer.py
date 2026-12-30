@@ -13,7 +13,6 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-import uvicorn  # noqa: F401 -- initialize before the legacy Message asyncio bridge
 from sqlalchemy.orm import Session
 
 from agent.component import message as message_module

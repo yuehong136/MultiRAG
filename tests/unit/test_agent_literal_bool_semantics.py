@@ -1,5 +1,6 @@
 """Literal evaluation and boolean operations through actual Canvas components."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -45,7 +46,7 @@ def test_literal_eval_dispatch_keeps_normalized_objects_and_nested_values(wrap_l
     values = {"env.source": [source, None, 2, "skip"] if wrap_list else source, "env.missing": None}
     with _canvas({"DataOperations:parse": _node("DataOperations", {"operations": "literal_eval", "query": ["env.source", "env.missing"]})}, values) as canvas:
         component = canvas.get_component_obj("DataOperations:parse")
-        result = component.invoke()
+        result = asyncio.run(component.invoke_async())
         assert not result.get("_ERROR") and component.output("result") == [expected]
         assert component.output("result")[0]["false"] is False
         assert type(component.output("result")[0]["zero"]) is int
@@ -55,7 +56,7 @@ def test_literal_eval_dispatch_keeps_normalized_objects_and_nested_values(wrap_l
 @pytest.mark.parametrize("value,expected", [(True, False), (False, False), (8, 0), (2.5, 0.0), ("text", ""), ({"old": 1}, {}), ([1], [])])
 def test_clear_preserves_boolean_and_numeric_types_in_serialized_canvas(value: Any, expected: Any) -> None:
     with _canvas({"VariableAssigner:clear": _node("VariableAssigner", {"variables": [{"variable": "env.target", "operator": "clear"}]})}, {"env.target": value}) as canvas:
-        result = canvas.get_component_obj("VariableAssigner:clear").invoke()
+        result = asyncio.run(canvas.get_component_obj("VariableAssigner:clear").invoke_async())
         assert not result.get("_ERROR")
         actual = canvas.get_variable_value("env.target")
         assert actual == expected and type(actual) is type(expected)

@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from string import Template
-from typing import Any, Protocol, cast, override
+from typing import Any, Protocol, cast, runtime_checkable
 
 import httpx2
 from opentelemetry import trace
@@ -249,8 +249,11 @@ def mcp_failure(error: BaseException, status: int | None = None) -> MCPFailure:
     }.get(status or _extract_http_status(error) or 0, MCPFailure.MCP_CONNECTION_FAILED)
 
 
+@runtime_checkable
 class ToolCallSession(Protocol):
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> str: ...
+    """What a model's tool loop is bound to."""
+
+    async def tool_call_async(self, name: str, arguments: dict[str, Any]) -> Any: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -472,7 +475,9 @@ class _LegacyElicitationBridge:
             raise ValueError("legacy MCP interaction guard was not replayed")
 
 
-class MCPToolCallSession(ToolCallSession):
+class MCPToolCallSession:
+    """One MCP connection on an event loop of its own; its blocking calls belong on a worker thread."""
+
     _ALL_INSTANCES: weakref.WeakSet["MCPToolCallSession"] = weakref.WeakSet()
     # A caller that must know what left asks for this first.
     obeys_send_gate = True
@@ -1278,7 +1283,6 @@ class MCPToolCallSession(ToolCallSession):
             logging.error("MCP tool discovery failed: %s", mcp_failure(error).name)
             raise
 
-    @override
     def tool_call(self, name: str, arguments: dict[str, Any], timeout: float | int = MCP_TOOL_CALL_TIMEOUT) -> str:
         if self._close:
             _call_failed("Session is closed")

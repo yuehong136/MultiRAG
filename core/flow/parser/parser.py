@@ -1418,7 +1418,7 @@ class Parser(ProcessBase):
             )
             cv_mdl = LLMBundle(db, self._canvas.get_tenant_id(), cv_config)
         video_prompt = str(conf.get("prompt", "") or "")
-        txt = asyncio.run(cv_mdl.async_chat(system="", history=[], gen_conf={}, video_bytes=blob, filename=name, video_prompt=video_prompt))
+        txt = asyncio.run(cv_mdl.async_chat(system="", history=[], gen_conf={}, video_bytes=blob, filename=name, video_prompt=video_prompt))  # noqa: TID251 -- runs in a worker thread
 
         self.set_output("text", txt)
 
