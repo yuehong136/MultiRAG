@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from api.db.services.llm_service import LLMBundle
 from api.db.services.tenant_llm_service import TenantLangfuseService, TenantLLMService
+from common.log_utils import sanitize_message
 from common.token_utils import encoder
 
 
@@ -161,7 +162,9 @@ def test_embedding_token_budget_preserves_utf8_and_private_text(make_bundle: Cal
     prefix = batch[1]
     assert text.startswith(prefix) and 90 <= len(encoder.encode(prefix)) <= 95
     assert "private-value" not in caplog.text
-    assert "index=1" in caplog.text and "target_tokens=95" in caplog.text and "embedding-model" in caplog.text
+    expected = f"Embedding input truncated (tokens): model=embedding-model input_index=1 original={len(encoder.encode_ordinary(text))} budget=95"
+    assert expected in caplog.messages
+    assert sanitize_message(expected) == expected
 
 
 def test_tiny_embedding_limit_rejects_impossible_character_without_usage(make_bundle: Callable[..., Any]) -> None:

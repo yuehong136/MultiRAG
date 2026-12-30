@@ -223,7 +223,7 @@ def truncate_embedding_input(text: str, budget: int, *, model: str = "", index: 
     if len(tokens) <= budget:
         return text
     if model:
-        logging.debug("Embedding input truncated: model=%s input_index=%d original_tokens=%d target_tokens=%d", model, index, len(tokens), budget)
+        logging.debug("Embedding input truncated (tokens): model=%s input_index=%d original=%d budget=%d", model, index, len(tokens), budget)
     # Tokenization may change at the new end of a string. Recheck the decoded
     # prefix, including when the last token ended halfway through a character.
     end = budget
