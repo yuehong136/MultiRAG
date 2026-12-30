@@ -238,7 +238,8 @@
                     "params": {
                         "cross_languages": [],
                         "empty_response": "",
-                        "kb_ids": [],
+                        "dataset_ids": [],
+                        "retrieval_from": "dataset",
                         "keywords_similarity_weight": 0.7,
                         "outputs": {
                             "formalized_content": {
@@ -267,7 +268,8 @@
                     "params": {
                         "cross_languages": [],
                         "empty_response": "",
-                        "kb_ids": [],
+                        "dataset_ids": [],
+                        "retrieval_from": "dataset",
                         "keywords_similarity_weight": 0.7,
                         "meta_data_filter": {},
                         "outputs": {
@@ -586,7 +588,8 @@
                         "form": {
                             "cross_languages": [],
                             "empty_response": "",
-                            "kb_ids": [],
+                            "dataset_ids": [],
+                            "retrieval_from": "dataset",
                             "keywords_similarity_weight": 0.7,
                             "meta_data_filter": {},
                             "outputs": {
@@ -684,7 +687,8 @@
                         "form": {
                             "cross_languages": [],
                             "empty_response": "",
-                            "kb_ids": [],
+                            "dataset_ids": [],
+                            "retrieval_from": "dataset",
                             "keywords_similarity_weight": 0.7,
                             "outputs": {
                                 "formalized_content": {
