@@ -1,4 +1,5 @@
-FROM node:24.13-bookworm-slim
+# Stay on 24.22.1 or later: earlier 24.x releases bundle the Brotli decoder flaw CVE-2026-111497.
+FROM node:24.24-bookworm-slim
 
 ARG NEED_MIRROR=1
 
