@@ -13,7 +13,7 @@ from api.service.askdata_service.util.askdata_logger import get_askdata_logger
 logger = get_askdata_logger()
 
 
-async def event_generator(request: Request, event_id: str) -> AsyncGenerator[bytes, None]:
+async def event_generator(request: Request, event_id: str) -> AsyncGenerator[bytes]:
     """
     事件生成器，用于生成SSE事件流。
     - 在接收到 'stream_end' 事件后会自动关闭连接。

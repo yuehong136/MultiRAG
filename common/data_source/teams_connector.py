@@ -163,7 +163,7 @@ class TeamsConnector(CheckpointedConnectorWithPermSync, SlimConnectorWithPermSyn
     def validate_checkpoint_json(self, checkpoint_json: str) -> TeamsCheckpoint:
         return TeamsCheckpoint.model_validate_json(checkpoint_json, strict=True)
 
-    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument]]:
         batch: list[SlimDocument] = []
         for team, channel, message in self._threads():
             if callback is not None and callback.should_stop():

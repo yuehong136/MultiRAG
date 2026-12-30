@@ -376,7 +376,7 @@ class JiraConnector(CheckpointedConnectorWithPermSync, SlimConnectorWithPermSync
     def retrieve_all_slim_docs_perm_sync(
         self,
         callback: Any = None,
-    ) -> Generator[list[SlimDocument], None, None]:
+    ) -> Generator[list[SlimDocument]]:
         """Return lightweight references to Jira issues (used for permission syncing)."""
         if not self.jira_client:
             raise ConnectorMissingCredentialError("Jira")

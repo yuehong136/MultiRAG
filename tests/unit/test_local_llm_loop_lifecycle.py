@@ -25,8 +25,8 @@ def local(monkeypatch: pytest.MonkeyPatch) -> tuple[LocalLLM, list[Any]]:
 
         return SimpleNamespace(close=close)
 
-    def stream(client: Any, endpoint: str, prompt: str) -> AsyncGenerator[Any, None]:
-        async def responses() -> AsyncGenerator[Any, None]:
+    def stream(client: Any, endpoint: str, prompt: str) -> AsyncGenerator[Any]:
+        async def responses() -> AsyncGenerator[Any]:
             try:
                 yield SimpleNamespace(text="one")
                 if prompt == "error":
@@ -124,7 +124,7 @@ async def test_owned_loop_drains_client_child_tasks() -> None:
         finally:
             closed.set()
 
-    async def stream() -> AsyncGenerator[str, None]:
+    async def stream() -> AsyncGenerator[str]:
         owned.append(asyncio.create_task(child()))
         await asyncio.sleep(0)
         yield "body"

@@ -38,7 +38,7 @@ class SyncLLMClient(BaseLLMClient):
         completion = self.client.chat.completions.create(model=self.model_id, messages=self._create_messages(system_content, user_content))
         return completion.choices[0].message.content
 
-    def streaming_request(self, system_content: str | None, user_content: str) -> Generator[str, None, None]:
+    def streaming_request(self, system_content: str | None, user_content: str) -> Generator[str]:
         stream = self.client.chat.completions.create(model=self.model_id, messages=self._create_messages(system_content, user_content), stream=True)
         for chunk in stream:
             if chunk.choices:
@@ -62,7 +62,7 @@ class AsyncLLMClient(BaseLLMClient):
 
 
 # 同步使用示例
-def print_streaming_response(generator: Generator[str, None, None]):
+def print_streaming_response(generator: Generator[str]):
     for chunk in generator:
         print(chunk, end="")
     print()

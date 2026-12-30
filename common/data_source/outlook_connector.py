@@ -236,7 +236,7 @@ class OutlookConnector(CheckpointedConnectorWithPermSync, SlimConnectorWithPermS
     ) -> Generator[Document | ConnectorFailure, None, OutlookCheckpoint]:
         return self.load_from_checkpoint(start, end, checkpoint)
 
-    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument]]:
         # Outlook deletion is deliberately disabled: do not expose a change set
         # as an authoritative snapshot to destructive reconciliation callers.
         raise ConnectorValidationError("Outlook deletion synchronization is not supported")

@@ -328,7 +328,7 @@ class MultiRAGBindingExecutionClient:
         identity: IncomingIdentityAssertion | None = None,
         operation: Literal["message", "regenerate"] = "message",
         presentation_ref: str | None = None,
-    ) -> AsyncGenerator[BindingExecutionEvent, None]:
+    ) -> AsyncGenerator[BindingExecutionEvent]:
         """Execute a binding and yield its only trusted, user-visible event stream.
 
         Declared as a generator, not a bare iterator: the consumer closes this

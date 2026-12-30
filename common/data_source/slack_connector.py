@@ -93,7 +93,7 @@ def default_msg_filter(message: MessageType) -> SlackMessageFilterReason | None:
     return None
 
 
-def _pages(call: Callable[..., Any], field: str, check_active: Callable[[], None] | None = None, **kwargs: Any) -> Generator[dict[str, Any], None, None]:
+def _pages(call: Callable[..., Any], field: str, check_active: Callable[[], None] | None = None, **kwargs: Any) -> Generator[dict[str, Any]]:
     cursor: str | None = None
     seen: set[str] = set()
     while True:
@@ -172,7 +172,7 @@ def get_channel_messages(
     latest: str | None = None,
     callback: Any = None,
     check_active: Callable[[], None] | None = None,
-) -> Generator[list[MessageType], None, None]:
+) -> Generator[list[MessageType]]:
     """Get all messages in a channel"""
     if check_active is not None:
         check_active()
@@ -508,7 +508,7 @@ class SlackConnector(
         for documents in self._fetch_document_batches(callback=callback):
             yield [SlimDocument(id=document.id) for document in documents]
 
-    def _fetch_document_batches(self, start: float = 0.0, end: float | None = None, callback: Any = None) -> Generator[list[Document], None, None]:
+    def _fetch_document_batches(self, start: float = 0.0, end: float | None = None, callback: Any = None) -> Generator[list[Document]]:
         if self.client is None or self.text_cleaner is None:
             raise ConnectorMissingCredentialError("Slack")
         end = datetime.now(UTC).timestamp() if end is None else end
@@ -550,10 +550,10 @@ class SlackConnector(
         if batch:
             yield batch
 
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         return self._fetch_document_batches()
 
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         return self._fetch_document_batches(start, end)
 
     def load_from_checkpoint(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch, checkpoint: ConnectorCheckpoint) -> Generator[Document | ConnectorFailure, None, ConnectorCheckpoint]:

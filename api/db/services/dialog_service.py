@@ -134,7 +134,7 @@ def _resolve_dialog_primary_model_config(db: Session, dialog: Any) -> dict[str, 
     return _resolve_model_config(db, dialog.tenant_id, dialog.tenant_llm_id, model_type, reference)
 
 
-def sync_async_generator(async_gen: AsyncGenerator[Any, None]) -> Generator[Any, None, None]:
+def sync_async_generator(async_gen: AsyncGenerator[Any]) -> Generator[Any]:
     """将异步生成器转换为同步生成器"""
     loop = asyncio.new_event_loop()
     try:
@@ -218,7 +218,7 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
         bindings[kb][1].extend(research_graphs(db, db.get_one(Knowledgebase, kb), records))
     required = {(kb, doc) for kb, members, _ in clusters for doc in members}
     live_docs: set[tuple[str, str]] = set()
-    for batch in batched(required, 1024):
+    for batch in batched(required, 1024, strict=False):
         stmt = select(Document.kb_id, Document.id).where(tuple_(Document.kb_id, Document.id).in_(batch), Document.status == "1")
         live_docs.update((kb, doc) for kb, doc in db.execute(stmt))
     for kb, members, payload in clusters:
@@ -332,7 +332,7 @@ async def _deep_research_events(
     question: str,
     *,
     depth: int = 3,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     """Bridge request-local progress, including failure before the first callback."""
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 
@@ -640,9 +640,7 @@ class DialogService(CommonService):
         return res
 
 
-def chat_solo(
-    db: Session, dialog: Any, messages: list[dict[str, Any]], stream: bool = True, *, session_id: str | None = None, trace_user_id: str | None = None
-) -> Generator[dict[str, Any], None, None]:
+def chat_solo(db: Session, dialog: Any, messages: list[dict[str, Any]], stream: bool = True, *, session_id: str | None = None, trace_user_id: str | None = None) -> Generator[dict[str, Any]]:
     llm_model_config = _resolve_dialog_primary_model_config(db, dialog)
     llm_type = _chat_capability([llm_model_config["mdl_type"]])
     attachments = ""
@@ -693,7 +691,7 @@ def chat_solo(
 
 async def async_chat_solo(
     db: Session, dialog: Any, messages: list[dict[str, Any]], stream: bool = True, *, session_id: str | None = None, trace_user_id: str | None = None
-) -> AsyncGenerator[dict[str, Any], None]:
+) -> AsyncGenerator[dict[str, Any]]:
     """异步版本的 chat_solo"""
     llm_model_config = _resolve_dialog_primary_model_config(db, dialog)
     llm_type = _chat_capability([llm_model_config["mdl_type"]])
@@ -1392,7 +1390,7 @@ async def async_chat(
     stream: bool = True,
     run_context: RunContext | None = None,
     **kwargs: Any,
-) -> AsyncGenerator[dict[str, Any], None]:
+) -> AsyncGenerator[dict[str, Any]]:
     """异步版本的 chat(AsyncSession 全链路;遗留同步 service 经 run_sync 桥接)"""
     logging.debug("Begin async_chat")
     if run_context is not None and run_context.tenant_id != dialog.tenant_id:
@@ -2515,7 +2513,7 @@ def _require_search_answer(text: str) -> None:
         raise RuntimeError("Search model returned no visible answer")
 
 
-def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None) -> Generator[dict[str, Any], None, None]:
+def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None) -> Generator[dict[str, Any]]:
     if search_config is None:
         search_config = {}
     gen_conf = search_generation(search_config, summary=True)
@@ -2617,7 +2615,7 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
 
 async def async_ask(
     db: AsyncSession, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None
-) -> AsyncGenerator[dict[str, Any], None]:
+) -> AsyncGenerator[dict[str, Any]]:
     """异步版本的 ask（AsyncSession；遗留同步 service 经 run_sync 桥接）"""
     if search_config is None:
         search_config = {}

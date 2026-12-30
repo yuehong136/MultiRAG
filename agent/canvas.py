@@ -587,7 +587,7 @@ class Canvas(Graph):
                 with CancelScope(shield=True):
                     await finish_owned_work(asyncio.gather(*(close_session(session) for session in sessions)))
 
-    async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         usage = AgentRunUsage(self._tenant_id, self.artifact_session_id or self._id or self.task_id, self.artifact_owner_id)
         recorder = self._event_recorder
         observation = recorder.turn(self._tenant_id, self.artifact_owner_id) if recorder is not None else nullcontext()

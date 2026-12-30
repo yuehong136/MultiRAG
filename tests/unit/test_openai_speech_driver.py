@@ -62,7 +62,7 @@ async def test_a_listener_that_leaves_ends_the_session_at_once_and_not_on_the_ev
 
     with listening_in_a_thread(service) as root:
 
-        def sound() -> Generator[bytes, None, None]:
+        def sound() -> Generator[bytes]:
             try:
                 yield from OpenAITTS("upstream-key", "gpt-realtime-2.1-mini", root).tts(_TEXT)
             finally:

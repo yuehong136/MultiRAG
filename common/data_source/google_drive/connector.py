@@ -1185,11 +1185,7 @@ class CheckpointOutputWrapper:
     def __call__(
         self,
         checkpoint_connector_generator: CheckpointOutput,
-    ) -> Generator[
-        tuple[Document | None, ConnectorFailure | None, GoogleDriveCheckpoint | None],
-        None,
-        None,
-    ]:
+    ) -> Generator[tuple[Document | None, ConnectorFailure | None, GoogleDriveCheckpoint | None]]:
         # grabs the final return value and stores it in the `next_checkpoint` variable
         def _inner_wrapper(
             checkpoint_connector_generator: CheckpointOutput,

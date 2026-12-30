@@ -120,7 +120,7 @@ def _check_task(task_id: str) -> None:
 
 
 def _sources(index: CompilationIndex, key: str, manifests: list[Data], task_id: str) -> Iterator[Data]:
-    for batch in batched(manifests, 256):
+    for batch in batched(manifests, 256, strict=False):
         _check_task(task_id)
         actual = index.read(list(batch))
         for row, manifest in zip(actual, batch, strict=True):
@@ -192,7 +192,7 @@ def _stage(index: CompilationIndex, inputs: structures.Sources, task_id: str, mo
             continue
         start = len(result)
         items = _sources(index, key, manifests, task_id)
-        for batch in batched(_aggregate_rows(index, kind, key, items), 32):
+        for batch in batched(_aggregate_rows(index, kind, key, items), 32, strict=False):
             _check_task(task_id)
             changed = []
             texts: list[str | None] = []

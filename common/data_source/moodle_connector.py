@@ -132,7 +132,7 @@ class MoodleConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
             raise ConnectorValidationError("Moodle activity description is malformed")
         return bool(description.strip())
 
-    def _iter_modules(self, courses: list[Any]) -> Generator[tuple[Any, Any, Any], None, None]:
+    def _iter_modules(self, courses: list[Any]) -> Generator[tuple[Any, Any, Any]]:
         self._forum_cache = None
         seen: set[str] = set()
         for course in courses:
@@ -150,7 +150,7 @@ class MoodleConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
                         seen.add(identifier)
                         yield course, section, module
 
-    def retrieve_all_slim_docs_perm_sync(self) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self) -> Generator[list[SlimDocument]]:
         batch: list[SlimDocument] = []
         for _, _, module in self._iter_modules(self._get_enrolled_courses()):
             batch.append(SlimDocument(id=self._module_id(module)))
@@ -160,7 +160,7 @@ class MoodleConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
         if batch:
             yield batch
 
-    def _yield_in_batches(self, generator: Generator[Document, None, None]) -> Generator[list[Document], None, None]:
+    def _yield_in_batches(self, generator: Generator[Document]) -> Generator[list[Document]]:
         yield from batch_generator(generator, self.batch_size)
 
     def load_credentials(self, credentials: dict[str, Any]) -> None:
@@ -198,7 +198,7 @@ class MoodleConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
     # Data loading & polling
     # -------------------------------------------------------------------------
 
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         if not self.moodle_client:
             raise ConnectorMissingCredentialError("Moodle client not initialized")
 
@@ -210,7 +210,7 @@ class MoodleConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
 
         yield from self._yield_in_batches(self._process_courses(courses))
 
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         if not self.moodle_client:
             raise ConnectorMissingCredentialError("Moodle client not initialized")
 
@@ -228,13 +228,13 @@ class MoodleConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
     def _get_course_contents(self, course_id: int) -> list[Any]:
         return self._objects(self._api("core_course_get_contents", courseid=course_id), "course contents")
 
-    def _process_courses(self, courses: list[Any]) -> Generator[Document, None, None]:
+    def _process_courses(self, courses: list[Any]) -> Generator[Document]:
         for course, section, module in self._iter_modules(courses):
             document = self._process_module(course, section, module)
             if document is not None:
                 yield document
 
-    def _get_updated_content(self, courses: list[Any], start: float, end: float) -> Generator[Document, None, None]:
+    def _get_updated_content(self, courses: list[Any], start: float, end: float) -> Generator[Document]:
         for course, section, module in self._iter_modules(courses):
             times = [getattr(module, "timecreated", 0), getattr(module, "timemodified", 0), getattr(module, "added", 0)]
             times.extend(getattr(entry, "timemodified", 0) for entry in getattr(module, "contents", []))

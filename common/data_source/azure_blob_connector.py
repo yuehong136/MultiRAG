@@ -277,7 +277,7 @@ class AzureBlobConnector(LoadConnector, PollConnector, FingerprintConnector, Che
             metadata={"container": client.container_name, "prefix": self.prefix, "etag": etag},
         )
 
-    def _iter_documents(self, start: float | None = None, end: float | None = None, checkpoint: ConnectorCheckpoint | None = None) -> Generator[list[Document], None, None]:
+    def _iter_documents(self, start: float | None = None, end: float | None = None, checkpoint: ConnectorCheckpoint | None = None) -> Generator[list[Document]]:
         with self.session():
             batch: list[Document] = []
             for record in self.list_keys():
@@ -294,10 +294,10 @@ class AzureBlobConnector(LoadConnector, PollConnector, FingerprintConnector, Che
             if checkpoint is not None:
                 checkpoint.has_more = False
 
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         return self._iter_documents()
 
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         return self._iter_documents(start, end)
 
     def build_dummy_checkpoint(self) -> AzureBlobCheckpoint:
@@ -316,7 +316,7 @@ class AzureBlobConnector(LoadConnector, PollConnector, FingerprintConnector, Che
     ) -> Generator[Document | ConnectorFailure, None, ConnectorCheckpoint]:
         return self.load_from_checkpoint(start, end, checkpoint)
 
-    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument]]:
         with self.session():
             batch: list[SlimDocument] = []
             for record in self.list_keys():

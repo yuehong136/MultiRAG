@@ -318,7 +318,7 @@ def prepare(payload: dict[str, Any], tool: SearchTool) -> dict[str, Any]:
 _SEPARATORS = (b"\r\n\r\n", b"\n\n", b"\r\r")
 
 
-async def events_of(stream: AsyncIterator[bytes]) -> AsyncGenerator[dict[str, Any], None]:
+async def events_of(stream: AsyncIterator[bytes]) -> AsyncGenerator[dict[str, Any]]:
     """The events of a Messages stream, as the objects their ``data`` lines hold."""
     buffer = bytearray()
     async for chunk in stream:
@@ -463,7 +463,7 @@ class Turn:
         """The turn's usage as its last event reports it."""
         return {**self.counts, "server_tool_use": {"web_search_requests": self.searches}}
 
-    async def run(self, first: AsyncIterator[bytes], following: Callable[[dict[str, Any]], Awaitable[AsyncIterator[bytes]]]) -> AsyncGenerator[dict[str, Any], None]:
+    async def run(self, first: AsyncIterator[bytes], following: Callable[[dict[str, Any]], Awaitable[AsyncIterator[bytes]]]) -> AsyncGenerator[dict[str, Any]]:
         """The events of the caller's one message. ``following`` opens the next upstream answer; it raises ``LegFailed``."""
         stream = first
         # After its first answer the model gets one more for every search it may make, and one to answer in.
@@ -519,7 +519,7 @@ class Turn:
         self.failed = True
         yield {"type": "error", "error": {"type": "api_error", "message": message}}
 
-    async def _read(self, stream: AsyncIterator[bytes], blocks: list[dict[str, Any]], calls: list[_Call], leg: "_Leg") -> AsyncGenerator[dict[str, Any], None]:
+    async def _read(self, stream: AsyncIterator[bytes], blocks: list[dict[str, Any]], calls: list[_Call], leg: "_Leg") -> AsyncGenerator[dict[str, Any]]:
         """Pass one upstream answer on, renumbered into the caller's message, with its search calls as server tool uses."""
         counts: dict[str, int] = {}
         position: dict[int, tuple[int, int]] = {}

@@ -41,7 +41,7 @@ def audit(tool: Callable[..., Json], armature: str, parents: dict[str, str | Non
     require(bool(parents) and bool(parts))
     scanned = total = assignments = influences = batches = 0
     worst = 0.0
-    for names in batched(parts, MESH_LIMIT):
+    for names in batched(parts, MESH_LIMIT, strict=False):
         response = tool(armature_name=armature, mesh_names=list(names), max_bones=1024, max_vertices_per_mesh=VERTEX_LIMIT, include_constraints=False)
         require(response.get("success") is True)
         data = response["context"]

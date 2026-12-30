@@ -38,7 +38,7 @@ class AirtableConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
         self._airtable_client: AirtableApi | None = None
         self.size_threshold = AIRTABLE_CONNECTOR_SIZE_THRESHOLD
 
-    def _iter_attachment_entries(self) -> Generator[tuple[str, dict[str, Any], str | None], None, None]:
+    def _iter_attachment_entries(self) -> Generator[tuple[str, dict[str, Any], str | None]]:
         """Share source identities between ingestion and complete, paginated listing."""
         if not self._airtable_client:
             raise ConnectorMissingCredentialError("Airtable credentials not loaded")
@@ -153,7 +153,7 @@ class AirtableConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
         if batch:
             yield batch
 
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         """Poll source to get documents"""
         start_dt = datetime.fromtimestamp(start, tz=UTC)
         end_dt = datetime.fromtimestamp(end, tz=UTC)

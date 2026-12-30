@@ -28,7 +28,7 @@ def test_sse_multiline_data_and_metadata_are_decoded_without_losing_frames() -> 
 def _source(client: TestClient, monkeypatch: pytest.MonkeyPatch, chunks: list[Any], *, category: CanvasCategory = CanvasCategory.Agent, dsl: dict[str, Any] | None = None) -> dict[str, Any]:
     state: dict[str, Any] = {"closed": False}
 
-    async def completion(**kwargs: Any) -> AsyncGenerator[Any, None]:
+    async def completion(**kwargs: Any) -> AsyncGenerator[Any]:
         state["request"] = kwargs
         try:
             for chunk in chunks:

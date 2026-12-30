@@ -607,7 +607,7 @@ async def completion(
     prepared_run: PreparedAgentRun | None = None,
     share_scope: AgentShareScope | None = None,
     **kwargs: Any,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     """
     FastAPI 里可直接作为 StreamingResponse 的迭代器：
         return StreamingResponse(completion(db, tenant_id, agent_id, **payload), media_type="text/event-stream")
@@ -1024,7 +1024,7 @@ async def completion_openai(
     session_id: str | None = None,
     stream: bool = True,
     **kwargs: Any,
-) -> AsyncGenerator[str | dict[str, Any], None]:
+) -> AsyncGenerator[str | dict[str, Any]]:
     """
     OpenAI 兼容适配器，基于 completion() 函数封装。
     - 调用 completion() 获取内部 SSE 流
@@ -1038,7 +1038,7 @@ async def completion_openai(
     run_kwargs.setdefault("user_id", "")
     received_event = False
 
-    async def responses() -> AsyncGenerator[dict[str, Any], None]:
+    async def responses() -> AsyncGenerator[dict[str, Any]]:
         nonlocal received_event
         async with aclosing(completion(db=db, tenant_id=tenant_id, agent_id=agent_id, session_id=session_id, **run_kwargs)) as answers:
             async for answer in answers:

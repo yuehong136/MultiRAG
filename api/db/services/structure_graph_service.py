@@ -177,7 +177,7 @@ def prepare(index: CompilationIndex, manifests: list[Data], sources: dict[str, l
             else:
                 pending.append(row)
         hydrated = {}
-        for batch in batched(pending, 128):
+        for batch in batched(pending, 128, strict=False):
             for row in _read(index, list(batch)):
                 payload = json.loads(row["content_with_weight"])
                 if row["knowledge_graph_kwd"] == "entity":
@@ -341,7 +341,7 @@ def wiki_graph(index: CompilationIndex, manifests: list[Data], node: str, keywor
     if slug:
         seeds = [lookup[slug]] if slug in lookup else []
     elif query:
-        for batch in batched(manifests, 64):
+        for batch in batched(manifests, 64, strict=False):
             for row in _read(index, list(batch)):
                 pages.append({k: row[k] for k in ("id", "slug_kwd", "title_kwd", "entity_names_kwd", "summary_with_weight") if k in row})
         seeds = [lookup[key] for key in rank_wiki_pages(pages, query, key="slug_kwd")[:cap]]

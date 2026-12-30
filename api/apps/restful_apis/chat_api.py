@@ -1004,7 +1004,7 @@ async def tts(
     tts_mdl.db = None
     await db.rollback()
 
-    def stream_audio() -> Generator[bytes, None, None]:
+    def stream_audio() -> Generator[bytes]:
         for txt in tts_mdl.speech_parts(request.text):
             try:
                 for chunk in tts_mdl.tts(txt):
@@ -1030,7 +1030,7 @@ async def tts(
     return AgentStreamingResponse(chunks(first), media_type="audio/mpeg", headers=_AUDIO_STREAM_HEADERS, close_callback=close)
 
 
-def _transcript_events(model: LLMBundle, path: str, form_stream: bool) -> Generator[str, None, None]:
+def _transcript_events(model: LLMBundle, path: str, form_stream: bool) -> Generator[str]:
     def event(data: dict[str, Any]) -> str:
         return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 

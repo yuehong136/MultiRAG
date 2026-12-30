@@ -1122,7 +1122,7 @@ class ReplicateEmbed(Base):
         if not texts:
             return np.array([]), 0
 
-        async def result() -> AsyncGenerator[np.ndarray, None]:
+        async def result() -> AsyncGenerator[np.ndarray]:
             yield await self._encode(texts)
 
         with closing(iterate_owned_stream(result)) as stream:

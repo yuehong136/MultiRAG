@@ -255,7 +255,7 @@ def _wiki_sources(tools: RAGTools, index: CompilationIndex, rows: list[Row], que
     sources: dict[str, _Sources] = {}
 
     def pages() -> Iterator[Row]:
-        for group in batched(rows, 64):
+        for group in batched(rows, 64, strict=False):
             for manifest, row in zip(group, index.read(list(group)), strict=True):
                 docs = _validated_documents(tools, index, manifest, row)
                 if not docs:

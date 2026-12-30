@@ -355,7 +355,7 @@ class ChatAgentAdapter:
         if self.agent.error():
             raise RuntimeError("Model generation failed.")
 
-    async def _tool_stream(self) -> AsyncGenerator[dict[str, Any], None]:
+    async def _tool_stream(self) -> AsyncGenerator[dict[str, Any]]:
         """Home bypasses Canvas.run. Listen for the same starts and outcomes even between model deltas."""
         from core.prompts.generator import message_fit_in
 
@@ -435,7 +435,7 @@ class ChatAgentAdapter:
         # Selecting an MCP server starts analysis even when the model answers directly.
         yield {"type": "tool_end", "content": {"total_calls": len(calls), "summary": f"Used {len(calls)} tool(s)"}}
 
-    async def chat_with_tools_stream_async(self, query: str, messages: list[dict] | None = None, knowledge_context: str = "", files: list[str] | None = None) -> AsyncGenerator[str, None]:
+    async def chat_with_tools_stream_async(self, query: str, messages: list[dict] | None = None, knowledge_context: str = "", files: list[str] | None = None) -> AsyncGenerator[str]:
         """
         异步版本的工具流式对话，直接复用Agent的异步流式能力
         """
@@ -488,7 +488,7 @@ class ChatAgentAdapter:
 
     async def chat_with_tools_stream_structured_async(
         self, query: str, messages: list[dict] | None = None, knowledge_context: str = "", files: list[str] | None = None
-    ) -> AsyncGenerator[dict[str, Any], None]:
+    ) -> AsyncGenerator[dict[str, Any]]:
         """
         异步版本的结构化工具流式对话
         返回结构化的SSE消息，每个文本消息都包含累积内容
@@ -2001,7 +2001,7 @@ async def enhanced_chat_service_sse(request: ChatRequest, db: AsyncSession = Dep
                 raise HTTPException(status_code=500, detail=detail) from None
 
         # 流式响应 - 使用原生异步方法，减少线程开销
-        async def sse_stream() -> AsyncGenerator[str, None]:
+        async def sse_stream() -> AsyncGenerator[str]:
             try:
                 if request.structured_output:
                     # 结构化输出模式 - 使用异步方法

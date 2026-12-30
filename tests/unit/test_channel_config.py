@@ -17,7 +17,7 @@ from common.constants import SERVICE_CONF
 
 
 @pytest.fixture
-def conf_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Callable[[str, str], None], None, None]:
+def conf_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Callable[[str, str], None]]:
     """将配置读取隔离到临时目录，并在测试前后清空缓存。"""
     (tmp_path / "configs").mkdir()
     monkeypatch.setattr(config_utils, "get_project_base_directory", lambda: str(tmp_path))

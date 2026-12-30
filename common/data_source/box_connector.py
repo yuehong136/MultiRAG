@@ -42,7 +42,7 @@ class BoxConnector(LoadConnector, PollConnector):
         self,
         folder_id: str,
         relative_folder_path: str = "",
-    ) -> Generator[tuple[Any, str], None, None]:
+    ) -> Generator[tuple[Any, str]]:
         if self.box_client is None:
             raise ConnectorMissingCredentialError("Box")
 

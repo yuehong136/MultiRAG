@@ -24,7 +24,7 @@ def capture_chat_model(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         async def aclose(self) -> None:
             pass
 
-        async def async_chat_streamly_delta(self, system: str, history: list[dict], gen_conf: dict, **kwargs: Any) -> AsyncGenerator[str, None]:
+        async def async_chat_streamly_delta(self, system: str, history: list[dict], gen_conf: dict, **kwargs: Any) -> AsyncGenerator[str]:
             state["calls"].append(deepcopy({"system": system, "history": history, "images": kwargs.get("images", [])}))
             yield "captured"
             if state["failure"] == "exception":

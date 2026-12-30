@@ -17,7 +17,7 @@ async def test_response_closes_owned_iterator_before_dependencies_exit(spec: str
     sending = asyncio.Event()
     never = asyncio.Event()
 
-    async def source() -> AsyncGenerator[str, None]:
+    async def source() -> AsyncGenerator[str]:
         try:
             yield "prefetched"
             yield "message"
@@ -28,7 +28,7 @@ async def test_response_closes_owned_iterator_before_dependencies_exit(spec: str
     answers = source()
     assert await anext(answers) == "prefetched"
 
-    async def body() -> AsyncGenerator[str, None]:
+    async def body() -> AsyncGenerator[str]:
         async for answer in answers:
             yield answer
 
@@ -62,7 +62,7 @@ async def test_response_propagates_task_cancellation_after_closing() -> None:
     closed: list[bool] = []
     entered = asyncio.Event()
 
-    async def source() -> AsyncGenerator[str, None]:
+    async def source() -> AsyncGenerator[str]:
         try:
             yield "message"
         finally:
@@ -102,7 +102,7 @@ async def _body_frames(response: AgentStreamingResponse) -> list[bytes]:
 
 
 async def test_event_stream_sends_comment_lines_only_while_it_is_silent() -> None:
-    async def source() -> AsyncGenerator[str, None]:
+    async def source() -> AsyncGenerator[str]:
         yield "data:first\n\n"
         await asyncio.sleep(0.2)
         yield "data:second\n\n"
@@ -120,7 +120,7 @@ async def test_event_stream_sends_comment_lines_only_while_it_is_silent() -> Non
 
 
 async def test_keep_alive_stops_with_the_stream_and_leaves_other_bodies_alone() -> None:
-    async def source() -> AsyncGenerator[str, None]:
+    async def source() -> AsyncGenerator[str]:
         yield "data:only\n\n"
 
     before = asyncio.all_tasks()
@@ -128,7 +128,7 @@ async def test_keep_alive_stops_with_the_stream_and_leaves_other_bodies_alone() 
     await asyncio.sleep(0.05)
     assert asyncio.all_tasks() == before
 
-    async def slow_json() -> AsyncGenerator[str, None]:
+    async def slow_json() -> AsyncGenerator[str]:
         await asyncio.sleep(0.05)
         yield "{}"
 
@@ -138,7 +138,7 @@ async def test_keep_alive_stops_with_the_stream_and_leaves_other_bodies_alone() 
 async def test_keep_alive_ends_when_the_client_is_gone() -> None:
     sent: list[bytes] = []
 
-    async def source() -> AsyncGenerator[str, None]:
+    async def source() -> AsyncGenerator[str]:
         yield "data:first\n\n"
         await asyncio.Event().wait()
 

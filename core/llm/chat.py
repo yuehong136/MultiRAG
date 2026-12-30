@@ -1134,7 +1134,7 @@ class LocalLLM(Base):
 
         return client.stream_doc(on=endpoint, inputs=prompt, return_type=Generation)
 
-    async def _responses(self, endpoint: str, prompt: Any) -> AsyncGenerator[str, None]:
+    async def _responses(self, endpoint: str, prompt: Any) -> AsyncGenerator[str]:
         client = self._create_client()
         try:
             res = self._request_stream(client, endpoint, prompt)
@@ -1636,7 +1636,7 @@ class ReplicateChat(Base):
         yield num_tokens_from_string(answer)
 
     def _chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> tuple[str, int]:
-        async def result() -> AsyncGenerator[tuple[str, int], None]:
+        async def result() -> AsyncGenerator[tuple[str, int]]:
             yield await self.async_chat(None, history, gen_conf, **kwargs)
 
         with closing(iterate_owned_stream(result)) as stream:

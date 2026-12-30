@@ -116,7 +116,7 @@ async def _stream_chat_completion_sse(
     need_reference: bool,
     include_reference_metadata: bool,
     metadata_fields: list[str] | None,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     created = int(time.time())
     prompt_tokens = num_tokens_from_string(prompt)
     completion_tokens = 0

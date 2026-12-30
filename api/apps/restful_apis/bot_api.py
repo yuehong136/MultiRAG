@@ -688,7 +688,7 @@ async def agent_bot_completions(
 
     if req.get("stream", True):
 
-        async def stream() -> AsyncGenerator[str, None]:
+        async def stream() -> AsyncGenerator[str]:
             terminal = False
             identity: dict[str, str] = {}
             try:
@@ -855,7 +855,7 @@ async def ask_about_embedded(
     if selected_kbs != [] and not await _accessible_shared_kbs(db, selected_kbs, tenant_id):
         return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="No authorization for the selected dataset.")
 
-    async def stream() -> AsyncGenerator[str, None]:
+    async def stream() -> AsyncGenerator[str]:
         nonlocal req, uid, db
         try:
             include, fields = resolve_reference_metadata_preferences(req, search_config)
@@ -1241,7 +1241,7 @@ def tts(
         return get_error_data_result(retmsg=str(e))
     tts_mdl = LLMBundle(db, tenant_id, default_tts_model_config)
 
-    def stream_audio() -> Generator[bytes, None, None]:
+    def stream_audio() -> Generator[bytes]:
         try:
             for txt in tts_mdl.speech_parts(text):
                 yield from tts_mdl.tts(txt)

@@ -485,7 +485,7 @@ def iframe_completion(db: Session, dialog_id: str, question: str | None, session
 
 async def async_iframe_completion(
     db: AsyncSession, dialog_id: str, question: str | None, session_id: str | None = None, stream: bool | None = True, *, tenant_id: str, **kwargs: Any
-) -> AsyncGenerator[Any, None]:
+) -> AsyncGenerator[Any]:
     dialog, session = await db.run_sync(lambda s: validate_iframe_access(s, dialog_id, tenant_id, session_id))  # TODO(async-phase4)
     if session is None:
         initial = _iframe_session(dialog, tenant_id)

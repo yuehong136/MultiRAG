@@ -470,7 +470,7 @@ def _record_stage(layout: Layout, stage: str, status: str) -> None:
 
 
 @contextmanager
-def _operation_lock(layout: Layout) -> Generator[None, None, None]:
+def _operation_lock(layout: Layout) -> Generator[None]:
     repository_digest = hashlib.sha256(str(REPOSITORY_ROOT.resolve()).encode()).hexdigest()[:24]
     paths = (
         Path(tempfile.gettempdir()) / f"multirag-secure-leave-{repository_digest}.lock",

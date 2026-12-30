@@ -455,7 +455,7 @@ class LLM(ComponentBase):
         message = target["obj"]
         return message.component_name.lower() == "message" and message.consumes_component(self._id) and self._canvas.can_defer_to_reader(self._id, downstream[0])
 
-    async def _deferred_content(self, generate: Callable[..., AsyncGenerator[str, None]], *args: Any) -> AsyncGenerator[str, None]:
+    async def _deferred_content(self, generate: Callable[..., AsyncGenerator[str]], *args: Any) -> AsyncGenerator[str]:
         # Some model adapters set _ERROR and stop, others yield the error
         # marker first. Neither may be rendered as a successful template.
         try:
@@ -553,7 +553,7 @@ class LLM(ComponentBase):
         self,
         msg: list[dict[str, Any]],
         **kwargs: Any,
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncGenerator[str]:
         stream_kwargs = {"images": self.imgs} if self.imgs else {}
         stream_kwargs.update(self._get_chat_template_kwargs())
         stream_kwargs.update(kwargs)
@@ -565,7 +565,7 @@ class LLM(ComponentBase):
         self,
         msg: list[dict[str, Any]],
         stream_kwargs: dict[str, Any],
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncGenerator[str]:
         """Yield one visible answer, retrying a reasoning-only provider once.
 
         Some OpenAI-compatible reasoning providers occasionally finish with
@@ -629,7 +629,7 @@ class LLM(ComponentBase):
         self,
         prompt: str,
         msg: list[dict[str, Any]],
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncGenerator[str]:
         """Asynchronous streaming output method using async_chat_streamly."""
         msg, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
         if fit_error:

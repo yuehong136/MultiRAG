@@ -168,7 +168,7 @@ async def _fetch_documents_from_channel(
             yield _convert_message_to_document(thread_message, sections)
 
 
-def _iterate_async_documents(documents: AsyncGenerator[Document, None]) -> Generator[Document, None, None]:
+def _iterate_async_documents(documents: AsyncGenerator[Document]) -> Generator[Document]:
     """Pull documents on a dedicated loop, including from an async sync worker."""
     loop = asyncio.new_event_loop()
 
@@ -213,7 +213,7 @@ def _manage_async_retrieval(
     server_ids: list[int],
     start: datetime | None = None,
     end: datetime | None = None,
-) -> Generator[Document, None, None]:
+) -> Generator[Document]:
     # parse requested_start_date_string to datetime
     pull_date: datetime | None = datetime.strptime(requested_start_date_string, "%Y-%m-%d").replace(tzinfo=UTC) if requested_start_date_string else None
 
@@ -225,7 +225,7 @@ def _manage_async_retrieval(
     if proxy_url:
         logging.info(f"Using proxy for Discord: {proxy_url}")
 
-    async def _async_fetch() -> AsyncGenerator[Document, None]:
+    async def _async_fetch() -> AsyncGenerator[Document]:
         intents = Intents.default()
         intents.message_content = True
         async with Client(intents=intents, proxy=proxy_url) as cli:

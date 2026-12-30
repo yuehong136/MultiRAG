@@ -439,7 +439,7 @@ class Agent(LLM, ToolBase):
         self.set_output("content", ans)
         return ans
 
-    async def stream_output_with_tools_async(self, prompt: str, msg: list[dict[str, Any]], user_defined_prompt: dict[str, Any] = {}) -> AsyncGenerator[str, None]:
+    async def stream_output_with_tools_async(self, prompt: str, msg: list[dict[str, Any]], user_defined_prompt: dict[str, Any] = {}) -> AsyncGenerator[str]:
         if len(msg) > 3:
             st = timer()
             user_request = await full_question(messages=msg, chat_mdl=self.chat_mdl)
@@ -505,7 +505,7 @@ class Agent(LLM, ToolBase):
         self.callback("gen_citations", {}, cited_answer, elapsed_time=timer() - st)
         self.set_output("content", cited_answer)
 
-    async def _gen_citations_async(self, text: str) -> AsyncGenerator[str, None]:
+    async def _gen_citations_async(self, text: str) -> AsyncGenerator[str]:
         retrievals = self._canvas.get_reference()
         retrievals = {"chunks": list(retrievals["chunks"].values()), "doc_aggs": list(retrievals["doc_aggs"].values())}
         formated_refer = kb_prompt(retrievals, self.effective_context_length(self.chat_mdl.max_length), True)
