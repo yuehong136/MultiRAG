@@ -66,7 +66,7 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
             links = [link.to_dict() for link in db.scalars(sa.select(File2Document).where(File2Document.file_id.in_([leaf, foreign_leaf, *copies])))]
             return docs, links
 
-    def link(files: list[str], datasets: list[str], token: str | None = None, mode: str | None = None) -> Any:
+    def link(files: list[str], datasets: list[str], token: str | None = None, mode: str | None = "add") -> Any:
         return env["client"].post(
             f"{env['base']}/api/v1/files/link-to-datasets",
             params={"mode": mode} if mode else {},
@@ -127,11 +127,11 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
         assert len(after_add[0]) == len(after_add[1]) == 2 and first_doc in after_add[0]
         assert links[0] in after_add[1]
         with Session(env["engine"]) as db:
-            file_convert_service.convert_files(db, [leaf], [dataset], owner)
+            file_convert_service.convert_files(db, [leaf], [dataset], owner, "add")
             assert db.get(Knowledgebase, dataset).doc_num == db.get(Knowledgebase, additional_dataset).doc_num == 1
         assert snapshot() == after_add
         assert link([leaf], [dataset], mode="invalid").status_code == 422
-        assert link([leaf], [dataset], mode="replace").json()["retcode"] == 0
+        assert link([leaf], [dataset], mode=None).json()["retcode"] == 0
         deadline = time.monotonic() + 10
         while len(snapshot()[0]) != 1 and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -141,7 +141,7 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
             for file_id in copies:
                 db.add(File(id=file_id, parent_id=root, tenant_id=owner, created_by=owner, name=original, type="doc", location=file_id))
             db.commit()
-            file_convert_service.convert_files(db, copies, [dataset, additional_dataset], owner)
+            file_convert_service.convert_files(db, copies, [dataset, additional_dataset], owner, "add")
         docs, mappings = snapshot()
         assert len(docs) == len(mappings) == 5
         assert sorted(doc["name"] for doc in docs if doc["kb_id"] == dataset) == ["report.v2(1).pptx", "report.v2(2).pptx", original]
@@ -207,6 +207,7 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
     assert redis is not None
     scheduled: list[tuple[Any, ...]] = []
     completed = threading.Event()
+    workers: list[tuple[Any, ...]] = []
     worker_errors: list[str] = []
     original_convert = file_convert_service.convert_files
     original_add_task = BackgroundTasks.add_task
@@ -223,6 +224,7 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
 
     def track_worker(*args: Any, **kwargs: Any) -> None:
         try:
+            workers.append(args[1:])
             original_convert(*args, **kwargs)
         except Exception as exc:
             worker_errors.append(type(exc).__name__)
@@ -256,11 +258,11 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         objects = {item.object_name: read_object(storage_client, bucket, item.object_name) for item in storage_client.list_objects(bucket, recursive=True)}
         return {"sql": sql_snapshot(), "objects": objects, "queue": redis.xrange(queue), "cancel": redis.get(cancel_key)}
 
-    def link(file_ids: list[str], kb_ids: list[str], mode: str) -> Any:
+    def link(file_ids: list[str], kb_ids: list[str], mode: str, remove: list[str] | None = None) -> Any:
         return env["client"].post(
             f"{env['base']}/api/v1/files/link-to-datasets",
             params={"mode": mode},
-            json={"file_ids": file_ids, "kb_ids": kb_ids},
+            json={"file_ids": file_ids, "kb_ids": kb_ids, **({"remove_kb_ids": remove} if remove is not None else {})},
             headers={"Authorization": f"Bearer {env['keys'][0]}"},
             timeout=30,
         )
@@ -275,15 +277,17 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         assert snapshot() == before
         evidence["cases"].append({"case": label, "mode": mode, "code": response.json()["code"], "scheduled": 0, "sql_storage_redis_unchanged": True})
 
-    def allow(file_ids: list[str], kb_ids: list[str], mode: str) -> None:
+    def allow(file_ids: list[str], kb_ids: list[str], mode: str, remove: list[str] | None = None) -> None:
         completed.clear()
+        conversions = len(workers)
         schedule_count = len(scheduled)
-        response = link(file_ids, kb_ids, mode)
+        response = link(file_ids, kb_ids, mode, remove)
         assert response.status_code == 200 and response.json()["retcode"] == 0 and response.json()["data"] is True, response.text
         assert completed.wait(15), "The real background converter did not finish"
         assert not worker_errors, worker_errors
-        assert len(scheduled) == schedule_count + 1
-        evidence["cases"].append({"case": "allowed", "mode": mode, "retcode": 0, "scheduled": 1, "worker_completed": True})
+        assert len(scheduled) == schedule_count + int(mode == "add")
+        assert len(workers) == conversions + 1
+        evidence["cases"].append({"case": "allowed", "mode": mode, "retcode": 0, "scheduled": int(mode == "add"), "worker_completed": True})
 
     def cleanup_sql() -> None:
         with Session(env["engine"]) as db:
@@ -412,6 +416,15 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         assert len(added["sql"][Document.__tablename__]) == len(added["sql"][File2Document.__tablename__]) == 5
         assert all(added[key] == initial[key] for key in ("objects", "queue", "cancel"))
         deny("replace_after_add_private_source", [ids["leaf"]], [ids["target"]], "replace")
+        with Session(env["engine"]) as db:
+            # Hidden links are retained internally and never projected by the public list.
+            assert len(FileService.get_kb_id_by_file_id(db, ids["leaf"])) == 2
+            visible, _ = FileService.get_by_pf_id(db, owner, ids["nested"], 1, 30, "name", False)
+            assert [row["kb_id"] for item in visible if item["id"] == ids["leaf"] for row in item["kbs_info"]] == [ids["target"]]
+        allow([ids["leaf"]], [], "replace", [])
+        assert snapshot() == added
+        denied = link([ids["leaf"]], [ids["extra"]], "replace", [ids["target"], ids["private"]])
+        assert denied.json()["code"] == int(RetCode.DATA_ERROR) and snapshot() == added
 
         # Authorized nested expansion de-duplicates leaves and preserves old docs.
         with Session(env["engine"]) as db:
@@ -427,7 +440,7 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
             db.commit()
         before_replace = snapshot()
         allow([ids["root"], ids["empty"], ids["leaf"]], [ids["target"], ids["extra"]], "replace")
-        assert scheduled[-1] == ([ids["leaf"]], [ids["target"], ids["extra"]], owner, "replace")
+        assert workers[-1] == ([ids["leaf"]], [ids["target"], ids["extra"]], owner, "replace", None)
         replaced = snapshot()
         assert len(replaced["sql"][Document.__tablename__]) == len(replaced["sql"][File2Document.__tablename__]) == 5
         expected_tasks = [row for row in before_replace["sql"][Task.__tablename__] if row["id"] != ids["task"]]
@@ -466,7 +479,7 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         sa.event.listen(env["engine"], "before_cursor_execute", fail_link)
         try:
             with Session(env["engine"]) as db, pytest.raises(RuntimeError, match="Controlled copy link failure"):
-                original_convert(db, [source_file], [target], owner)
+                original_convert(db, [source_file], [target], owner, "add")
         finally:
             sa.event.remove(env["engine"], "before_cursor_execute", fail_link)
         assert snapshot() == before_copy
@@ -475,12 +488,64 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
             copied = db.scalars(sa.select(Document).join(File2Document, File2Document.document_id == Document.id).where(File2Document.file_id == source_file, Document.kb_id == target)).one()
             copied_id, copied_key = copied.id, copied.location
         assert storage.get_bytes(target, copied_key) == storage.get_bytes(source, "source.txt") == content
-        allow([source_file], [target], "replace")
+        allow([source_file], [], "replace", [source])
         assert storage.get_bytes(source, "source.txt") is None
         response = env["client"].get(f"{env['base']}/api/v1/documents/{copied_id}/download", headers={"Authorization": f"Bearer {env['jwts'][0]}"}, timeout=30)
         assert response.status_code == 200 and response.content == content, response.text
+        # Reject a stale snapshot and compensate the staged object on rollback.
+        before_detach = snapshot()
+
+        def fail_detach(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            if context.isupdate and context.compiled.statement.table.name == File.__tablename__:
+                raise RuntimeError("Controlled unlink failure")
+
+        sa.event.listen(env["engine"], "before_cursor_execute", fail_detach)
+        try:
+            failed = link([source_file], [], "replace", [target])
+            assert failed.json().get("retcode", failed.json().get("code")) != 0
+            assert worker_errors == ["RuntimeError"]
+            worker_errors.clear()
+        finally:
+            sa.event.remove(env["engine"], "before_cursor_execute", fail_detach)
+        assert snapshot() == before_detach
+        original_put = storage.put
+
+        def lost_ack(bucket: str, key: str, data: bytes) -> bool:
+            original_put(bucket, key, data)
+            return False
+
+        def move_source(bucket: str, key: str, data: bytes) -> bool:
+            original_put(bucket, key, data)
+            with env["engine"].begin() as other_writer:
+                other_writer.execute(sa.update(File).where(File.id == source_file).values(name="changed.txt"))
+            return True
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "put", lost_ack)
+            with Session(env["engine"]) as db, pytest.raises(RuntimeError, match="verify detached source"):
+                original_convert(db, [source_file], [], owner, "replace")
+        assert snapshot() == before_detach
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "put", move_source)
+            with Session(env["engine"]) as db, pytest.raises(PermissionError, match="Source file changed"):
+                original_convert(db, [source_file], [], owner, "replace")
+        raced = snapshot()
+        assert raced["objects"] == before_detach["objects"] and storage.get_bytes(target, copied_key) == content
+        assert next(row["name"] for row in raced["sql"][File.__tablename__] if row["id"] == source_file) == "changed.txt"
+        for table, expected in before_detach["sql"].items():
+            if table != File.__tablename__:
+                assert raced["sql"][table] == expected
         allow([source_file], [], "replace")
         assert storage.get_bytes(target, copied_key) is None
+        with Session(env["engine"]) as db:
+            detached = db.get_one(File, source_file)
+            assert not detached.source_type and detached.parent_id == ids["root"]
+            assert storage.get_bytes(detached.parent_id, detached.location) == content
+        response = env["client"].get(f"{env['base']}/api/v1/files/{source_file}", headers={"Authorization": f"Bearer {env['jwts'][0]}"}, timeout=30)
+        assert response.status_code == 200 and response.content == content, response.text
+        allow([source_file], [target], "replace", [])
+        allow([source_file], [], "replace", [target])
         evidence.update(verified_copy=True, download_after_original_removal=True, failed_copy_compensated=True)
 
         # Removing the last document must not remove a file-manager upload.
