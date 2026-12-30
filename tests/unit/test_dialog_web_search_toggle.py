@@ -266,8 +266,10 @@ async def test_deep_researcher_web_retrieval_requires_capability(
     async def retrieve_from_kb(
         *,
         question: str,
+        must_not: dict[str, str],
     ) -> dict[str, list[dict[str, str]]]:
         assert question == "search query"
+        assert must_not == {"exists": "compile_kwd"}
         return {
             "chunks": [{"chunk_id": "kb-chunk"}],
             "doc_aggs": [{"doc_id": "kb-doc"}],
