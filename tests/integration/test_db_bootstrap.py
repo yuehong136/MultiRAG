@@ -37,6 +37,7 @@ _USER_ACCOUNT_REVISION = "7c8d9e0f1a2b"
 _PRE_USER_ACCOUNT_REVISION = "e4f6a8b0c2d4"
 _PRE_PROVIDER_REVISION = "a7c9e1f3b5d7"
 _PROVIDER_REVISION = "b8d0f2a4c6e8"
+_BEFORE_REPLACED_COLUMNS = "94ed7d91bd2c"
 _NON_SECRET_PLACEHOLDER = "x"
 
 
@@ -131,6 +132,9 @@ def stored_schema_bootstrap_engine(
                 alembic_cfg.get_main_option("script_location"),
             )
             cfg.attributes["connection"] = connection
+            # Later revisions rename and drop what earlier ones add. Only their own
+            # downgrade restores the old names; a stamp would leave both in place.
+            command.downgrade(cfg, _BEFORE_REPLACED_COLUMNS)
             rewind_enterprise_web_login(cfg)
             command.stamp(cfg, _PRE_PROVIDER_REVISION)
             command.downgrade(cfg, _PRE_USER_ACCOUNT_REVISION)
