@@ -55,10 +55,10 @@ def _inventory(provider: str, names: tuple[str, ...]) -> dict[str, Any]:
                 {
                     "id": name,
                     "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
-                    "top_provider": {"max_completion_tokens": 0},
+                    "top_provider": {"context_length": 32768, "max_completion_tokens": 4096} if index == 1 else {"max_completion_tokens": 0},
                     "supported_parameters": ["tools", "reasoning"],
                 }
-                for name in names
+                for index, name in enumerate(names)
             ]
         }
     if provider == "Xinference":
@@ -191,6 +191,10 @@ def test_after5e_provider_discovery_web_sql(
     key = "fixture-discovery-key"
     has_tools = provider in {"Xinference", "LocalAI", "OpenRouter", "VolcEngine"}
     expected: dict[str, ExpectedDiscoveryModel] = {name: {"model_types": ["chat"] if provider == "Gemini" else ["chat", "image2text"], "max_tokens": 0, "is_tools": has_tools} for name in names[:2]}
+    if provider == "OpenRouter":
+        # Registration stores the context window, independently of the output limit.
+        expected[names[0]]["max_tokens"] = 8192
+        expected[names[1]]["max_tokens"] = 32768
     state: dict[str, Any] = {"bad_inventory": False, "bad_chat": False, "errors": []}
     calls: list[dict[str, Any]] = []
     official_requests: list[dict[str, str]] = []
@@ -266,6 +270,8 @@ def test_after5e_provider_discovery_web_sql(
             assert second_page["total"] == 125 and len(second_page["items"]) == 25
             all_items = inventory["items"] + second_page["items"]
             assert {item["model_name"] for item in all_items} == set(names)
+            limits = {item["model_name"]: (item["max_tokens"], item["max_output"]) for item in all_items}
+            assert limits == {name: (32768, 4096) if name == names[1] else (8192, 0) for name in names}
             before = len(calls)
             excessive = {
                 **body,
