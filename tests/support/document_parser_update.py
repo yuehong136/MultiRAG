@@ -427,3 +427,16 @@ def patch(env: dict[str, Any], payload: Any, *, role: str | None = "owner", key:
         assert body["details"] == body["data"] and body["detail"] == body["message"] == body["retmsg"]
         assert body["request_id"] == response.headers["X-Request-ID"] and len(body["request_id"]) == 32
     return body
+
+
+def read_metadata_document(env: dict[str, Any]) -> dict[str, Any]:
+    response = requests.get(
+        env["base"] + f"/api/v1/datasets/{env['ids']['kb']}/documents",
+        params={"id": env["docs"]["a"]},
+        headers={"Authorization": "Bearer " + env["tokens"]["owner"]},
+        timeout=30,
+    )
+    assert response.status_code == 200 and response.json()["code"] == 0
+    documents = response.json()["data"]["docs"]
+    assert len(documents) == 1
+    return documents[0]
