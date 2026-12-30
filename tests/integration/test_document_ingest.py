@@ -1904,6 +1904,8 @@ def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api
 
     def parse(**kwargs: Any) -> Any:
         assert kwargs["url"] == "http://opendataloader.invalid/v1/convert/file"
+        assert kwargs["allow_private"] is False
+        assert kwargs["headers"] == {}
         assert kwargs["data"]["to_formats"] == '["json", "md"]'
         with PdfReader(BytesIO(kwargs["files"]["files"][1])) as reader:
             pages = [page.extract_text().splitlines()[0] for page in reader.pages]
@@ -1916,11 +1918,13 @@ def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api
             }
             for i, text in enumerate(pages, 1)
         ]
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"document": {"json_content": {"texts": blocks}}})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"document": {"json_content": {"texts": blocks}}})
 
+    monkeypatch.delenv("OPENDATALOADER_APISERVER", raising=False)
+    monkeypatch.delenv("OPENDATALOADER_API_KEY", raising=False)
     parser = opendataloader_parser.OpenDataLoaderParser()
     parser.api_url = "http://opendataloader.invalid"
-    monkeypatch.setattr(opendataloader_parser, "requests", SimpleNamespace(post=parse))
+    monkeypatch.setattr(opendataloader_parser.model_http, "post", parse)
     monkeypatch.setattr(tenant_model_service, "get_ocr_model_reference", lambda *_args: "controlled-odl")
     monkeypatch.setattr(naive, "get_model_config_by_type_and_name", lambda *_args: {})
     monkeypatch.setattr(naive, "LLMBundle", lambda *_args, **_kwargs: SimpleNamespace(mdl=parser))
