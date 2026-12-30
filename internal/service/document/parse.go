@@ -484,7 +484,7 @@ func (s *DocumentService) parseChunkHistory(ctx context.Context, base, kb string
 			// ES decorates search hits with transport metadata.
 			clean := make(map[string]any, len(row))
 			for k, v := range row {
-				if !strings.HasPrefix(k, "_") || k == "_id" && s.engineType == serverconfig.EngineElasticsearch {
+				if !strings.HasPrefix(k, "_") || k == "_id" && s.engineType == serverconfig.EngineElasticsearch || k == "_order_id" && s.engineType == serverconfig.EngineSereneDB {
 					clean[k] = v
 				}
 			}
