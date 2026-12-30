@@ -29,7 +29,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import batched
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import psycopg
@@ -310,7 +310,7 @@ class SereneDBConnection(DocStoreConnection):
             raise ValueError("incompatible chunk schema")
         return dimensions[0]
 
-    def create_idx(self, index_name: str, dataset_id: str, vector_size: int, parser_id: str | None = None) -> bool:
+    def create_idx(self, index_name: str | list[str], dataset_id: str, vector_size: int, parser_id: str | None = None) -> bool:
         table = _table(index_name, metadata=False)
         _scope([dataset_id])
         if type(vector_size) is not int or not 0 <= vector_size <= 65535:
@@ -330,7 +330,7 @@ class SereneDBConnection(DocStoreConnection):
             )
         return True
 
-    def index_exist(self, index_name: str, dataset_id: str) -> bool:
+    def index_exist(self, index_name: str | list[str], dataset_id: str) -> bool:
         table = _table(index_name)
         if not self._table_exists(table):
             return False
@@ -339,7 +339,7 @@ class SereneDBConnection(DocStoreConnection):
         self._dimension(table)
         return bool(self._run("SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND tablename=%s AND indexname=%s", (table, "idx_" + table)))
 
-    def delete_idx(self, index_name: str, dataset_id: str) -> bool:
+    def delete_idx(self, index_name: str | list[str], dataset_id: str) -> bool:
         table = _table(index_name)
         if table.startswith(DOC_META_PREFIX) and dataset_id == "":
             self._run(f"DROP TABLE IF EXISTS {table}", fetch=False)
@@ -409,7 +409,7 @@ class SereneDBConnection(DocStoreConnection):
                         raise ValueError("cross-dataset overwrite refused")
         return []
 
-    def insert(self, rows: list[dict], index_name: str, dataset_id: str) -> list[str]:
+    def insert(self, rows: list[dict], index_name: str | list[str], dataset_id: str) -> list[str]:
         table = _table(index_name)
         _scope([dataset_id])
         if not rows:
@@ -423,6 +423,13 @@ class SereneDBConnection(DocStoreConnection):
         if not self.index_exist(table, dataset_id):
             self.create_idx(table, dataset_id, next(iter(dimensions), 0))
         return self._write_rows(table, data)
+
+    def document_chunk_count(self, document_id: str, index_name: str, dataset_id: str) -> int:
+        table = _table(index_name, metadata=False)
+        where, params = self._get_filters({"doc_id": document_id, "must_not": {"exists": "compile_kwd"}}, [dataset_id], include_unavailable=True)
+        if not self._table_exists(table):
+            return 0
+        return int(self._run(f"SELECT COUNT(*) FROM {table} WHERE {where}", params)[0][0])
 
     def update(self, condition: dict, new_value: dict, index_name: str | list[str], dataset_id: str, *, allow_missing_index: bool = False) -> bool:
         table = _table(index_name, metadata=False)
@@ -462,6 +469,12 @@ class SereneDBConnection(DocStoreConnection):
                 params.append(_column_value(name, value))
             else:
                 raise ValueError("invalid update field")
+        if "doc_id" in condition and "compile_kwd" not in condition:
+            where += " AND compile_kwd IS NULL"
+            if new_value == {"available_int": 1}:
+                # Parent rows supply context, never a second standalone match.
+                parents, params = self._get_filters({"doc_id": condition["doc_id"]}, [dataset_id], include_unavailable=True)
+                setters = [f"available_int=CASE WHEN id IN (SELECT mom_id FROM {table} WHERE {parents} AND compile_kwd IS NULL AND mom_id IS NOT NULL) THEN 0 ELSE 1 END"]
         if allow_missing_index and not self._table_exists(table):
             return True
         affected = self._run(f"UPDATE {table} SET {','.join(setters)} WHERE {where}", params + args, fetch=False)
@@ -656,7 +669,7 @@ class SereneDBConnection(DocStoreConnection):
         if match_expressions:
             sort.append("_score DESC")
         else:
-            for name, direction in order_by.fields if order_by else ():
+            for name, direction in cast(list[tuple[str, int]], order_by.fields) if order_by else ():
                 if name not in (DOC_META_DDL if metadata else COLUMN_DDL) or direction not in (0, 1):
                     raise ValueError("invalid sorting field")
                 sort.append(name + (" DESC" if direction else " ASC"))
@@ -719,7 +732,7 @@ class SereneDBConnection(DocStoreConnection):
         return {c["id"]: {f: c[f] for f in fields if c.get(f) is not None} if fields and "*" not in fields else dict(c) for c in res.chunks}
 
     def get_highlight(self, res: SearchResult, keywords: list[str], field_name: str) -> dict[str, str]:
-        out = {}
+        out: dict[str, str] = {}
         terms = sorted({term for term in keywords if term}, key=len, reverse=True)
         if not terms:
             return out

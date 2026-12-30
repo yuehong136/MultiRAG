@@ -249,7 +249,7 @@ async def list_chunks(
     index_name = search.index_name(str(kb["tenant_id"]), [str(kb["name"])])
     result: dict[str, Any] = {"total": 0, "chunks": [], "doc": _map_doc(doc)}
     if id:
-        chunk = await asyncio.to_thread(settings.docStoreConn.get, id, index_name, [dataset_id])
+        chunk = await asyncio.to_thread(settings.docStoreConn.get, id, index_name, [dataset_id], **search.management_options())
         if not _chunk_in_scope(chunk, dataset_id, document_id, id):
             return get_result(retcode=RetCode.DATA_ERROR, retmsg=f"Chunk not found: {dataset_id}/{id}")
         result["total"] = 1
@@ -267,13 +267,13 @@ async def list_chunks(
         "question": keywords,
         "sort": True,
     }
-    if settings.docStoreConn.db_type() == "infinity":
+    if settings.docStoreConn.db_type() in {"infinity", "serenedb"}:
         query["must_not"] = {"exists": "compile_kwd"}
     if isinstance(chunk_ids, list):
         query["id"] = list(dict.fromkeys(key.strip() for raw in chunk_ids for key in raw.split(",") if key.strip()))
     if available is not None:
         query["available_int"] = int(available)
-    search_result = await settings.retriever.search(query, index_name, [dataset_id], emb_mdl=None, highlight=True)
+    search_result = await settings.retriever.search(query, index_name, [dataset_id], emb_mdl=None, highlight=True, **search.management_options())
     result["total"] = search_result.total
     chunks = []
     for chunk_id in search_result.ids:
@@ -301,7 +301,7 @@ async def get_chunk(
 
     kb, _ = context
     index_name = search.index_name(str(kb["tenant_id"]), [str(kb["name"])])
-    chunk = await asyncio.to_thread(settings.docStoreConn.get, chunk_id, index_name, [dataset_id])
+    chunk = await asyncio.to_thread(settings.docStoreConn.get, chunk_id, index_name, [dataset_id], **search.management_options())
     if not _chunk_in_scope(chunk, dataset_id, document_id, chunk_id):
         return get_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Chunk not found!")
     return get_result(data=_strip_chunk_runtime_fields(chunk))
@@ -469,7 +469,7 @@ def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str
             return get_error_data_result(retmsg=context)
         kb, doc = context
         index_name = _index_name(kb)
-        current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id])
+        current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id], **search.management_options())
         if not _chunk_in_scope(current, dataset_id, document_id, chunk_id):
             return get_error_data_result(retmsg=f"Can't find this chunk {chunk_id}")
         req = request.model_dump(exclude_unset=True)
@@ -626,7 +626,7 @@ def _switch_chunks(user_id: str, dataset_id: str, document_id: str, request: Swi
         index_name = _index_name(kb)
         chunk_ids = list(dict.fromkeys(request.chunk_ids))
         for chunk_id in chunk_ids:
-            current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id])
+            current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id], **search.management_options())
             if not _chunk_in_scope(current, dataset_id, document_id, chunk_id):
                 return get_error_data_result(retmsg=f"Can't find this chunk {chunk_id}")
         for chunk_id in chunk_ids:

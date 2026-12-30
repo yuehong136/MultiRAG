@@ -163,6 +163,10 @@ class EngineMetadataStore(MetadataStore):
                 yield doc_id, cls._extract_metadata(source)
 
     def filter_candidates(self, tenant_id: str, kb_ids: list[str], filters: list[dict[str, Any]], logic: str) -> Iterator[tuple[str, dict[str, Any]]] | None:
+        if settings.DOC_ENGINE.lower() == "serenedb":
+            # Stream only this tenant and the authorized KBs. The shared
+            # exact matcher evaluates every key with the original types.
+            return settings.docStoreConn.iter_doc_metadata(self._index_name(tenant_id), kb_ids)
         if settings.DOC_ENGINE.lower() == "infinity":
             from common.metadata_infinity_filter import iter_infinity_metadata
 
@@ -181,6 +185,8 @@ class EngineMetadataStore(MetadataStore):
 
     @classmethod
     def _search_all(cls, index_name: str, condition: dict | None, kb_ids: list[str]) -> list[dict]:
+        if settings.DOC_ENGINE.lower() == "serenedb" and condition == {"kb_id": kb_ids}:
+            return [{"id": doc_id, "meta_fields": fields} for doc_id, fields in settings.docStoreConn.iter_doc_metadata(index_name, kb_ids)]
         if settings.DOC_ENGINE.lower() == "infinity" and condition == {"kb_id": kb_ids}:
             from common.metadata_infinity_filter import iter_infinity_metadata
 
@@ -269,6 +275,9 @@ class EngineMetadataStore(MetadataStore):
 
     def get(self, db: Session, doc_id: str, tenant_id: str, kb_id: str) -> dict:
         index_name = self._index_name(tenant_id)
+        if settings.DOC_ENGINE.lower() == "serenedb":
+            result = settings.docStoreConn.get(doc_id, index_name, [kb_id])
+            return self._extract_metadata(result) if result else {}
         try:
             result = settings.docStoreConn.get(doc_id, index_name, [kb_id])
             if result:
@@ -280,6 +289,8 @@ class EngineMetadataStore(MetadataStore):
     def upsert(self, db: Session, doc_id: str, tenant_id: str, kb_id: str, meta_fields: dict) -> bool:
         index_name = self._index_name(tenant_id)
 
+        if settings.DOC_ENGINE.lower() == "serenedb":
+            return self._insert(index_name, doc_id, kb_id, meta_fields)
         if not settings.DOC_ENGINE_INFINITY and not settings.DOC_ENGINE_OCEANBASE:
             # Native whole-map replacement must not degrade into destructive delete+insert.
             try:
@@ -360,6 +371,9 @@ class EngineMetadataStore(MetadataStore):
 
     def delete(self, db: Session, doc_id: str, tenant_id: str, kb_id: str) -> bool:
         index_name = self._index_name(tenant_id)
+        if settings.DOC_ENGINE.lower() == "serenedb":
+            settings.docStoreConn.delete({"id": doc_id}, index_name, kb_id)
+            return True
         if not settings.DOC_ENGINE_INFINITY and not settings.DOC_ENGINE_OCEANBASE:
             return settings.docStoreConn.delete_doc_metadata(index_name, doc_id, kb_id)
         if not settings.docStoreConn.index_exist(index_name, ""):
@@ -392,6 +406,11 @@ class EngineMetadataStore(MetadataStore):
 
         for (tenant_id, kb_id), group_doc_ids in grouped.items():
             index_name = self._index_name(tenant_id)
+            if settings.DOC_ENGINE.lower() == "serenedb":
+                for key, fields in settings.docStoreConn.iter_doc_metadata(index_name, [kb_id], group_doc_ids):
+                    if fields:
+                        metadata_map[key] = fields
+                continue
             if not settings.DOC_ENGINE_INFINITY and not settings.DOC_ENGINE_OCEANBASE:
                 if not settings.docStoreConn.doc_meta_index_exists(index_name):
                     continue

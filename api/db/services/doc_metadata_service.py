@@ -405,12 +405,12 @@ class DocMetadataService:
         if not filters or any(flt.get("op") not in STREAMABLE_METADATA_OPERATORS for flt in filters):
             return None
         backend = settings.DOC_ENGINE.lower()
-        if backend not in {"milvus", "elasticsearch", "infinity"}:
+        if backend not in {"milvus", "elasticsearch", "infinity", "serenedb"}:
             return None
         groups = cls._metadata_groups(db, kb_ids)
         if groups is None:
             return []
-        if backend in {"elasticsearch", "infinity"}:
+        if backend in {"elasticsearch", "infinity", "serenedb"}:
             return cls._filter_engine_groups(groups, filters, logic)
         store = cls._store()
         if not isinstance(store, SqlMetadataStore):
@@ -429,7 +429,7 @@ class DocMetadataService:
             return None
         if settings.DOC_ENGINE.lower() == "milvus":
             return await db.run_sync(lambda session: cls.filter_doc_ids_by_meta_pushdown(session, kb_ids, filters, logic))  # TODO(async-phase4)
-        if settings.DOC_ENGINE.lower() not in {"elasticsearch", "infinity"}:
+        if settings.DOC_ENGINE.lower() not in {"elasticsearch", "infinity", "serenedb"}:
             return None
         groups = await db.run_sync(lambda session: cls._metadata_groups(session, kb_ids))  # TODO(async-phase4)
         return [] if groups is None else await asyncio.to_thread(cls._filter_engine_groups, groups, filters, logic)

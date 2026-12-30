@@ -81,6 +81,11 @@ def index_name_one(uid: str, kb_name: str) -> str:
     return f"multirag_{uid}_{kb_name}"
 
 
+def management_options() -> dict[str, bool]:
+    """For authenticated document administration only, never request data."""
+    return {"include_unavailable": True} if settings.DOC_ENGINE_SERENEDB else {}
+
+
 def _chunk_scalar(value: object) -> str:
     if isinstance(value, (list, tuple)):
         value = value[0] if len(value) == 1 else None
@@ -282,8 +287,21 @@ class Dealer:
         return condition
 
     async def search(
-        self, req: dict[str, Any], idx_names: str | list[str], kb_ids: list[str], emb_mdl: Any = None, highlight: bool | list | None = False, rank_feature: dict | None = None
+        self,
+        req: dict[str, Any],
+        idx_names: str | list[str],
+        kb_ids: list[str],
+        emb_mdl: Any = None,
+        highlight: bool | list | None = False,
+        rank_feature: dict | None = None,
+        *,
+        include_unavailable: bool = False,
     ) -> SearchResult:
+        visibility: dict[str, Any] = {}
+        if include_unavailable:
+            if self.dataStore.db_type() != "serenedb" or len(kb_ids) != 1 or len(req.get("doc_ids") or []) != 1:
+                raise ValueError("Management search requires one authorized document")
+            visibility["include_unavailable"] = True
         if req.get("doc_ids") == [] or req.get("id") == []:
             return self.SearchResult(total=0, ids=[], query_vector=[], field={}, highlight={}, aggregation=[], keywords=[])
         if highlight is None:
@@ -424,7 +442,7 @@ class Dealer:
             order_by = OrderByExpr()
             if req.get("sort"):
                 order_by.asc("chunk_order_int").asc("page_num_int").asc("top_int").desc("create_timestamp_flt")
-            res = await thread_pool_exec(self.dataStore.search, src, [], filters, [], order_by, offset, limit, idx_names, kb_ids)
+            res = await thread_pool_exec(self.dataStore.search, src, [], filters, [], order_by, offset, limit, idx_names, kb_ids, **visibility)
             keywords_raw: list[str] = []
             return _build_result(res, keywords_raw)
 
@@ -464,7 +482,9 @@ class Dealer:
             match_exprs.append(FusionExpr("weighted_sum", topk, {"weights": f"{weight_sparse:g},{weight_dense:g}"}))
         order_by = OrderByExpr()
         logging.info("Executing %s retrieval", mode)
-        res = await thread_pool_exec(self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature)
+        res = await thread_pool_exec(
+            self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature, **visibility
+        )
         # Relax relevance only; document, availability and permission predicates
         # remain identical. Copy expressions because adapters may rewrite them.
         if match_dense is not None and self.dataStore.get_total(res) == 0:
@@ -474,7 +494,9 @@ class Dealer:
                 match_text_low.topn = topk
                 match_exprs[0] = match_text_low
             match_dense.extra_options["similarity"] = min(float(req.get("similarity", 0.1)), 0.17)
-            res = await thread_pool_exec(self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature)
+            res = await thread_pool_exec(
+                self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature, **visibility
+            )
         return _build_result(res, keywords_raw)
 
     def get_aggregation(self, res, g):
@@ -1010,6 +1032,7 @@ class Dealer:
                     or any(row.get(key) for key in ("knowledge_graph_kwd", "raptor_kwd", "compile_kwd", "toc_kwd"))
                 ):
                     raise PermissionError("Invalid compiled source binding")
+        sim: list[float] | np.ndarray
         if chunk_ids is not None and not rerank_mdl:
             # Preserve the publication's evidence order without inventing a
             # lexical or vector score for an exact read.
@@ -1172,8 +1195,8 @@ class Dealer:
             match = f" MATCH({fld}, '{rag_tokenizer.fine_grained_tokenize(rag_tokenizer.tokenize(v))}', 'operator=OR;minimum_should_match=30%') "
             replaces.append((f"{r.group(1)}{r.group(2)}'{r.group(3)}'", match))
 
-        for p, r in replaces:
-            sql = sql.replace(p, r, 1)
+        for pattern, replacement in replaces:
+            sql = sql.replace(pattern, replacement, 1)
         logging.info(f"To es: {sql}")
 
         tbl = self.dataStore.sql(sql, fetch_size, format)
