@@ -48,6 +48,7 @@ async def test_infinity_multi_dataset_queries_only_bound_tables() -> None:
 @pytest.mark.parametrize("dataset_ids", [[], ["one-id", "two-id"]])
 async def test_explicit_dataset_selection_never_broadens_when_binding_is_missing(monkeypatch: pytest.MonkeyPatch, dataset_ids: list[str]) -> None:
     dealer = Dealer.__new__(Dealer)
+    dealer.dataStore = SimpleNamespace(db_type=lambda: "milvus")
     fetch = AsyncMock()
     monkeypatch.setattr(dealer, "search", fetch)
     if dataset_ids:
