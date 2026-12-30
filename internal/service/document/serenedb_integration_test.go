@@ -20,6 +20,9 @@ import (
 func TestSereneDBDocumentStatus(t *testing.T) {
 	dsn := os.Getenv("SERENEDB_TEST_DSN")
 	if dsn == "" {
+		if os.Getenv("REQUIRE_SERVICES") == "1" {
+			t.Fatal("requires a dedicated SERENEDB_TEST_DSN")
+		}
 		t.Skip("requires a dedicated SERENEDB_TEST_DSN")
 	}
 	t.Setenv("SERENEDB_DSN", dsn)

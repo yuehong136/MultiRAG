@@ -1499,7 +1499,18 @@ class Dealer:
                 parents[(kb_id, doc_id, parent_id)].append(child)
 
         for (kb_id, doc_id, parent_id), children in parents.items():
-            parent = self.dataStore.get(parent_id, indices[kb_id], [kb_id])
+            if self.dataStore.db_type() == "serenedb":
+                from core.utils.serenedb_conn import SereneDBConnection
+
+                if not isinstance(self.dataStore, SereneDBConnection):
+                    raise TypeError("SereneDB parent expansion requires the bound document engine")
+                parent = None
+                for child in children:
+                    parent = self.dataStore.source_parent(indices[kb_id], kb_id, doc_id, child["chunk_id"], parent_id)
+                    if parent is not None:
+                        break
+            else:
+                parent = self.dataStore.get(parent_id, indices[kb_id], [kb_id])
             if parent is None or _chunk_scalar(parent.get("kb_id")) != kb_id or _chunk_scalar(parent.get("doc_id")) != doc_id:
                 # Children already passed SQL and retrieval availability filters.
                 # Missing or incorrectly scoped parents must not erase their recall.

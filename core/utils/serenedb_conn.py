@@ -388,6 +388,19 @@ class SereneDBConnection(DocStoreConnection):
         rows = self._rows(f"SELECT * FROM {table} WHERE {where}", args)
         return rows[0] if rows else None
 
+    def source_parent(self, table: str, kb: str, doc: str, child: str, parent: str) -> dict[str, Any] | None:
+        """Expand context only while its authorized child is live."""
+        table = _table(table, metadata=False)
+        if not all((kb, doc, child, parent)) or child == parent:
+            raise ValueError("invalid parent scope")
+        rows = self._rows(
+            f"SELECT p.* FROM {table} p JOIN {table} c ON p.id=c.mom_id AND p.doc_id=c.doc_id AND p.kb_id=c.kb_id "
+            "WHERE c.kb_id=%s AND c.doc_id=%s AND c.id=%s AND p.id=%s AND COALESCE(c.available_int,1)=1 "
+            "AND c.compile_kwd IS NULL AND p.compile_kwd IS NULL AND COALESCE(c.removed_kwd,'N')<>'Y' AND COALESCE(p.removed_kwd,'N')<>'Y'",
+            (kb, doc, child, parent),
+        )
+        return rows[0] if rows else None
+
     def _write_rows(self, table: str, rows: list[dict[str, Any]]) -> list[str]:
         groups: dict[tuple[str, ...], list[tuple[Any, ...]]] = {}
         ids: set[str] = set()

@@ -559,3 +559,18 @@ func (e *Engine) DocumentChunkCount(ctx context.Context, base, kb, doc string) (
 	err = e.db.QueryRowContext(ctx, "SELECT count(*) FROM "+base+" WHERE kb_id=$1 AND doc_id=$2 AND compile_kwd IS NULL", kb, doc).Scan(&n)
 	return n, err
 }
+
+// GetSourceParent reads a hidden mother only for an active child still bound
+// to it in this document. Ordinary chunk reads must keep it invisible.
+func (e *Engine) GetSourceParent(ctx context.Context, table, kb, doc, child, parent string) (map[string]any, error) {
+	if !validChunkTable(table) || kb == "" || doc == "" || child == "" || parent == "" || child == parent {
+		return nil, errors.New("serenedb: invalid parent scope")
+	}
+	rows, err := e.queryMaps(ctx, "SELECT p.* FROM "+table+" p JOIN "+table+" c ON p.id=c.mom_id AND p.doc_id=c.doc_id AND p.kb_id=c.kb_id "+
+		"WHERE c.kb_id=$1 AND c.doc_id=$2 AND c.id=$3 AND p.id=$4 AND COALESCE(c.available_int,1)=1 "+
+		"AND c.compile_kwd IS NULL AND p.compile_kwd IS NULL AND COALESCE(c.removed_kwd,'N')<>'Y' AND COALESCE(p.removed_kwd,'N')<>'Y'", kb, doc, child, parent)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return rowToEntity(rows[0]), nil
+}
