@@ -123,6 +123,14 @@ os:
   username: '${OS_USER:-admin}'
   password: '${OPENSEARCH_PASSWORD:-infini_rag_flow_OS_01}'
 
+serenedb:
+  host: '${SERENEDB_HOST:-serenedb}'
+  port: ${SERENEDB_PORT:-7890}
+  user: '${SERENEDB_USER:-postgres}'
+  password: '${SERENEDB_PASSWORD:-}'
+  db_name: '${SERENEDB_DBNAME:-postgres}'
+  sslmode: '${SERENEDB_SSLMODE:-disable}'
+
 infinity:
   uri: '${INFINITY_HOST:-infinity}:23817'
   postgres_port: 5432

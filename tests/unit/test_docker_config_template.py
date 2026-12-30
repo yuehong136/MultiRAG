@@ -91,6 +91,7 @@ def test_optional_service_profiles_use_internal_ports_and_distinct_protocols(tmp
         {
             "CLICKHOUSE_ENABLED": "true",
             "CLICKHOUSE_PASSWORD": password,
+            "SERENEDB_PASSWORD": password,
             "EXPOSE_CLICKHOUSE_HTTP_PORT": "28123",
             "EXPOSE_CLICKHOUSE_TCP_PORT": "19900",
             "OTEL_ENABLED": "true",
@@ -99,6 +100,8 @@ def test_optional_service_profiles_use_internal_ports_and_distinct_protocols(tmp
     )
     config = AppConfig.model_validate(rendered)
     assert config.clickhouse.enabled
+    assert (config.serenedb.host, config.serenedb.port, config.serenedb.password) == ("serenedb", 7890, password)
+    assert config.serenedb.db_name == "postgres" and config.serenedb.user == "postgres"
     assert (config.clickhouse.host, config.clickhouse.port, config.clickhouse.http_port) == ("clickhouse", 9000, 8123)
     assert config.clickhouse.password.get_secret_value() == password and password not in repr(config.clickhouse)
     assert rendered["otel"]["enabled"] and rendered["otel"]["port"] == 4318

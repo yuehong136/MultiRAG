@@ -30,6 +30,16 @@ Go 管理端心跳间隔 `general.heartbeat_interval` 使用带单位的正时�
 - 起隔离实例时，先用应用自己的引擎执行 `select current_database()`，确认不是正式库再写数据。`MULTIRAG_POSTGRESQL__DBNAME` 留空会直接报错，不会退回默认库。测试给子进程单独的 overlay 时，用 `tests/support/overlay_environment.py` 去掉继承来的同名变量，否则它们会盖过 overlay。
 - 遵守 `pyproject.toml` 的 import-linter 依赖契约。共享逻辑下沉或通过接口注入，避免底层反向依赖路由和业务层；运行代码不依赖已停用的 `server/`。
 
+### SereneDB 文档引擎
+
+`DOC_ENGINE=serenedb` 显式选择独立文档库。两端优先使用完整的 `SERENEDB_DSN`，设置后忽略分项。
+否则 `SERENEDB_HOST`、`SERENEDB_PORT`、`SERENEDB_USER`、`SERENEDB_PASSWORD`、
+`SERENEDB_DBNAME`、`SERENEDB_SSLMODE` 逐项覆盖 `serenedb` 节中的 `host`、`port`、
+`user`、`password`、`db_name`、`sslmode`。默认主机 `serenedb`，端口 7890，用户和库名均为
+`postgres`。容器内网默认 `sslmode=disable`，外部实例可使用 `verify-full` 并配置受信任的 CA。
+业务库与文档库分开管理。更换引擎后需要重建索引并验证检索，详见
+[容器配置](../docker/README.md#可选的-serenedb-文档存储)和[验收方法](../tests/README.md#serenedb-独立验收)。
+
 ## 异步 SQLAlchemy 编码规范
 
 新 service 使用 `AsyncSession`，对应 handler 用 `async def` + `Depends(get_async_db)`。

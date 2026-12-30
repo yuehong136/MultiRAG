@@ -7,7 +7,7 @@ PYTEST_ARGS ?= -q
 INTEGRATION_SUITE ?= core
 INTEGRATION_WORKERS ?= 2
 
-.PHONY: help install fix lint typecheck test test-all coverage integration integration-db integration-system integration-infinity integration-elasticsearch integration-consumer integration-all smoke mcp-compat verify acceptance acceptance-api
+.PHONY: help install fix lint typecheck test test-all coverage integration integration-db integration-system integration-infinity integration-serenedb integration-elasticsearch integration-consumer integration-all smoke mcp-compat verify acceptance acceptance-api
 
 help: ## 列出全部可用目标
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -49,6 +49,9 @@ integration-system: ## 独立进程退出与恢复契约
 
 integration-infinity: ## Infinity 后端契约（所选服务缺失必须失败）
 	$(MAKE) integration INTEGRATION_SUITE=infinity
+
+integration-serenedb: ## SereneDB 文档和元数据契约（独立测试实例）
+	$(MAKE) integration INTEGRATION_SUITE=serenedb
 
 integration-elasticsearch: ## Elasticsearch 后端契约（所选服务缺失必须失败）
 	$(MAKE) integration INTEGRATION_SUITE=elasticsearch

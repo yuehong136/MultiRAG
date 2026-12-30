@@ -229,6 +229,8 @@ jobs:
           tokenizer: 'true'
       - name: Real Elasticsearch contracts
         run: make integration-elasticsearch
+      - name: Real SereneDB document contracts
+        run: make integration-serenedb
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -532,6 +534,27 @@ jobs:
           REQUIRE_SERVICES=1 MULTIRAG_AFTER10BBE_G_CONFIG="$RUNNER_TEMP/go-after10bbe-probe.json" \
             go test -race -tags integration -count=1 -json ./internal/service \
               -run '^TestAfter10bbeDBProbeMySQLProtocol$' | tee -a .test-results/go/tests.jsonl
+      - name: Go SereneDB storage and document contracts
+        env:
+          MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
+          REST_DOCUMENT_RESOURCE_DIR: ${{ github.workspace }}/.test-results/go/owned-cases
+          REQUIRE_SERVICES: '1'
+        run: |
+          set -euo pipefail
+          export POSTGRES_PASSWORD
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          id=$(docker run -d --rm -p 127.0.0.1::7890 -e POSTGRES_PASSWORD serenedb/serenedb:26.07.5)
+          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            docker exec "$id" pg_isready -q -h 127.0.0.1 -p 7890 -U postgres && break
+            sleep 1
+          done
+          docker exec "$id" pg_isready -q -h 127.0.0.1 -p 7890 -U postgres
+          port=$(docker port "$id" 7890/tcp | cut -d: -f2)
+          export SERENEDB_TEST_DSN="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=disable"
+          go test -race -tags integration -count=1 -json ./internal/engine ./internal/engine/serenedb ./internal/service/document -run '^TestSereneDB' \
+            | tee -a .test-results/go/tests.jsonl
       - name: Go ingestion, registration, Channel and JetStream contracts
         env:
           PGHOST: 127.0.0.1
