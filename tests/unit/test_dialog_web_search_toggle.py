@@ -1292,7 +1292,10 @@ async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
     scope = {} if on_message else {"doc_ids": doc_ids}
     messages = [*probe.messages[:-1], {**probe.messages[-1], **({"doc_ids": [part for part in doc_ids.split(",") if part]} if on_message else {})}]
     fetch = AsyncMock(return_value={"chunks": [], "doc_aggs": []})
-    sql = AsyncMock(side_effect=AssertionError("unscoped table query"))
+    selected = doc_ids.split(",") if doc_ids else []
+    # A table miss may fall through to retrieval. An empty selection must
+    # never reach SQL, and both paths must honor the same document IDs.
+    sql = AsyncMock(return_value=None)
     monkeypatch.setattr(dialog_service, "use_sql", sql)
     monkeypatch.setattr(dialog_service.KnowledgebaseService, "get_field_map", classmethod(lambda *_: {"raw": "string"}))
     monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
@@ -1302,8 +1305,13 @@ async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
     else:
         responses = await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, messages, db, stream=False, internet=False, **scope)))
     assert len(responses) == 1 and responses[0]["answer"] == "No selected document matched."
-    assert fetch.await_count == 1 and fetch.call_args.kwargs["doc_ids"] == (["d1", "d2"] if doc_ids else [])
-    sql.assert_not_awaited()
+    if selected:
+        sql.assert_awaited_once()
+        assert sql.await_args.kwargs["doc_ids"] == selected
+    else:
+        sql.assert_not_awaited()
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs["doc_ids"] == selected
 
 
 @pytest.mark.parametrize("key", [" ", "\t\n", None, True, 1, ["key"], {"key": "non-string"}])
