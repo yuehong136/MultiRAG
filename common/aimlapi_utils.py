@@ -44,5 +44,5 @@ def model_client_options(base_url: str, *, asynchronous: bool = False) -> dict[s
     from common import model_http
 
     headers = model_headers(base_url)
-    client = model_http.async_sdk_client() if asynchronous else model_http.sdk_client()
+    client = model_http.async_sdk_client("aimlapi.com", base_url) if asynchronous else model_http.sdk_client("aimlapi.com", base_url)
     return {"default_headers": headers, "http_client": client}
