@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 from uuid import uuid4
 
 import psycopg
 import pytest
+from sqlalchemy.orm import Session
 
+from api.db.services.doc_metadata_service import DocMetadataService
+from common import resources, settings
 from core.utils.serenedb_conn import SereneDBConnection
+from tests.support.dataset_management_http import management_api as management_api
 
 
 def test_metadata_conflicts_and_paging() -> None:
@@ -35,6 +40,33 @@ def test_metadata_conflicts_and_paging() -> None:
             assert inspect.execute(f"SELECT meta_fields FROM {table} WHERE id='new'").fetchone() == ({"nested": {"city": "武汉"}},)
             assert store.delete({"id": "other"}, table, "k") == 0
             assert inspect.execute(f"SELECT meta_fields FROM {table} WHERE id='other'").fetchone() == ({"old": True},)
+    finally:
+        store.delete_idx(table, "")
+        store.close()
+
+
+def test_production_metadata_service_scoped_to_authorized_kbs(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = management_api
+    tenant = env["users"][0]
+    kb, other, _ = env["datasets"]
+    doc, other_doc, _ = env["documents"]
+    monkeypatch.setenv("DOC_ENGINE", "serenedb")
+    store = resources._create_doc_store("serenedb")
+    monkeypatch.setitem(vars(settings), "docStoreConn", store)
+    table = "multirag_doc_meta_" + tenant
+    try:
+        with Session(env["engine"]) as db, psycopg.connect(os.environ["SERENEDB_TEST_DSN"], autocommit=True) as independent:
+            assert DocMetadataService.insert_document_metadata(db, doc, {"status": "old", "unused": "stale"})
+            assert DocMetadataService.update_document_metadata(db, doc, {"status": "review"})
+            assert DocMetadataService.insert_document_metadata(db, other_doc, {"status": "review"})
+            assert independent.execute(f"SELECT meta_fields FROM {table} WHERE id=%s", (doc,)).fetchone() == ({"status": "review"},)
+            assert DocMetadataService.get_document_metadata(db, doc) == {"status": "review"}
+            assert DocMetadataService.get_metadata_for_documents(db, [doc, other_doc], kb) == {doc: {"status": "review"}}
+            match = {"key": "status", "op": "in", "value": ["review"]}
+            assert DocMetadataService.filter_doc_ids_by_meta_pushdown(db, [kb], [match]) == [doc]
+            assert set(DocMetadataService.filter_doc_ids_by_meta_pushdown(db, [kb, other], [match]) or []) == {doc, other_doc}
+            assert DocMetadataService.delete_document_metadata(db, doc, kb, tenant)
+            assert independent.execute(f"SELECT id FROM {table}").fetchall() == [(other_doc,)]
     finally:
         store.delete_idx(table, "")
         store.close()

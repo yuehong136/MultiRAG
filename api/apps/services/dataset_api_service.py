@@ -242,7 +242,7 @@ def delete_datasets(db: Session, tenant_id: str, ids: list[str] | None = None, d
     errors = []
     success_count = 0
     db_type = settings.docStoreConn.db_type()
-    is_tenant_scoped = db_type in {"elasticsearch", "opensearch"}
+    is_tenant_scoped = db_type in {"elasticsearch", "opensearch", "serenedb"}
     for kb_id, kb in kb_id_instance_pairs:
         for doc in DocumentService.query(db, kb_id=kb_id):
             if not DocumentService.remove_document(db, doc, tenant_id):
@@ -262,9 +262,10 @@ def delete_datasets(db: Session, tenant_id: str, ids: list[str] | None = None, d
 
         try:
             if is_tenant_scoped:
-                # 共享租户索引（ES/OpenSearch）：先按 kb_id 删内容，再 drop 索引，避免残留/误删其它 KB
+                # 共享租户索引按 kb_id 清理，避免删除其他知识库。
                 tenant_index_name = search.index_name(kb.tenant_id)[0]
-                settings.docStoreConn.delete({"kb_id": kb_id}, tenant_index_name, kb_id)
+                if db_type != "serenedb":
+                    settings.docStoreConn.delete({"kb_id": kb_id}, tenant_index_name, kb_id)
                 settings.docStoreConn.delete_idx(tenant_index_name, kb_id)
             else:
                 settings.docStoreConn.delete_idx(search.index_name_one(kb.tenant_id, kb.name), kb_id)
@@ -369,7 +370,7 @@ def _sync_dataset_pagerank(tenant_id: str, dataset_id: str, rank: int) -> None:
     # false result may also mean a lost acknowledgement and must roll back.
     store = settings.docStoreConn
     indexes = search.index_name(tenant_id)
-    if isinstance(store, SearchMetadata):
+    if isinstance(store, SearchMetadata) or settings.DOC_ENGINE_SERENEDB:
         (index,) = indexes
         updated = store.update(where, fields, index, dataset_id, allow_missing_index=True)
     else:
