@@ -182,9 +182,8 @@
                                                     "cross_languages": [],
                                                     "description": "A knowledge base of research reports on stock analysis by senior experts",
                                                     "empty_response": "",
-                                                    "kb_ids": [
-                                                        "60c53ed89acc11f0bc1e7a2a6d0b2755"
-                                                    ],
+                                                    "dataset_ids": [],
+                                                    "retrieval_from": "dataset",
                                                     "keywords_similarity_weight": 0.7,
                                                     "outputs": {
                                                         "formalized_content": {
@@ -1006,9 +1005,8 @@
                                             "cross_languages": [],
                                             "description": "A knowledge base of research reports on stock analysis by senior experts",
                                             "empty_response": "",
-                                            "kb_ids": [
-                                                "60c53ed89acc11f0bc1e7a2a6d0b2755"
-                                            ],
+                                            "dataset_ids": [],
+                                            "retrieval_from": "dataset",
                                             "keywords_similarity_weight": 0.7,
                                             "outputs": {
                                                 "formalized_content": {

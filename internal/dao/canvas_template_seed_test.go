@@ -78,11 +78,22 @@ func TestCanvasBuiltinsDoNotBindModels(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("Missing built-in templates: %v", err)
 	}
-	slots := 0
+	slots, retrievals := 0, 0
 	var inspect func(any, string)
 	inspect = func(value any, file string) {
 		switch v := value.(type) {
 		case map[string]any:
+			if v["component_name"] == "Retrieval" || v["label"] == "Retrieval" {
+				retrievals++
+				params, ok := v["params"].(map[string]any)
+				if !ok {
+					params, _ = v["form"].(map[string]any)
+				}
+				_, legacy := params["kb_ids"]
+				if legacy || params["retrieval_from"] != "dataset" || !reflect.DeepEqual(params["dataset_ids"], []any{}) {
+					t.Errorf("%s must prompt for a dataset on each retrieval node and tool", file)
+				}
+			}
 			for key, item := range v {
 				if key == "llm_id" {
 					slots++
@@ -108,6 +119,9 @@ func TestCanvasBuiltinsDoNotBindModels(t *testing.T) {
 			t.Fatalf("%s: %v", file, err)
 		}
 		inspect(map[string]any(row.DSL), file)
+	}
+	if retrievals < 22 {
+		t.Fatalf("Only %d built-in retrieval slots across the graph and runtime", retrievals)
 	}
 	if slots < 52 {
 		t.Fatalf("Only %d built-in model slots found", slots)
