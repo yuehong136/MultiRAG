@@ -1,5 +1,6 @@
 """Exercise registered workflow nodes and the actual SDK with the HTTP boundary controlled."""
 
+import asyncio
 import json
 from functools import partial
 from typing import Any
@@ -87,10 +88,10 @@ def test_extract_retries_cancel_and_error_privacy(monkeypatch: pytest.MonkeyPatc
     extract._param.delay_after_error = 0
     post = Mock(side_effect=RuntimeError("private response"))
     monkeypatch.setattr(requests, "post", post)
-    assert extract.invoke(urls="https://example.org", api_key="controlled") == "Tavily extraction failed"
+    assert asyncio.run(extract.invoke_async(urls="https://example.org", api_key="controlled")) == "Tavily extraction failed"
     assert post.call_count == 2 and "private response" not in caplog.text and extract.output("json") == []
     monkeypatch.setattr(canvas, "is_canceled", lambda: True)
-    assert extract.invoke(urls="https://example.org") is None and post.call_count == 2
+    assert asyncio.run(extract.invoke_async(urls="https://example.org")) is None and post.call_count == 2
 
 
 @pytest.mark.parametrize(

@@ -569,7 +569,7 @@ def tts(request: TTSRequest, db: Session = Depends(get_db), user=Depends(manager
 
     tts_mdl = LLMBundle(db, user.id, tts_config)
 
-    def stream_audio() -> Generator[bytes, None, None]:
+    def stream_audio() -> Generator[bytes]:
         try:
             for txt in tts_mdl.speech_parts(text):
                 yield from tts_mdl.tts(txt)

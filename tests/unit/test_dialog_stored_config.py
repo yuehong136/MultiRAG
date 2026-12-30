@@ -6,7 +6,6 @@ documented ``{"type": ...}`` shape and PUT stored ``llm_setting: null``.
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -38,16 +37,13 @@ class _ChatBundle(LLMBundle):
         self.db = None
         self.max_length = 1024
 
-    def chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> str:
-        raise _GenerationReached
-
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> str:
         raise _GenerationReached
 
 
 @pytest.fixture
 def retrieval_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Run both chat pipelines offline up to generation, recording retrieval kwargs."""
+    """Run the chat pipeline offline up to generation, recording retrieval kwargs."""
     calls: list[dict[str, Any]] = []
     kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit")
     embedding = SimpleNamespace(db=None)
@@ -98,19 +94,6 @@ async def test_async_chat_retrieves_with_keyed_search_mode(
     assert [call["search_mode"] for call in retrieval_calls] == [expected]
 
 
-@pytest.mark.parametrize(("stored", "expected"), _STORED_MODES)
-def test_chat_retrieves_with_keyed_search_mode(
-    retrieval_calls: list[dict[str, Any]],
-    db: Session,
-    stored: dict[str, Any] | None,
-    expected: dict[str, Any] | None,
-) -> None:
-    with pytest.raises(_GenerationReached):
-        list(dialog_service.chat(_dialog(stored), _MESSAGES, db, stream=False))
-
-    assert [call["search_mode"] for call in retrieval_calls] == [expected]
-
-
 async def test_async_chat_rejects_unusable_stored_search_mode(retrieval_calls: list[dict[str, Any]], async_db: AsyncSession) -> None:
     with pytest.raises(ValueError):
         async for _answer in dialog_service.async_chat(_dialog({"type": "keyword"}), _MESSAGES, async_db, stream=False):
@@ -128,25 +111,7 @@ async def test_async_chat_generates_with_null_llm_setting(retrieval_calls: list[
             pass
 
 
-def test_chat_generates_with_null_llm_setting(retrieval_calls: list[dict[str, Any]], db: Session) -> None:
-    dialog = _dialog(None)
-    dialog.llm_setting = None
-
-    with pytest.raises(_GenerationReached):
-        list(dialog_service.chat(dialog, _MESSAGES, db, stream=False))
-
-
 _TOP_K_CASES = [(17, 3, 17), (83, 6, 83), (31, 3, 31), (73, 5, 73), (129, 8, 129), (1, 6, 1), (2048, 9, 2048), (3000, 8, 1024), (0, 8, 1024), (None, 8, 1024), (True, 8, 1024), ("5", 8, 1024)]
-
-
-def test_chat_retrieves_with_per_dialog_limits(retrieval_calls: list[dict[str, Any]], db: Session) -> None:
-    for stored, size, expected in _TOP_K_CASES:
-        dialog = _dialog(None)
-        dialog.top_k, dialog.top_n = stored, size
-        with pytest.raises(_GenerationReached):
-            list(dialog_service.chat(dialog, _MESSAGES, db, stream=False))
-        assert (retrieval_calls[-1]["top"], retrieval_calls[-1]["top_n"], dialog.top_k) == (expected, size, stored)
-    assert len(retrieval_calls) == len(_TOP_K_CASES)
 
 
 async def test_async_chat_retrieves_with_per_dialog_limits(retrieval_calls: list[dict[str, Any]], async_db: AsyncSession) -> None:
@@ -161,11 +126,10 @@ async def test_async_chat_retrieves_with_per_dialog_limits(retrieval_calls: list
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("solo", [False, True])
 @pytest.mark.parametrize("capability", ["chat", "image2text"])
 async def test_attachment_routing_at_generation(
-    retrieval_calls: list[dict[str, Any]], db: Session, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, stream: bool, asynchronous: bool, solo: bool, capability: str
+    retrieval_calls: list[dict[str, Any]], db: Session, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, stream: bool, solo: bool, capability: str
 ) -> None:
     dialog = _dialog(None)
     dialog.prompt_config["empty_response"] = "No matching documents"
@@ -183,25 +147,15 @@ async def test_attachment_routing_at_generation(
     monkeypatch.setattr(dialog_service, "_resolve_dialog_primary_model_config", lambda *_: {"mdl_type": capability, "llm_name": "model", "max_tokens": 8192})
     monkeypatch.setattr(dialog_service.FileService, "get_blob", lambda owner, key: {"picture": b"image", "note": b"note"}[key])
     monkeypatch.setattr(dialog_service.FileService, "parse", lambda name, blob, *args: blob.decode())
-    method = ("async_" if asynchronous else "") + "chat" + (("_streamly_delta" if asynchronous else "_streamly") if stream else "")
+    method = "async_chat_streamly_delta" if stream else "async_chat"
     call = Mock(side_effect=_GenerationReached)
     monkeypatch.setattr(_ChatBundle, method, call)
     if solo:
         monkeypatch.setattr(dialog_service, "LLMBundle", lambda *args, **kwargs: _ChatBundle())
     with pytest.raises(_GenerationReached):
-        if asynchronous:
-            iterator = dialog_service.async_chat_solo(db, dialog, messages, stream=stream) if solo else dialog_service.async_chat(dialog, messages, async_db, stream=stream)
-            async for _ in iterator:
-                pass
-        elif solo:
-            list(dialog_service.chat_solo(db, dialog, messages, stream=stream))
-        else:
-            # The legacy synchronous retriever owns its event loop and session.
-            def run_sync_chat() -> None:
-                with Session() as sync_db:
-                    list(dialog_service.chat(dialog, messages, sync_db, stream=stream))
-
-            await asyncio.to_thread(run_sync_chat)
+        iterator = dialog_service.async_chat_solo(db, dialog, messages, stream=stream) if solo else dialog_service.async_chat(dialog, messages, async_db, stream=stream)
+        async for _ in iterator:
+            pass
     call.assert_called_once()
     prompt, history, settings = call.call_args.args
     assert settings["temperature"] == 0.25

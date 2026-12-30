@@ -56,7 +56,7 @@ ENV PATH=/root/.local/bin:$PATH
 #安装python
 RUN mkdir -p /etc/uv && \
     echo 'python-install-mirror = "http://maven.datav.com/repository/static/indygreg/python-build-standalone/"' > /etc/uv/uv.toml && \
-    uv python install 3.12
+    uv python install 3.13
 
 # 使用mount绑定挂载模型文件并根据条件复制到目标位置
 RUN --mount=type=bind,source=./huggingface.co,target=/mnt/models \

@@ -311,7 +311,7 @@ class RestAPIConnector(LoadConnector, PollConnector):
             raise ConnectorValidationError("REST API cursor must be a string or number.")
         return str(value)
 
-    def _iter_items(self, *, first_page_only: bool = False) -> Generator[dict[str, Any], None, None]:
+    def _iter_items(self, *, first_page_only: bool = False) -> Generator[dict[str, Any]]:
         cfg, pc = self.config, self.config.pagination_config
         page = int(pc.get("start_page", 1))
         offset = int(pc.get("start_offset", 0))
@@ -362,13 +362,13 @@ class RestAPIConnector(LoadConnector, PollConnector):
             offset += limit
         raise ConnectorValidationError("REST API max_pages reached before pagination completed.")
 
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         return self._yield_documents(None)
 
-    def poll_source(self, start: float, end: float) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: float, end: float) -> Generator[list[Document]]:
         return self._yield_documents((datetime.fromtimestamp(start, UTC), datetime.fromtimestamp(end, UTC)))
 
-    def _yield_documents(self, window: tuple[datetime, datetime] | None) -> Generator[list[Document], None, None]:
+    def _yield_documents(self, window: tuple[datetime, datetime] | None) -> Generator[list[Document]]:
         batch = []
         for item in self._iter_items():
             doc = self._item_to_document(item)

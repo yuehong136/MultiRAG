@@ -11,7 +11,6 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-import uvicorn  # noqa: F401 -- initialize before Canvas event-loop integration
 from playwright.sync_api import Page, expect, sync_playwright
 from sqlalchemy.orm import Session
 

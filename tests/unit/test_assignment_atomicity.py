@@ -77,7 +77,7 @@ def test_failed_node_does_not_publish_earlier_mutations_or_new_outputs(canvas: C
         op("begin@blocked", "overwrite", "env.n"),
         failure,
     )
-    result = obj.invoke()
+    result = asyncio.run(obj.invoke_async())
     assert result.get("_ERROR")
     assert snapshot(canvas) == before
     assert "blocked" not in canvas.get_component_obj("begin").output()
@@ -96,7 +96,7 @@ def test_ordered_success_preserves_aliases_without_mutating_prior_values(canvas:
         op("env.label", "set", "seen:{begin@payload.nested.n} {env.items}"),
         op("begin@new.nested.ok", "overwrite", "env.label"),
     )
-    assert not obj.invoke().get("_ERROR")
+    assert not asyncio.run(obj.invoke_async()).get("_ERROR")
     assert old == {"nested": {"items": [1], "n": 0}}
     payload = canvas.globals["env.source"]
     assert payload is canvas.get_variable_value("begin@new") is canvas.get_variable_value("begin@payload")
@@ -109,7 +109,7 @@ def test_ordered_success_preserves_aliases_without_mutating_prior_values(canvas:
 
 def test_explicit_error_text_and_operator_error_strings_retain_python_contract(canvas: Canvas) -> None:
     obj = assign(canvas, A, op("env.n", "/=", 0), op("env.label", "set", "previous={env.n}"), op("env.n", "set", "ERROR:VARIABLE_NOT_LIST"))
-    assert not obj.invoke().get("_ERROR")
+    assert not asyncio.run(obj.invoke_async()).get("_ERROR")
     assert canvas.globals["env.label"] == "previous=ERROR:DIVIDE_BY_ZERO"
     assert canvas.globals["env.n"] == "ERROR:VARIABLE_NOT_LIST"
 
@@ -204,7 +204,7 @@ async def test_readers_never_observe_uncommitted_mutations(canvas: Canvas, monke
 
     monkeypatch.setattr(canvas, "set_variable_value", write)
     before = snapshot(canvas)
-    task = asyncio.create_task(asyncio.to_thread(node.invoke))
+    task = asyncio.create_task(node.invoke_async())
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         assert snapshot(canvas) == before
@@ -315,7 +315,7 @@ def test_late_worker_after_timeout_cannot_publish(canvas: Canvas, monkeypatch: p
     body = getattr(VariableAssigner, method).__wrapped__
     monkeypatch.setattr(VariableAssigner, method, timeout(0.25, 1)(body))
     try:
-        result = node.invoke()
+        result = asyncio.run(node.invoke_async())
         assert entered.is_set() and "timed out" in result["_ERROR"]
         assert snapshot(canvas) == before
     finally:
@@ -335,7 +335,7 @@ def test_bad_late_setter_does_not_publish_earlier_writes(canvas: Canvas, monkeyp
             raise RuntimeError("late write failed")
 
     monkeypatch.setattr(canvas, "set_variable_value", write)
-    assert node.invoke()["_ERROR"] == "late write failed"
+    assert asyncio.run(node.invoke_async())["_ERROR"] == "late write failed"
     assert snapshot(canvas) == before
 
 
@@ -371,7 +371,7 @@ def test_mutable_under_tuple_is_not_changed_on_failure(canvas: Canvas) -> None:
     nested = [1]
     canvas.get_component_obj("begin").set_output("wrapper", (nested,))
     node = assign(canvas, A, op("env.left", "overwrite", "begin@wrapper.0"), op("env.left", "append", "env.n"), {})
-    assert node.invoke().get("_ERROR")
+    assert asyncio.run(node.invoke_async()).get("_ERROR")
     assert nested == [1]
     assert canvas.get_variable_value("begin@wrapper.0") == [1] and canvas.globals["env.left"] == 0
 
@@ -431,7 +431,7 @@ async def test_unused_output_shape_does_not_block_a_valid_write(canvas: Canvas) 
 def test_clearing_a_detached_temporary_cycle_can_still_commit(canvas: Canvas) -> None:
     canvas.globals["env.temp"] = []
     node = assign(canvas, A, op("env.left", "+=", 1), op("env.temp", "append", "env.temp"), op("env.temp", "clear"))
-    assert not node.invoke().get("_ERROR")
+    assert not asyncio.run(node.invoke_async()).get("_ERROR")
     assert canvas.globals["env.temp"] == [] and canvas.globals["env.left"] == 1
     assert json.loads(str(canvas))["globals"]["env.temp"] == []
 

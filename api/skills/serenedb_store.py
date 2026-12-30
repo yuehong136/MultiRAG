@@ -73,7 +73,7 @@ class SereneDBSkillStore:
         table = self._name(name)
         if self.count(table) != len(expected):
             raise SkillSearchError("INDEX_VERIFY_FAILED", "Index count verification failed")
-        for batch in batched(expected, 128):
+        for batch in batched(expected, 128, strict=False):
             ids = [row["id"] for row in batch]
             marks = ",".join(["%s"] * len(ids))
             actual = {key: values for key, *values in self.client._run(f"SELECT id,version_id,skill_id,field_name,body,content_digest,embedding FROM {table} WHERE id IN ({marks})", ids)}

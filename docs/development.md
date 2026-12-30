@@ -54,6 +54,13 @@ Go 管理端心跳间隔 `general.heartbeat_interval` 使用带单位的正时�
 - 使用 `get_async_db` 的 handler，鉴权依赖也用异步版本：`async_token_required`、`async_beta_token_required`、`async_current_tenant_id`、`async_current_user`（`api/utils/api_utils.py`）。
 - `uv run --no-sync python scripts/check_async_sync_db.py` 只检查 `api/apps/` 的 async 路由和纯异步清单文件有没有混入同步 Session 或同步鉴权，其余约定要自己核对。基线文件 `scripts/async_sync_db_baseline.txt` 只删不加；确已处理阻塞的写法在 `async def` 行或上一行注明 `# async-db-ok: <原因>`。
 
+## 异步入口
+
+- Agent 组件和工具只从 `invoke_async` 进入。能异步的实现写 `_invoke_async`，只能阻塞的写 `_invoke`，基类会把它放进线程。
+- 对话、模型工具循环也只有异步版本，不为同步调用方另写一份；同步代码里的测试用 `asyncio.run` 调它。
+- `asyncio.run` 只用于进程入口，其他用法由 ruff 的 TID251 拦下。独立线程确实需要自己的事件循环时，在那一行写 `# noqa: TID251 -- <原因>`，并确认没有调用方在事件循环上直接调用它。PDF、视频解析就属于这种，从 async 代码调用要经过 `thread_pool_exec`；线程里要用当前 session 时，外面再套 `finish_owned_work`，等线程结束才传出取消，免得请求先把 session 关掉。
+- 不使用 `nest_asyncio`。它会改写整个进程的 asyncio，让取消、超时和 anyio 失效，也会掩盖上一条说的错误调用。
+
 ## 离线词表
 
 安装依赖后，首次运行 Python 或 Go 前，在项目根目录准备 cl100k_base。下面第一条命令只读校验。第二条仅在所有本地位置都没有文件时从 OpenAI 下载并校验，再原子发布到首个缓存目录。运行时不会下载或改写本地词表。
@@ -194,7 +201,7 @@ Linux 也支持已有的 `.so` 安装。macOS 的 0.1.2 动态库带有构建机
 `PDFIUM_STATIC_PREFIX` 下需有 `lib/libpdfium.a`，Linux 另需同目录的 `libc++.a`、
 `libc++abi.a` 和 PATH 中的 `ld.lld`。`PDF_OXIDE_PREFIX` 下需有
 `lib/<GOOS>_<GOARCH>/libpdf_oxide.a`。两个构建标签可用逗号组合。
-Linux x86-64 可在仓库根目录用 Python 3.12 及以上运行
+Linux x86-64 可在仓库根目录用 Python 3.13 运行
 `python3 ragflow_deps/download_go_deps.py`，同时准备两种 Linux 架构的 Stagehand 服务程序和
 三份 x86-64 原生库。加 `--china-mirrors` 可改走镜像。文件缓存在 `ragflow_deps/`，
 校验通过后将原生库解包到 `~/multirag-native-libs/`。仅需静态库时可运行
@@ -208,7 +215,7 @@ Linux x86-64 可在仓库根目录用 Python 3.12 及以上运行
 DeepDoc 的 `internal/deepdoc/parser/docx.Parse` 将 Word 标题、段落、表格和图片按顺序转成共享 Section。
 该接口要求 CGO 和 `office_oxide` 标签，缺少原生支持时返回错误。独立 ingestion CLI 的 OOXML 解析路径保持原有输出。
 Linux amd64 只准备 DOCX 依赖时，在上述下载命令末尾加 `--go-native-component office_oxide`。
-将 `OFFICE_OXIDE_PREFIX` 指向包含 `include` 和 `lib` 的 `office_oxide` 目录后可运行 `uv run --no-project --python 3.13 --script scripts/test_go_docx.py`。
+将 `OFFICE_OXIDE_PREFIX` 指向包含 `include` 和 `lib` 的 `office_oxide` 目录后可运行 `uv run --no-project --script scripts/test_go_docx.py`。
 脚本在临时目录创建 Word 文档，用 python-docx 生成对照结果并执行 Go 原生竞态测试。
 
 ### 构建 Go 入口

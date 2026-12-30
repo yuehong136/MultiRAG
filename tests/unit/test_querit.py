@@ -54,10 +54,10 @@ def test_defaults_and_dynamic_registration(node: QueritSearch, monkeypatch: pyte
         return httpx.Response(200, json={"results": {"result": []}, "search_id": 11099848653006015581})
 
     install(monkeypatch, supplier)
-    assert node.invoke(query="天气", api_key="ignored") == ""
+    assert asyncio.run(node.invoke_async(query="天气", api_key="ignored")) == ""
     assert calls == [{"query": "天气", "count": 10, "chunksPerDoc": 3}]
     assert node.output("json")["search_id"] == 11099848653006015581
-    assert node.invoke(query="") == ""
+    assert asyncio.run(node.invoke_async(query="")) == ""
     assert node.output("json") == {} and len(calls) == 1
 
 
@@ -116,10 +116,10 @@ async def test_defaults_override_only_when_present(node: QueritSearch, monkeypat
 )
 def test_reject_invalid_runtime(node: QueritSearch, monkeypatch: pytest.MonkeyPatch, bad: dict[str, Any]) -> None:
     install(monkeypatch, lambda req: pytest.fail("unexpected external call"))
-    assert "Querit" in node.invoke(**{"query": "q", **bad})
+    assert "Querit" in asyncio.run(node.invoke_async(**{"query": "q", **bad}))
     assert node.error() and node.output("json") == {}
     node._param.api_key = ""
-    assert "API key" in node.invoke(query="q", api_key="ignored")
+    assert "API key" in asyncio.run(node.invoke_async(query="q", api_key="ignored"))
     assert node.error()
 
 

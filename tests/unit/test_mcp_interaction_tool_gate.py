@@ -18,9 +18,6 @@ class _PauseDelegate:
         self.read_started = asyncio.Event()
         self.release_read = asyncio.Event()
 
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> object:
-        raise AssertionError(f"unexpected synchronous call: {name} {arguments}")
-
     async def tool_call_async(
         self,
         name: str,
@@ -78,9 +75,6 @@ class _FailureDelegate:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> object:
-        raise AssertionError(f"unexpected synchronous call: {name} {arguments}")
-
     async def tool_call_async(
         self,
         name: str,
@@ -114,9 +108,6 @@ class _ConcurrentDelegate:
         self.peak = 0
         self.both_started = asyncio.Event()
         self.release = asyncio.Event()
-
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> object:
-        raise AssertionError(f"unexpected synchronous call: {name} {arguments}")
 
     async def tool_call_async(
         self,

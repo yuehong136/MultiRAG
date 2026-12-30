@@ -220,7 +220,7 @@ class OneDriveConnector(CheckpointedConnectorWithPermSync, SlimConnectorWithPerm
     ) -> Generator[Document | ConnectorFailure, None, OneDriveCheckpoint]:
         return self.load_from_checkpoint(start, end, checkpoint)
 
-    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument]]:
         # Always a fresh full snapshot, never a delta-only change set.
         batch: list[SlimDocument] = []
         for drive_id in self.drive_ids:

@@ -76,7 +76,7 @@ def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Cal
                 model_config = get_tenant_default_model_by_type(db, tenant_id, LLMType.IMAGE2TEXT)
                 cv_mdl = LLMBundle(db, tenant_id, model_config, lang=lang)
                 video_prompt = str(parser_config.get("video_prompt", "") or "")
-                ans = asyncio.run(cv_mdl.async_chat(system="", history=[], gen_conf={}, video_bytes=binary, filename=filename, video_prompt=video_prompt))
+                ans = asyncio.run(cv_mdl.async_chat(system="", history=[], gen_conf={}, video_bytes=binary, filename=filename, video_prompt=video_prompt))  # noqa: TID251 -- runs in a worker thread
                 if not ans or not ans.strip() or ans.lstrip().startswith("**ERROR**:"):
                     callback(prog=-1, msg="No usable video description.")
                     return []

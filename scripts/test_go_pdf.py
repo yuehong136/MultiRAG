@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.13"
 # dependencies = ["pypdfium2==5.11.0", "pypdf==6.21.4", "pdfplumber==0.10.4", "reportlab==4.4.7"]
 # ///
 """Run the native Go PDF suite against locally generated, non-customer documents."""

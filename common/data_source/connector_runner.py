@@ -23,7 +23,7 @@ CT = TypeVar("CT", bound=ConnectorCheckpoint)
 def batched_doc_ids(
     checkpoint_connector_generator: CheckpointOutput[CT],
     batch_size: int,
-) -> Generator[set[str], None, None]:
+) -> Generator[set[str]]:
     batch: set[str] = set()
     for document, failure, next_checkpoint in CheckpointOutputWrapper[CT]()(checkpoint_connector_generator):
         if document is not None:
@@ -53,11 +53,7 @@ class CheckpointOutputWrapper(Generic[CT]):
     def __call__(
         self,
         checkpoint_connector_generator: CheckpointOutput[CT],
-    ) -> Generator[
-        tuple[Document | None, ConnectorFailure | None, CT | None],
-        None,
-        None,
-    ]:
+    ) -> Generator[tuple[Document | None, ConnectorFailure | None, CT | None]]:
         # grabs the final return value and stores it in the `next_checkpoint` variable
         def _inner_wrapper(
             checkpoint_connector_generator: CheckpointOutput[CT],
@@ -105,13 +101,7 @@ class ConnectorRunner(Generic[CT]):
 
         self.doc_batch: list[Document] = []
 
-    def run(
-        self, checkpoint: CT
-    ) -> Generator[
-        tuple[list[Document] | None, ConnectorFailure | None, CT | None],
-        None,
-        None,
-    ]:
+    def run(self, checkpoint: CT) -> Generator[tuple[list[Document] | None, ConnectorFailure | None, CT | None]]:
         """Adds additional exception logging to the connector."""
         try:
             if isinstance(self.connector, CheckpointedConnector):

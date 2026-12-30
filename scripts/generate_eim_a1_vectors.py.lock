@@ -1,9 +1,14 @@
 version = 1
-revision = 3
-requires-python = ">=3.12"
+revision = 5
+requires-python = ">=3.13"
 
 [manifest]
 requirements = [{ name = "ecdsa", specifier = "==0.19.1" }]
+
+[[manifest.dependency-metadata]]
+name = "bcembedding"
+version = "0.1.5"
+requires-dist = ["torch>=1.6.0", "transformers==5.23.0", "datasets", "sentence-transformers"]
 
 [[package]]
 name = "ecdsa"

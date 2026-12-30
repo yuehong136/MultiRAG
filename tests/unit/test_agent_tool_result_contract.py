@@ -3,7 +3,7 @@
 from functools import partial
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -34,17 +34,11 @@ class _Tool:
         self.output = Mock(return_value=output)
         self.calls: list[dict[str, Any]] = []
 
-    def invoke(self, **arguments: Any) -> Any:
+    async def invoke_async(self, **arguments: Any) -> Any:
         self.calls.append(arguments)
         return self.result
 
 
-class _AsyncTool(_Tool):
-    async def invoke_async(self, **arguments: Any) -> Any:
-        return self.invoke(**arguments)
-
-
-@pytest.mark.parametrize("tool_class", [_Tool, _AsyncTool])
 @pytest.mark.parametrize(
     ("output", "expected"),
     [
@@ -59,8 +53,8 @@ class _AsyncTool(_Tool):
         (None, None),
     ],
 )
-async def test_void_local_tool_uses_output_in_result_and_callback(tool_class: type[_Tool], output: Any, expected: Any) -> None:
-    tool = tool_class(None, output)
+async def test_void_local_tool_uses_output_in_result_and_callback(output: Any, expected: Any) -> None:
+    tool = _Tool(None, output)
     callback = Mock()
     session = LLMToolPluginCallSession({"tool": tool}, partial(callback))
     arguments = {"query": "hello"}
@@ -74,21 +68,14 @@ async def test_void_local_tool_uses_output_in_result_and_callback(tool_class: ty
 
 @pytest.mark.parametrize("result", ["", False, 0, [], {}, "answer"])
 async def test_explicit_falsy_returns_do_not_use_output(result: Any) -> None:
-    tool = _AsyncTool(result, "stale output")
+    tool = _Tool(result, "stale output")
     session = LLMToolPluginCallSession({"tool": tool}, partial(Mock()))
     assert await session.tool_call_async("tool", {}) == result
     tool.output.assert_not_called()
 
 
-def test_sync_tool_session_also_uses_component_output() -> None:
-    tool = _AsyncTool(None, {"content": "answer"})
-    session = LLMToolPluginCallSession({"tool": tool}, partial(Mock()))
-    assert session.tool_call("tool", {}) == "answer"
-    assert tool.calls == [{}]
-
-
 async def test_output_failure_is_reported_as_a_tool_failure() -> None:
-    tool = _AsyncTool(None, None)
+    tool = _Tool(None, None)
     tool.output.side_effect = ValueError("output unavailable")
     session = LLMToolPluginCallSession({"tool": tool}, partial(Mock()))
     with pytest.raises(ValueError, match="output unavailable"):
@@ -96,14 +83,14 @@ async def test_output_failure_is_reported_as_a_tool_failure() -> None:
 
 
 async def test_void_tool_without_output_preserves_none() -> None:
-    tool = SimpleNamespace(invoke=Mock(return_value=None))
+    tool = SimpleNamespace(invoke_async=AsyncMock(return_value=None))
     session = LLMToolPluginCallSession({"tool": tool}, partial(Mock()))
     assert await session.tool_call_async("tool", {}) is None
 
 
 async def test_explicit_result_does_not_even_resolve_output_accessor() -> None:
     class Tool:
-        def invoke(self) -> str:
+        async def invoke_async(self) -> str:
             return "answer"
 
         @property

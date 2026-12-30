@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from api.service.nl2sql_service.event.event_manager import event_manager
 
 
-async def event_generator(request: Request, event_id: str) -> AsyncGenerator[bytes, None]:
+async def event_generator(request: Request, event_id: str) -> AsyncGenerator[bytes]:
     """
     事件生成器，用于生成SSE事件流
 

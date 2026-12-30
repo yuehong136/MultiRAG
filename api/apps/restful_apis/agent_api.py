@@ -722,7 +722,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         except StopAsyncIteration:
             return get_data_error_result(retmsg="Agent completion returned no response.")
 
-        async def openai_events() -> AsyncGenerator[str, None]:
+        async def openai_events() -> AsyncGenerator[str]:
             try:
                 yield str(first)
                 async for event in completion:
@@ -946,7 +946,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
 
     aggregate = AgentCompletionAccumulator(return_trace=bool(req.get("return_trace", False)))
 
-    async def runtime_events() -> AsyncGenerator[dict[str, Any], None]:
+    async def runtime_events() -> AsyncGenerator[dict[str, Any]]:
         nonlocal finish_attempted, round_persisted
         terminal_frames: list[dict[str, Any]] = []
         runtime_pause: dict[str, Any] | None = None
@@ -1059,7 +1059,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                 content={"retcode": RetCode.DATA_ERROR, "retmsg": "Agent runtime completion failed.", "data": False, "session_id": session_id, "task_id": session_id, "run_id": canvas.task_id}
             )
 
-    async def sse() -> AsyncGenerator[str, None]:
+    async def sse() -> AsyncGenerator[str]:
         try:
             async with aclosing(runtime_events()) as events:
                 async for event in events:
@@ -1133,7 +1133,7 @@ async def exp_agent_completion(
             raise ValueError("Invalid agent completion event.")
         return parsed
 
-    async def with_first() -> AsyncGenerator[str | dict[str, Any], None]:
+    async def with_first() -> AsyncGenerator[str | dict[str, Any]]:
         yield first
         async for answer in answers:
             yield answer
@@ -1157,7 +1157,7 @@ async def exp_agent_completion(
         finally:
             await answers.aclose()
 
-    async def generate() -> AsyncGenerator[str, None]:
+    async def generate() -> AsyncGenerator[str]:
         trace_items: list[dict[str, Any]] = []
         runtime_ids: dict[str, str] = {}
         try:
@@ -1488,8 +1488,6 @@ async def debug(
             if isinstance(component, LLM):
                 component.set_debug_inputs(req["params"])
 
-            # 同步 invoke 会在事件循环上 asyncio.run 组件的 async 实现（靠 nest_asyncio 补丁），
-            # 直接走组件自己的 async 入口
             await component.invoke_async(**{k: o["value"] for k, o in req["params"].items()})
             outputs = component.output()
 

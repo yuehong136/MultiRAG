@@ -269,7 +269,7 @@ class SharePointConnector(CheckpointedConnectorWithPermSync, SlimConnectorWithPe
     def validate_checkpoint_json(self, checkpoint_json: str) -> ConnectorCheckpoint:
         return ConnectorCheckpoint.model_validate_json(checkpoint_json, strict=True)
 
-    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument]]:
         batch: list[SlimDocument] = []
         for drive in self._iter_drives():
             for drive_item in self._walk_files(drive.root):

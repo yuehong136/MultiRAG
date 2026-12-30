@@ -115,9 +115,6 @@ class QueritSearch(ToolBase):
         # A model may supply fields outside its schema, including api_key.
         return {key: arguments[key] for key in ("query", *_FIELDS) if key in arguments}
 
-    def _invoke(self, **kwargs: Any) -> str | None:
-        return asyncio.run(self._invoke_async(**kwargs))
-
     async def _invoke_async(self, **kwargs: Any) -> str | None:
         self._param.outputs.pop("_ERROR", None)
         self.set_output("formalized_content", "")

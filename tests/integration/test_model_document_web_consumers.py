@@ -16,7 +16,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-import uvicorn  # noqa: F401 -- initialize before legacy component nest_asyncio patches
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 

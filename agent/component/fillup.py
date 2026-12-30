@@ -45,7 +45,7 @@ class UserFillUp(ComponentBase):
         super().reset(only_output)
         self._param.file_refs = {}
 
-    def _resolve_input_value(self, name: str, value: Any, layout_recognize: str | None) -> Any:
+    async def _resolve_input_value(self, name: str, value: Any, layout_recognize: str | None) -> Any:
         if is_persondata_input(value):
             raise ValueError("Unsupported workflow input type: person_data")
         if not isinstance(value, dict):
@@ -54,7 +54,7 @@ class UserFillUp(ComponentBase):
             if value.get("optional") and value.get("value") is None:
                 return None
             files = value["value"] if isinstance(value["value"], list) else [value["value"]]
-            parsed = self._canvas.get_files(files, layout_recognize=layout_recognize)
+            parsed = await self._canvas.get_files_async(files, layout_recognize=layout_recognize)
             # Other components consume parsed text. Retain only validated IDs
             # alongside it for a downstream chunker, including after a pause.
             self._param.file_refs[name] = [{"id": item["id"]} for item in files]
@@ -98,7 +98,7 @@ class UserFillUp(ComponentBase):
                 values[key] = json.dumps(value, ensure_ascii=False)
         self.set_output("tips", self.string_format(self._param.tips, values))
 
-    def _invoke(self, **kwargs: Any) -> None:
+    async def _invoke_async(self, **kwargs: Any) -> None:
         if self.check_if_canceled("UserFillUp processing"):
             return
 
@@ -111,7 +111,7 @@ class UserFillUp(ComponentBase):
         for k, v in merged_inputs.items():
             if self.check_if_canceled("UserFillUp processing"):
                 return
-            v = self._resolve_input_value(k, v, layout_recognize)
+            v = await self._resolve_input_value(k, v, layout_recognize)
             self.set_output(k, v)
             # Parallel forms receive one shared payload. A sibling answer
             # must never become a required field on the next loop iteration.

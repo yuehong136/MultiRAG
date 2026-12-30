@@ -36,11 +36,11 @@ def check_cpu_torch(lock: dict[str, Any], requirements: str) -> None:
         raise ValueError(f"{CPU_TORCH.name} has torch {sorted(builds)}, uv.lock has {locked}: update the CPU wheels and their hashes")
 
 
-def install(python: str, groups: list[str]) -> None:
+def install(groups: list[str]) -> None:
     original = LOCK.read_bytes()
     lock = tomllib.loads(original.decode())
     check_cpu_torch(lock, CPU_TORCH.read_text(encoding="utf-8"))
-    sync = ["uv", "sync", "--python", python, "--frozen", *(f"--group={group}" for group in groups), *(f"--no-install-package={name}" for name in gpu_packages(lock))]
+    sync = ["uv", "sync", "--frozen", *(f"--group={group}" for group in groups), *(f"--no-install-package={name}" for name in gpu_packages(lock))]
     try:
         LOCK.write_bytes(original.replace(MIRROR.encode(), PYPI.encode()))
         subprocess.run(sync, cwd=ROOT, check=True)
@@ -52,12 +52,11 @@ def install(python: str, groups: list[str]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--python", required=True)
     parser.add_argument("--group", action="append", default=[], dest="groups")
     args = parser.parse_args()
     for attempt in range(1, 4):
         try:
-            install(args.python, args.groups)
+            install(args.groups)
             return 0
         except subprocess.CalledProcessError as error:
             print(f"Dependency sync failed (attempt {attempt}): exit {error.returncode}", file=sys.stderr, flush=True)

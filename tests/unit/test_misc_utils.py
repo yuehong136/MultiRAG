@@ -3,6 +3,7 @@ import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -77,10 +78,16 @@ async def test_thread_pool_exec_concurrent_requests() -> None:
 
 
 async def test_sync_agent_tool_receives_log_context() -> None:
-    from agent.tools.base import LLMToolPluginCallSession
+    from agent.tools.base import LLMToolPluginCallSession, ToolBase
 
-    class Tool:
-        def invoke(self, *, text: str) -> tuple[str, dict[str, str], int]:
+    class Tool(ToolBase):
+        component_name = "Echo"
+
+        def __init__(self) -> None:
+            self._param = SimpleNamespace(outputs={})
+            self._canvas = SimpleNamespace(is_canceled=lambda: False)
+
+        def _invoke(self, *, text: str) -> tuple[str, dict[str, str], int]:
             return text, get_log_context(), threading.get_ident()
 
     session = LLMToolPluginCallSession({"echo": Tool()}, partial(Mock()))

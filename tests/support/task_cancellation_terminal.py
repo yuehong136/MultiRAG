@@ -15,7 +15,6 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-import uvicorn  # noqa: F401 -- load before legacy nest_asyncio patches
 from requests import Session as HTTPSession
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session

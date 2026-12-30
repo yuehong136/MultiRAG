@@ -357,7 +357,7 @@ class SalesforceConnector(LoadConnector, PollConnector, CheckpointedConnectorWit
                 lines.append(f"{key}: {rendered}")
         return "\n".join(lines)
 
-    def _iter_documents(self, start: float | None = None, end: float | None = None, checkpoint: SalesforceCheckpoint | None = None) -> Generator[list[Document], None, None]:
+    def _iter_documents(self, start: float | None = None, end: float | None = None, checkpoint: SalesforceCheckpoint | None = None) -> Generator[list[Document]]:
         with self.session():
             if any(value is not None and not math.isfinite(value) for value in (start, end)) or (start is not None and end is not None and end < start):
                 raise ConnectorValidationError("Salesforce poll window must be finite and ordered")
@@ -396,10 +396,10 @@ class SalesforceConnector(LoadConnector, PollConnector, CheckpointedConnectorWit
             if checkpoint is not None:
                 checkpoint.cursors, checkpoint.has_more = cursors, False
 
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         return self._iter_documents()
 
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         return self._iter_documents(start, end)
 
     def build_dummy_checkpoint(self) -> SalesforceCheckpoint:
@@ -426,7 +426,7 @@ class SalesforceConnector(LoadConnector, PollConnector, CheckpointedConnectorWit
     ) -> Generator[Document | ConnectorFailure, None, ConnectorCheckpoint]:
         return self.load_from_checkpoint(start, end, checkpoint)
 
-    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument]]:
         # This interface is useful for callers, but does not authorize prune.
         batch: list[SlimDocument] = []
         with self.session():

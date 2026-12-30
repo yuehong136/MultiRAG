@@ -1,4 +1,4 @@
-"""ask/async_ask KG 分支 correctness（§11 Phase 2 任务 6）。
+"""async_ask KG 分支 correctness（§11 Phase 2 任务 6）。
 
 钉两点：async_ask 空 KB 列表应返回最终错误，不进入任何检索；
 KG 分支按全库统一约定位置传参调用 KGSearch.retrieval
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from api.db.joint_services import tenant_model_service
 from api.db.services import dialog_service
-from api.db.services.dialog_service import ask, async_ask
+from api.db.services.dialog_service import async_ask
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from common import settings
 
@@ -88,28 +88,3 @@ async def test_async_ask_kg_branch_uses_positional_convention(monkeypatch, async
     assert kb_ids == ["kb1"]
     assert isinstance(emb_mdl, _FakeBundle)
     assert isinstance(llm, _FakeBundle)
-
-
-def test_sync_ask_empty_kbs_use_dealer_not_kg(monkeypatch, db, ask_stubs):
-    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda *_a, **_k: True))
-    monkeypatch.setattr(KnowledgebaseService, "get_by_ids", classmethod(lambda cls, s, ids, cols=None: []))
-
-    with pytest.raises(_Sentinel) as exc:
-        for _ in ask(db, "q", [], "t1"):
-            pass
-
-    assert exc.value.which == "dealer"
-
-
-def test_sync_ask_kg_branch_uses_positional_convention(monkeypatch, db, ask_stubs):
-    kb = _fake_kb(parser_id=dialog_service.ParserType.KG)
-    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda *_a, **_k: True))
-    monkeypatch.setattr(KnowledgebaseService, "get_by_ids", classmethod(lambda cls, s, ids, cols=None: [kb]))
-
-    with pytest.raises(_Sentinel) as exc:
-        for _ in ask(db, "q", ["kb1"], "t1"):
-            pass
-
-    assert exc.value.which == "kg"
-    assert exc.value.captured[0] == "q"
-    assert exc.value.captured[2] == ["kb1"]

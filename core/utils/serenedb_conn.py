@@ -414,7 +414,7 @@ class SereneDBConnection(DocStoreConnection):
             for columns, records in groups.items():
                 setters = ", ".join(f"{key}=excluded.{key}" for key in columns if key != "id")
                 template = "(" + ",".join(_placeholder(key) for key in columns) + ")"
-                for batch in batched(records, 60000 // len(columns)):
+                for batch in batched(records, 60000 // len(columns), strict=False):
                     params = [v for record in batch for v in record]
                     groups_sql = ",".join([template] * len(batch))
                     cur.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES {groups_sql} ON CONFLICT (id) DO UPDATE SET {setters} WHERE {table}.kb_id=excluded.kb_id", params)

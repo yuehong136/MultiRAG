@@ -44,9 +44,9 @@ def test_the_lock_is_restored_after_the_download_source_changed(monkeypatch: pyt
     monkeypatch.setattr(env.subprocess, "run", run)
     if failed:
         with pytest.raises(subprocess.CalledProcessError):
-            env.install("3.12", ["dev"])
+            env.install(["dev"])
     else:
-        env.install("3.12", ["dev"])
+        env.install(["dev"])
         assert "--require-hashes" in commands[1]
     assert lock.read_bytes() == original
     assert "--frozen" in commands[0] and "--group=dev" in commands[0]

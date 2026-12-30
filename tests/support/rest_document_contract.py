@@ -26,7 +26,6 @@ from common.config_utils import CONFIGS
 from tests.support.database import _pg_url, create_model_database
 from tests.support.resource_journal import ResourceJournal
 from tests.support.runtime_upload import read_object
-from tests.support.uvicorn_runtime import run_server
 
 
 @pytest.fixture
@@ -165,7 +164,7 @@ def rest_documents(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
         port = listener.getsockname()[1]
         journal.event("listener-bound", host="127.0.0.1", port=port)
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
-        thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
 
         def stop() -> None:
             server.should_exit = True

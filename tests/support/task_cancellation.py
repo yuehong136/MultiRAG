@@ -12,7 +12,6 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-import uvicorn  # noqa: F401 -- load the runner before legacy component nest_asyncio patches
 from sqlalchemy.orm import Session
 
 from agent.component.variable_assigner import VariableAssigner

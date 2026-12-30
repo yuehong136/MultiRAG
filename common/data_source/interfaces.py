@@ -46,7 +46,7 @@ class LoadConnector(ABC):
         pass
 
     @abstractmethod
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         """Load documents from state"""
         pass
 
@@ -59,7 +59,7 @@ class PollConnector(ABC):
     """Poll connector interface"""
 
     @abstractmethod
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         """Poll source to get documents"""
         pass
 
@@ -80,7 +80,7 @@ class SlimConnectorWithPermSync(ABC):
     def retrieve_all_slim_docs_perm_sync(
         self,
         callback: Any = None,
-    ) -> Generator[list[SlimDocument], None, None]:
+    ) -> Generator[list[SlimDocument]]:
         """Enumerate the entire configured scope, without a time window.
 
         Exhaustion confirms a complete snapshot, including an empty scope.
@@ -349,11 +349,7 @@ class CheckpointOutputWrapper(Generic[CT]):
     def __call__(
         self,
         checkpoint_connector_generator: CheckpointOutput[CT],
-    ) -> Generator[
-        tuple[Document | None, ConnectorFailure | None, CT | None],
-        None,
-        None,
-    ]:
+    ) -> Generator[tuple[Document | None, ConnectorFailure | None, CT | None]]:
         # grabs the final return value and stores it in the `next_checkpoint` variable
         def _inner_wrapper(
             checkpoint_connector_generator: CheckpointOutput[CT],

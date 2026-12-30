@@ -4,7 +4,6 @@ import json
 from typing import Any
 
 import pytest
-import uvicorn  # noqa: F401 -- initialize before Canvas asyncio compatibility
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 

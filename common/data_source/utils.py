@@ -584,18 +584,18 @@ def make_slack_api_call(call: Callable[..., SlackResponse], **kwargs: Any) -> Sl
     return call(**kwargs)
 
 
-def make_paginated_slack_api_call(call: Callable[..., SlackResponse], **kwargs: Any) -> Generator[dict[str, Any], None, None]:
+def make_paginated_slack_api_call(call: Callable[..., SlackResponse], **kwargs: Any) -> Generator[dict[str, Any]]:
     """Make paginated Slack API call"""
     return _make_slack_api_call_paginated(call)(**kwargs)
 
 
 def _make_slack_api_call_paginated(
     call: Callable[..., SlackResponse],
-) -> Callable[..., Generator[dict[str, Any], None, None]]:
+) -> Callable[..., Generator[dict[str, Any]]]:
     """Wrap Slack API call to automatically handle pagination"""
 
     @wraps(call)
-    def paginated_call(**kwargs: Any) -> Generator[dict[str, Any], None, None]:
+    def paginated_call(**kwargs: Any) -> Generator[dict[str, Any]]:
         cursor: str | None = None
         has_more = True
         while has_more:
@@ -805,7 +805,7 @@ def batch_generator(
     items: Iterable[T],
     batch_size: int,
     pre_batch_yield: Callable[[list[T]], None] | None = None,
-) -> Generator[list[T], None, None]:
+) -> Generator[list[T]]:
     iterable = iter(items)
     while True:
         batch = list(islice(iterable, batch_size))

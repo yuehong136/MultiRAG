@@ -1,5 +1,6 @@
 """Exercise the real tool adapters without third-party network access."""
 
+import asyncio
 import json
 import logging
 from collections.abc import Iterator
@@ -53,7 +54,7 @@ def test_wikipedia_keeps_successful_page_and_reports_each_failure(tool_canvas: C
     )
     node = wikipedia.Wikipedia(tool_canvas, "Wikipedia:tool", wikipedia.WikipediaParam())
     with caplog.at_level(logging.INFO):
-        assert "Survived" in node.invoke(query="example")
+        assert "Survived" in asyncio.run(node.invoke_async(query="example"))
     assert "disambiguation" in caplog.text and "five" in caplog.text and "six" not in caplog.text
     assert "page not found" in caplog.text and "gone" in caplog.text
     assert any(r.exc_info and "broken" in r.getMessage() for r in caplog.records)
@@ -79,7 +80,7 @@ def test_pubmed_authors_in_references(tool_canvas: Canvas, monkeypatch: pytest.M
     param.max_retries = 0
     param.delay_after_error = 0
     node = pubmed.PubMed(tool_canvas, "PubMed:tool", param)
-    node.invoke(query="study")
+    asyncio.run(node.invoke_async(query="study"))
     assert not node.error()
     chunk = next(iter(tool_canvas.get_reference()["chunks"].values()))
     assert f"Authors: {expected}" in chunk["content"]
@@ -128,9 +129,9 @@ def test_deepl_missing_credentials_and_cancellation(tool_canvas: Canvas, monkeyp
     tool = tool_canvas.get_component_obj("DeepL:translate")
     client = Mock()
     monkeypatch.setattr(deepl.deepl, "Translator", client)
-    assert "not configured" in tool.invoke(query="hello") and tool.error()
+    assert "not configured" in asyncio.run(tool.invoke_async(query="hello")) and tool.error()
     client.assert_not_called()
-    assert tool.invoke(query="") == "" and not tool.error()
+    assert asyncio.run(tool.invoke_async(query="")) == "" and not tool.error()
     monkeypatch.setenv("DEEPL_AUTH_KEY", "test-only")
 
     def cancel(*args: Any, **kwargs: Any) -> SimpleNamespace:
@@ -138,7 +139,7 @@ def test_deepl_missing_credentials_and_cancellation(tool_canvas: Canvas, monkeyp
         return SimpleNamespace(text="late")
 
     client.return_value.translate_text.side_effect = cancel
-    assert tool.invoke(query="hello") is None
+    assert asyncio.run(tool.invoke_async(query="hello")) is None
     assert tool.output("formalized_content") == "" and "canceled" in tool.error()
 
 
@@ -185,7 +186,7 @@ async def test_reference_nodes_use_canvas_parameters_and_publish_structured_resu
 def test_empty_pubmed_search_skips_fetch(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pubmed, "Entrez", SimpleNamespace(esearch=Mock(), read=Mock(return_value={"IdList": []}), efetch=Mock()))
     node = pubmed.PubMed(tool_canvas, "PubMed:tool", pubmed.PubMedParam())
-    assert node.invoke(query="missing") == ""
+    assert asyncio.run(node.invoke_async(query="missing")) == ""
     pubmed.Entrez.efetch.assert_not_called()
     assert node.output("json") == []
 
@@ -198,12 +199,12 @@ def test_wikipedia_retries_failed_pages_and_distinguishes_no_hits(tool_canvas: C
     param = wikipedia.WikipediaParam()
     param.max_retries, param.delay_after_error = 1, 0
     node = wikipedia.Wikipedia(tool_canvas, "Wikipedia:tool", param)
-    node.invoke(query="example")
+    asyncio.run(node.invoke_async(query="example"))
     assert wiki.page.call_count == 2
     assert node.error() and node.output("json") == []
     wiki.search.return_value = []
     node.reset()
-    node.invoke(query="no match")
+    asyncio.run(node.invoke_async(query="no match"))
     assert not node.error() and node.output("json") == []
 
 
@@ -213,7 +214,7 @@ def test_pubmed_rejects_provider_error_and_closes_handles(tool_canvas: Canvas, m
     param = pubmed.PubMedParam()
     param.max_retries = 0
     node = pubmed.PubMed(tool_canvas, "PubMed:tool", param)
-    node.invoke(query="study")
+    asyncio.run(node.invoke_async(query="study"))
     assert search.closed and fetch.closed
     assert node.error() and node.output("json") == []
 
@@ -235,18 +236,18 @@ def test_arxiv_publishes_structured_results_and_preserves_first_citation(tool_ca
     params.sort_by = "lastUpdatedDate"
     params.top_n = 3
     node = arxiv.ArXiv(tool_canvas, "ArXiv:test", params)
-    assert "Summary" in node.invoke(query="models")
+    assert "Summary" in asyncio.run(node.invoke_async(query="models"))
     search = client.results.call_args.args[0]
     assert search.query == "models" and search.max_results == 3 and search.sort_by == arxiv.arxiv.SortCriterion.LastUpdatedDate
     assert node.output("json") == [{"title": "Paper", "authors": ["Alice"], "pdf_url": "https://example.test/p", "summary": "Summary", "entry_id": "p"}]
     # Repeated search after a session JSON round-trip must not replace the source.
     tool_canvas.retrieval = json.loads(json.dumps(tool_canvas.retrieval))
     paper.pdf_url = "https://example.test/other"
-    node.invoke(query="other")
+    asyncio.run(node.invoke_async(query="other"))
     refs = tool_canvas._build_message_end(node)["reference"]
     assert len(refs["chunks"]) == len(refs["doc_aggs"]) == 1
     assert next(iter(refs["chunks"].values()))["url"] == refs["doc_aggs"]["Paper"]["url"] == "https://example.test/p"
-    assert node.invoke(query=" ") == "" and node.output("json") == []
+    assert asyncio.run(node.invoke_async(query=" ")) == "" and node.output("json") == []
     assert client.results.call_count == 2
 
 
@@ -258,13 +259,13 @@ def test_github_literal_query_retries_and_clears_results(tool_canvas: Canvas, mo
     params.max_retries, params.delay_after_error, params.top_n = 1, 0, 1
     node = github.GitHub(tool_canvas, "GitHub:test", params)
     query = "C++ #id &per_page=100"
-    assert "stars:42" in node.invoke(query=query)
+    assert "stars:42" in asyncio.run(node.invoke_async(query=query))
     assert get.call_count == 2
     assert get.call_args.kwargs["params"] == {"q": query, "sort": "stars", "order": "desc", "per_page": 1}
     assert not get.call_args.kwargs["allow_redirects"] and node.output("json") == [repo]
-    assert "Invalid GitHub" in node.invoke(query=query)
+    assert "Invalid GitHub" in asyncio.run(node.invoke_async(query=query))
     assert node.error() and node.output("json") == [] and node.output("formalized_content") == ""
-    assert node.invoke(query="") == "" and not node.error()
+    assert asyncio.run(node.invoke_async(query="")) == "" and not node.error()
     params.top_n = 101
     with pytest.raises(ValueError):
         params.check()
@@ -281,17 +282,17 @@ def test_searxng_uses_pinned_saved_url_and_raw_data(tool_canvas: Canvas, monkeyp
     with monkeypatch.context() as patched:
         resolve = Mock(return_value=("search.example.test", "8.8.8.8"))
         patched.setattr(searxng, "assert_url_is_safe", resolve)
-        assert "MultiRAG content  remains" in node.invoke(query="query", searxng_url="https://other.invalid")
+        assert "MultiRAG content  remains" in asyncio.run(node.invoke_async(query="query", searxng_url="https://other.invalid"))
         assert get.call_args.args[0] == "https://search.example.test/search"
         resolve.assert_called_once_with("https://search.example.test")
         assert get.call_args.kwargs["allow_redirects"] is False
         assert node.output("json") == [raw]
         assert 94 in tool_canvas.get_reference()["chunks"]
-        assert "Unexpected SearXNG" in node.invoke(query="other") and node.output("json") == []
-        assert "invalid response from SearXNG" in node.invoke(query="invalid") and node.output("json") == []
-        assert "invalid results format from SearXNG" in node.invoke(query="malformed") and node.output("json") == []
+        assert "Unexpected SearXNG" in asyncio.run(node.invoke_async(query="other")) and node.output("json") == []
+        assert "invalid response from SearXNG" in asyncio.run(node.invoke_async(query="invalid")) and node.output("json") == []
+        assert "invalid results format from SearXNG" in asyncio.run(node.invoke_async(query="malformed")) and node.output("json") == []
     params.searxng_url = "http://127.0.0.1"
-    assert "blocked" in node.invoke(query="blocked")
+    assert "blocked" in asyncio.run(node.invoke_async(query="blocked"))
     assert get.call_count == 4
 
 
@@ -330,7 +331,7 @@ async def test_qweather_agent_tool_keeps_credentials_out_of_calls(
     assert req["url"] == "https://api.qweather.com/v7/" + endpoint and req["allow_redirects"] is False
     assert req["params"] == {"key": "test-credential", "location": "42", "lang": "en", **({"type": "0"} if kind == "indices" else {})}
     assert tool.output("formalized_content") == expected
-    assert tool.invoke(query="") == "" and tool.output("formalized_content") == ""
+    assert await tool.invoke_async(query="") == "" and tool.output("formalized_content") == ""
 
 
 def test_qweather_validates_parameters_retries_and_cancels(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -347,10 +348,10 @@ def test_qweather_validates_parameters_retries_and_cancels(tool_canvas: Canvas, 
 
     get = Mock(side_effect=[requests.Timeout(), _json_response({"code": "404"}), _json_response({"code": "200", "location": [{"id": "42"}]}), _json_response({"code": "555"})])
     monkeypatch.setattr(requests, "get", get)
-    assert tool.invoke(query="unknown") == "**Error** " + params.error_code["404"] and get.call_count == 2
-    assert tool.invoke(query="bad") == "**Error** QWeather API returned code 555."
+    assert asyncio.run(tool.invoke_async(query="unknown")) == "**Error** " + params.error_code["404"] and get.call_count == 2
+    assert asyncio.run(tool.invoke_async(query="bad")) == "**Error** QWeather API returned code 555."
     get.side_effect = cancel
-    assert tool.invoke(query="late") is None and "canceled" in tool.error()
+    assert asyncio.run(tool.invoke_async(query="late")) is None and "canceled" in tool.error()
     assert get.call_count == 5 and tool.output("formalized_content") == ""
 
 
@@ -360,8 +361,8 @@ async def test_saved_wencai_does_not_report_a_successful_empty_search(tool_canva
     params = wencai.WenCaiParam()
     params.query_type = "fund"
     node = wencai.WenCai(tool_canvas, "WenCai:saved", params)
-    assert node.invoke(query="") == "" and not node.error()
-    assert node.invoke(query="funds") == node.error() == "WenCai is unavailable"
+    assert await node.invoke_async(query="") == "" and not node.error()
+    assert await node.invoke_async(query="funds") == node.error() == "WenCai is unavailable"
     assert node.output("report") == ""
     calls: list[dict[str, Any]] = []
     session = LLMToolPluginCallSession({"iwencai": node}, partial(Mock()), emit=lambda event, data: calls.append(data))
@@ -413,14 +414,14 @@ async def test_github_failed_search_is_safe_and_retryable(tool_canvas: Canvas, m
     get = Mock(side_effect=[_json_response(payload, status), _json_response(payload, status), _json_response({"items": []})])
     monkeypatch.setattr(requests, "get", get)
     node = github.GitHub(tool_canvas, "GitHub:test", github.GitHubParam())
-    assert node.invoke(query="q") == want
+    assert await node.invoke_async(query="q") == want
     assert node.output("_ERROR") == want
     calls: list[dict[str, Any]] = []
     session = LLMToolPluginCallSession({"github_search": node}, partial(Mock()), emit=lambda event, data: calls.append(data))
     assert await session.tool_call_async("github_search", {"query": "q"}) == want
     assert calls[-1]["status"] == "failed" and calls[-1]["error_code"] == "github_search_failed"
     assert "private-address" not in caplog.text + str(calls) + str(node.output())
-    node.invoke(query="q")
+    await node.invoke_async(query="q")
     assert not node.error() and node.output("json") == []
 
 

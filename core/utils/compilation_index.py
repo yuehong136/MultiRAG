@@ -150,7 +150,7 @@ class CompilationIndex:
                 )
             manifests.append({**{k: v for k, v in doc.items() if k in _MANIFEST}, **sources, "parts": parts, "vector_field": vec})
         try:
-            for batch in batched(physical, 64):
+            for batch in batched(physical, 64, strict=False):
                 errors = self.store.insert(list(batch), self.collection, self.kb_id)
                 if errors:
                     raise RuntimeError(f"Milvus compilation write failed ({len(errors)} errors)")
@@ -161,7 +161,7 @@ class CompilationIndex:
         return manifests
 
     def _verify(self, manifests: list[Row]) -> None:
-        for keys in batched((key for item in manifests for key in item["parts"]), 256):
+        for keys in batched((key for item in manifests for key in item["parts"]), 256, strict=False):
             result = self.store.get_client().query(self.collection, filter=self._filter(list(keys)), output_fields=["count(*)"], consistency_level="Strong")
             if result[0]["count(*)"] != len(keys):
                 raise RuntimeError("Incomplete Milvus compilation write")
@@ -175,7 +175,7 @@ class CompilationIndex:
         if not self.native:
             return {m["id"] for m in manifests if "parts" not in m}
         present: set[str] = set()
-        for batch in batched((part for m in manifests for part in m.get("parts", [])), 256):
+        for batch in batched((part for m in manifests for part in m.get("parts", [])), 256, strict=False):
             rows = self.store.get_client().query(self.collection, filter=self._filter(list(batch)), output_fields=["pk"], consistency_level="Strong")
             present.update(r["pk"] for r in rows)
         return {m["id"] for m in manifests if m.get("parts") and present.issuperset(m["parts"])}
@@ -186,7 +186,7 @@ class CompilationIndex:
             return manifests
         fields = ["pk", "compile_payload", "compile_kwd", *sorted({m["vector_field"] for m in native if m.get("vector_field")})]
         found = {}
-        for keys in batched((k for m in native for k in m["parts"]), 64):
+        for keys in batched((k for m in native for k in m["parts"]), 64, strict=False):
             records = self.store.get_client().query(self.collection, filter=self._filter(list(keys)), output_fields=fields, consistency_level="Strong")
             found.update({r["pk"]: r for r in records})
         rows = []
@@ -215,12 +215,12 @@ class CompilationIndex:
         return rows
 
     def remove(self, manifests: list[Row]) -> None:
-        for keys in batched((k for m in manifests for k in m.get("parts", [])), 256):
+        for keys in batched((k for m in manifests for k in m.get("parts", [])), 256, strict=False):
             self.store.get_client().delete(self.collection, filter=self._filter(list(keys)), consistency_level="Strong")
 
     def remove_verified(self, manifests: list[Row]) -> None:
         self.remove(manifests)
-        for keys in batched((k for m in manifests for k in m.get("parts", [])), 256):
+        for keys in batched((k for m in manifests for k in m.get("parts", [])), 256, strict=False):
             result = self.store.get_client().query(self.collection, filter=self._filter(list(keys)), output_fields=["count(*)"], consistency_level="Strong")
             if result[0]["count(*)"]:
                 raise RuntimeError("Incomplete Milvus compilation cleanup")
@@ -238,7 +238,7 @@ class CompilationIndex:
             raise ValueError("Incompatible embedding dimension")
         heads = {m["parts"][0]: m for m in manifests if m.get("vector_field") == field}
         hits = []
-        for batch in batched(heads, 512):
+        for batch in batched(heads, 512, strict=False):
             response = self.store.get_client().search(
                 collection_name=self.collection,
                 data=[query],

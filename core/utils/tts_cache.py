@@ -21,7 +21,7 @@ class TTSModel(Protocol):
     model_config: dict[str, Any]
     tenant_id: str
 
-    def tts(self, text: str) -> Generator[bytes, None, None]: ...
+    def tts(self, text: str) -> Generator[bytes]: ...
 
 
 def _ttl_seconds() -> int:

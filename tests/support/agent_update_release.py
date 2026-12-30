@@ -33,7 +33,6 @@ from common.constants import StatusEnum
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.event_loop import UVICORN_LOOP
 from tests.support.resource_journal import ResourceJournal
-from tests.support.uvicorn_runtime import run_server
 
 
 def message_dsl(content: str) -> dict[str, Any]:
@@ -312,7 +311,7 @@ def release_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch)
         journal.event("listener-bound", pid=os.getpid(), host="127.0.0.1", port=report["port"])
         base = f"http://127.0.0.1:{listener.getsockname()[1]}"
         server = uvicorn.Server(uvicorn.Config(apps.app, lifespan="off", log_level="error", loop=UVICORN_LOOP))
-        thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
 
         def stop_server() -> None:
             server.should_exit = True

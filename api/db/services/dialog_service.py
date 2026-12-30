@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Generator, Iterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Mapping
 from contextlib import aclosing, suppress
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -31,7 +31,7 @@ from api.db.services.llm_service import LLMBundle, bound_chat_output, bundle_tra
 from api.db.services.tenant_llm_service import start_langfuse_observation
 from api.identity.run_context import RunContext
 from api.utils.dataset_search import normalize_search_mode, saved_search_mode, validate_search_config
-from api.utils.reference_metadata import enrich_reference_metadata, enrich_reference_metadata_async, reference_dataset_id, resolve_reference_metadata_preferences
+from api.utils.reference_metadata import enrich_reference_metadata_async, reference_dataset_id, resolve_reference_metadata_preferences
 from api.utils.search_generation import search_generation
 from common import settings
 from common.constants import LLMType, ParserType, StatusEnum
@@ -134,20 +134,6 @@ def _resolve_dialog_primary_model_config(db: Session, dialog: Any) -> dict[str, 
     return _resolve_model_config(db, dialog.tenant_id, dialog.tenant_llm_id, model_type, reference)
 
 
-def sync_async_generator(async_gen: AsyncGenerator[Any, None]) -> Generator[Any, None, None]:
-    """将异步生成器转换为同步生成器"""
-    loop = asyncio.new_event_loop()
-    try:
-        while True:
-            try:
-                yield loop.run_until_complete(async_gen.__anext__())
-            except StopAsyncIteration:
-                break
-    finally:
-        loop.run_until_complete(async_gen.aclose())
-        loop.close()
-
-
 def _research_depth(configured: object, requested: object) -> int:
     """An explicit level overrides the chat. Legacy switches only opt in."""
     if type(requested) is int and 0 <= requested <= 4:
@@ -218,7 +204,7 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
         bindings[kb][1].extend(research_graphs(db, db.get_one(Knowledgebase, kb), records))
     required = {(kb, doc) for kb, members, _ in clusters for doc in members}
     live_docs: set[tuple[str, str]] = set()
-    for batch in batched(required, 1024):
+    for batch in batched(required, 1024, strict=False):
         stmt = select(Document.kb_id, Document.id).where(tuple_(Document.kb_id, Document.id).in_(batch), Document.status == "1")
         live_docs.update((kb, doc) for kb, doc in db.execute(stmt))
     for kb, members, payload in clusters:
@@ -332,9 +318,9 @@ async def _deep_research_events(
     question: str,
     *,
     depth: int = 3,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     """Bridge request-local progress, including failure before the first callback."""
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    queue: asyncio.Queue[str] = asyncio.Queue()
 
     async def callback(message: str) -> None:
         queue.put_nowait(message + "<br/>")
@@ -343,12 +329,13 @@ async def _deep_research_events(
         try:
             await reasoner.research(kbinfos, question, question, depth=depth, callback=callback)
         finally:
-            queue.put_nowait(None)
+            queue.shutdown()
 
     task = asyncio.create_task(drive())
     try:
-        while (event := await queue.get()) is not None:
-            yield event
+        with suppress(asyncio.QueueShutDown):
+            while True:
+                yield await queue.get()
         await task
     finally:
         if not task.done():
@@ -640,61 +627,10 @@ class DialogService(CommonService):
         return res
 
 
-def chat_solo(
-    db: Session, dialog: Any, messages: list[dict[str, Any]], stream: bool = True, *, session_id: str | None = None, trace_user_id: str | None = None
-) -> Generator[dict[str, Any], None, None]:
-    llm_model_config = _resolve_dialog_primary_model_config(db, dialog)
-    llm_type = _chat_capability([llm_model_config["mdl_type"]])
-    attachments = ""
-    image_attachments = []
-    image_files = []
-    if "files" in messages[-1]:
-        if llm_type == "chat":
-            text_attachments, image_attachments = split_file_attachments(messages[-1]["files"])
-        else:
-            text_attachments, image_files = split_file_attachments(messages[-1]["files"], raw=True)
-        attachments = "\n\n".join(text_attachments)
-
-    factory = llm_model_config.get("llm_factory", "") if llm_model_config else ""
-
-    chat_mdl = LLMBundle(db, dialog.tenant_id, llm_model_config, langfuse_session_id=session_id, langfuse_user_id=trace_user_id)
-
-    prompt_config = dialog.prompt_config
-    system_prompt = prompt_config.get("system", "").replace("{date}", datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"))
-    tts_mdl = None
-    if prompt_config.get("tts"):
-        tts_model_config = get_tenant_default_model_by_type(db, dialog.tenant_id, LLMType.TTS)
-        tts_mdl = LLMBundle(db, dialog.tenant_id, tts_model_config, trace_context=chat_mdl.trace_context, langfuse_session_id=session_id, langfuse_user_id=trace_user_id)
-    msg = [{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"]
-    if attachments and msg:
-        msg[-1]["content"] += attachments
-    if llm_type == "chat" and image_attachments:
-        convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
-    vision_args = {"images": image_files} if llm_type == "image2text" else {}
-    if stream:
-        last_ans = ""
-        delta_ans = ""
-        for ans in chat_mdl.chat_streamly(system_prompt, msg, dialog.llm_setting, **vision_args):
-            answer = ans
-            delta_ans = ans[len(last_ans) :]
-            if num_tokens_from_string(delta_ans) < 16:
-                continue
-            last_ans = answer
-            yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans), "prompt": "", "created_at": time.time()}
-            delta_ans = ""
-        if delta_ans:
-            yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans), "prompt": "", "created_at": time.time()}
-    else:
-        answer = chat_mdl.chat(system_prompt, msg, dialog.llm_setting, **vision_args)
-        user_content = msg[-1].get("content", "[content not available]")
-        logging.debug(f"User: {user_content}|Assistant: {answer}")
-        yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, answer), "prompt": "", "created_at": time.time()}
-
-
 async def async_chat_solo(
     db: Session, dialog: Any, messages: list[dict[str, Any]], stream: bool = True, *, session_id: str | None = None, trace_user_id: str | None = None
-) -> AsyncGenerator[dict[str, Any], None]:
-    """异步版本的 chat_solo"""
+) -> AsyncGenerator[dict[str, Any]]:
+    """不检索知识库的纯模型对话"""
     llm_model_config = _resolve_dialog_primary_model_config(db, dialog)
     llm_type = _chat_capability([llm_model_config["mdl_type"]])
     attachments = ""
@@ -976,415 +912,6 @@ def _empty_response_applies(knowledges: list[str], text_attachments_content: str
     return not knowledges and not text_attachments_content and not image_attachments and not image_files
 
 
-def chat(
-    dialog: Any,
-    messages: list[dict[str, Any]],
-    db: Session,
-    stream: bool = True,
-    **kwargs: Any,
-) -> Generator[dict[str, Any], None, dict[str, Any] | None]:
-    # 确保最后一条消息是用户的消息
-    assert messages[-1]["role"] == "user", "The last content of this conversation is not from user."
-    use_web_search = _should_use_web_search(dialog.prompt_config, kwargs.get("internet"))
-    has_retrieval_source = bool(dialog.kb_ids) or use_web_search
-    depth = _research_depth(dialog.prompt_config.get("reasoning"), kwargs.get("reasoning"))
-    sources = _research_sources(db, dialog, depth) if depth else {}
-    report_prompt = ""
-    logging.debug(
-        "web_search kb=%s tavily=%s internet=%r enabled=%s",
-        bool(dialog.kb_ids),
-        bool(_web_search_key(dialog.prompt_config)),
-        kwargs.get("internet"),
-        use_web_search,
-    )
-    # Keep no-KB chats in the local main pipeline so prompt parameters and bound tools
-    # are preserved; the upstream solo fallback does not apply to this architecture.
-    chat_start_ts = timer()
-
-    llm_model_config = _resolve_dialog_primary_model_config(db, dialog)
-    llm_type = _chat_capability([llm_model_config["mdl_type"]])
-
-    factory = llm_model_config.get("llm_factory", "") if llm_model_config else ""
-    max_tokens = llm_model_config.get("max_tokens") or 8192
-
-    check_llm_ts = timer()
-
-    langfuse_tracer = None
-    langfuse_generation: LangfuseGeneration | None = None
-    trace_context = {}
-    langfuse_keys = TenantLangfuseService.filter_by_tenant(db, tenant_id=dialog.tenant_id)
-    if langfuse_keys:
-        # 零 preflight：auth_check 是阻塞 HTTP（默认 5s 超时），凭据有效性在配置写入期
-        # 校验（langfuse_api_service）；此处 fail-open，构造失败不阻塞聊天，导出错误由 SDK 后台记录。
-        try:
-            langfuse_tracer = Langfuse(public_key=langfuse_keys.public_key, secret_key=langfuse_keys.secret_key, host=langfuse_keys.host)
-            trace_context = {"trace_id": langfuse_tracer.create_trace_id()}
-        except Exception:
-            logging.warning("Langfuse tracer init failed; tracing disabled for this request")
-            langfuse_tracer = None
-            trace_context = {}
-
-    session_id = kwargs.pop("session_id", None)
-    trace_user_id = kwargs.pop("trace_user_id", None)
-    check_langfuse_tracer_ts = timer()
-    kbs, embd_mdl, rerank_mdl, chat_mdl, tts_mdl = get_models(db, dialog)
-    _bind_chat_trace((embd_mdl, rerank_mdl, chat_mdl, tts_mdl), trace_context, dialog.tenant_id, session_id, trace_user_id)
-    trace_query = partial(_trace_chat_query, tenant_id=dialog.tenant_id, trace_context=trace_context, session_id=session_id, user_id=trace_user_id)
-    toolcall_session, tools = kwargs.get("toolcall_session"), kwargs.get("tools")
-    if toolcall_session and tools:
-        chat_mdl.bind_tools(toolcall_session, tools)
-    bind_models_ts = timer()
-
-    kb_names = [kb.name for kb in kbs]
-    kb_tenant_ids = [kb.tenant_id for kb in kbs]  # 1:1 with kb_names, for correct collection lookup
-    print("正在检索的知识库 --> ", kb_names)
-
-    retriever = settings.retriever
-    questions = [m["content"] for m in messages if m["role"] == "user"][-3:]
-    filter_exp = kwargs["filter_condition"] if "filter_condition" in kwargs else ""
-    attachments = _document_scope(kwargs, messages[-1])
-    attachments_ = ""
-    image_attachments: list[str] = []
-    image_files: list[bytes] = []
-    if "files" in messages[-1]:
-        if llm_type == "chat":
-            text_attachments, image_attachments = split_file_attachments(messages[-1]["files"])
-        else:
-            text_attachments, image_files = split_file_attachments(messages[-1]["files"], raw=True)
-        attachments_ = "\n\n".join(text_attachments)
-
-    prompt_config = deepcopy(dialog.prompt_config)
-    metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
-    field_map = KnowledgebaseService.get_field_map(db, dialog.kb_ids)
-    if dialog.meta_data_filter:
-
-        async def load_metadata() -> dict[str, Any]:
-            return DocMetadataService.get_flatted_meta_by_kbs(db, dialog.kb_ids)
-
-        async def filter_metadata(conditions: list[dict[str, Any]], logic: str) -> list[str] | None:
-            return DocMetadataService.filter_doc_ids_by_meta_pushdown(db, dialog.kb_ids, conditions, logic)
-
-        attachments = asyncio.run(apply_meta_data_filter(dialog.meta_data_filter, None, questions[-1], chat_mdl, attachments, metas_loader=load_metadata, metadata_filterer=filter_metadata))
-
-    # TOC and graph retrieval have no document predicate.
-    scoped_documents = attachments is not None or bool(filter_exp)
-    if field_map and not depth and not filter_exp and attachments not in ([], ["-999"]):
-        logging.debug(f"Use SQL to retrieval:{questions[-1]}")
-        ans = asyncio.run(use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True) and kwargs.get("quote", True), dialog.kb_ids, doc_ids=attachments))
-        if ans:
-            enrich_reference_metadata(db, ans.get("reference", {}).get("chunks", []), metadata_preferences)
-            ans["final"] = True
-            yield ans
-            return
-
-    # Bind only the template variable. Substituted knowledge, attachments and caller text are literal.
-    kwargs["date"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
-    param_keys = [p["key"] for p in prompt_config.get("parameters", [])]
-    # 防御性兜底：配了知识库且 system prompt 含 {knowledge}，但 parameters 缺 knowledge 时自动补回，
-    # 避免因 prompt_config 规范化遗漏（如导入应用、历史数据）导致知识检索被静默跳过。
-    if dialog.kb_ids and "knowledge" not in param_keys and "{knowledge}" in prompt_config.get("system", ""):
-        logging.warning("prompt_config['parameters'] is missing 'knowledge' entry despite kb_ids being set; auto-fixing.")
-        prompt_config.setdefault("parameters", []).append({"key": "knowledge", "optional": False})
-        param_keys.append("knowledge")
-
-    # 处理提示配置中的参数，确保必要的参数存在
-    # 遍历配置文件中定义的参数，为每个参数检查是否提供了相应的值
-    for p in prompt_config.get("parameters", []):
-        # 跳过名为"knowledge"的参数，因为它在这个上下文中不被处理
-        if p["key"] == "knowledge":
-            continue
-        # 如果参数不是可选的，并且没有在kwargs中找到对应的值，抛出KeyError
-        if p["key"] not in kwargs and not p["optional"]:
-            raise KeyError("Miss parameter: " + p["key"])
-        # 如果参数是可选的，并且没有提供值，将配置中的占位符替换为空格
-        if p["key"] not in kwargs:
-            prompt_config["system"] = prompt_config["system"].replace("{%s}" % p["key"], " ")
-
-    if len(questions) > 1 and prompt_config.get("refine_multiturn"):
-        questions = [asyncio.run(trace_query(full_question(tenant_id=dialog.tenant_id, llm_id=dialog.llm_id, messages=messages)))]
-    else:
-        questions = questions[-1:]
-
-    if prompt_config.get("cross_languages"):
-        questions = [asyncio.run(trace_query(cross_languages(dialog.tenant_id, dialog.llm_id, questions[0], prompt_config["cross_languages"])))]
-
-    if prompt_config.get("keyword", False):
-        questions[-1] = questions[-1] + "," + asyncio.run(keyword_extraction(chat_mdl, questions[-1]))
-
-    refine_question_ts = timer()
-
-    thought = ""
-    retrieval_trace = ""
-    kbinfos: dict[str, Any] = {"total": 0, "chunks": [], "doc_aggs": []}
-    knowledges: list[str] = []
-
-    # 检查prompt_config中是否包含"knowledge"参数，以决定是否进行知识检索
-    if "knowledge" in param_keys and has_retrieval_source:
-        tenant_ids = list({kb.tenant_id for kb in kbs})
-        knowledges = []
-        if depth:
-            rank_feature = label_question(db, " ".join(questions), kbs) if kbs else None
-            reasoner = _research_tools(dialog, messages, chat_mdl, retriever, kbs, embd_mdl, rerank_mdl, field_map, filter_exp, attachments, rank_feature, sources, use_web_search)
-            research_events = sync_async_generator(_deep_research_events(reasoner, kbinfos, questions[-1], depth=depth))
-            try:
-                for message in research_events:
-                    if stream:
-                        payload = _deep_research_event_payload(message)
-                        retrieval_trace += payload["answer"]
-                        yield payload
-            finally:
-                research_events.close()
-            enrich_reference_metadata(db, kbinfos["chunks"], metadata_preferences)
-            knowledges = _research_knowledge(kbinfos, max_tokens)
-            report_prompt = reasoner.report_prompt()
-        else:
-            if kbs:
-                kbinfos = asyncio.run(
-                    retriever.retrieval(
-                        " ".join(questions),
-                        filter_exp,
-                        embd_mdl,
-                        kb_tenant_ids,
-                        kb_names,
-                        1,
-                        dialog.top_n,
-                        dialog.similarity_threshold,
-                        dialog.vector_similarity_weight,
-                        doc_ids=attachments,
-                        top=_retrieval_top_k(dialog),
-                        aggs=True,
-                        rerank_mdl=rerank_mdl,
-                        rank_feature=label_question(db, " ".join(questions), kbs),
-                        search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
-                        kb_ids=[kb.id for kb in kbs],
-                    )
-                )
-                if prompt_config.get("toc_enhance") and not scoped_documents:
-                    cks = asyncio.run(retriever.retrieval_by_toc(" ".join(questions), kbinfos["chunks"], tenant_ids, kb_names, chat_mdl, dialog.top_n))
-                    if cks:
-                        kbinfos["chunks"] = cks
-                kbinfos["chunks"] = retriever.retrieval_by_children(kbinfos["chunks"], tenant_ids)
-            if use_web_search:
-                tav = Tavily(_web_search_key(prompt_config))
-                tav_res = tav.retrieve_chunks(" ".join(questions))
-                kbinfos["chunks"].extend(tav_res["chunks"])
-                kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
-            if prompt_config.get("use_kg") and not scoped_documents:
-                kg_chat_model_config = get_tenant_default_model_by_type(db, dialog.tenant_id, LLMType.CHAT)
-                ck = asyncio.run(
-                    settings.kg_retriever.retrieval(
-                        " ".join(questions),
-                        tenant_ids,
-                        dialog.kb_ids,
-                        embd_mdl,
-                        LLMBundle(db, dialog.tenant_id, kg_chat_model_config, trace_context=trace_context, langfuse_session_id=session_id, langfuse_user_id=trace_user_id),
-                    )
-                )
-                if ck["content_with_weight"]:
-                    kbinfos["chunks"].insert(0, ck)
-
-            enrich_reference_metadata(db, kbinfos["chunks"], metadata_preferences)
-            knowledges = kb_prompt(kbinfos, max_tokens)
-
-    logging.debug("{}->{}".format(" ".join(questions), "\n->".join(knowledges)))
-
-    retrieval_ts = timer()
-    if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
-        empty_res = prompt_config["empty_response"]
-        snapshot = retrieval_trace + empty_res
-        if stream:
-            yield {"answer": snapshot, "reference": {}, "final": False}
-        yield {"answer": snapshot, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res), "final": True}
-        return {"answer": empty_res, "reference": kbinfos}
-
-    knowledge_text = "\n\n------\n\n".join(knowledges)
-    if knowledge_text:
-        kwargs["knowledge"] = "\n------\n" + knowledge_text
-    else:
-        kwargs.setdefault("knowledge", "")
-    gen_conf = dict(dialog.llm_setting or {})  # chats saved by PUT before it normalized null
-
-    system_content = prompt_config["system"].format(**kwargs) + attachments_
-    if knowledge_text and "{knowledge}" not in prompt_config["system"]:
-        system_content += kwargs["knowledge"]
-    if report_prompt:
-        system_content += "\n" + report_prompt
-    msg = [{"role": "system", "content": system_content}]
-    prompt4citation = ""
-    if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
-        prompt4citation = citation_prompt()
-    if report_prompt:
-        msg.extend(reasoner.history)
-        msg.append({"role": "user", "content": reasoner.user_question})
-    else:
-        msg.extend([{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"])
-    used_token_count, msg = message_fit_in(msg, int(max_tokens * 0.95))
-    if llm_type == "chat" and image_attachments:
-        convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
-
-    # 检查消息列表的长度是否至少为2
-    assert len(msg) >= 2, f"message_fit_in has bug: {msg}"
-    prompt = msg[0]["content"]
-
-    # 调整生成配置中的最大token数
-    gen_conf = bound_chat_output(gen_conf, llm_model_config, max_tokens - used_token_count)
-
-    def decorate_answer(answer: str) -> dict[str, Any]:
-        nonlocal embd_mdl, prompt_config, knowledges, kwargs, kbinfos, prompt, retrieval_ts, questions, langfuse_generation
-
-        if report_prompt:
-            _require_search_answer(answer)
-            if answer.rsplit("</think>", 1)[-1].lstrip().startswith("**ERROR**"):
-                raise RuntimeError("Research answer generation failed")
-        refs: list[Any] | dict[str, Any] = []
-        ans = answer.split("</think>")
-        think = ""
-        if len(ans) == 2:
-            think = ans[0] + "</think>"
-            answer = ans[1]
-
-        if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
-            idx = set()
-            normalized_answer = normalize_arabic_digits(answer) or ""
-            if embd_mdl and not CITATION_MARKER_PATTERN.search(normalized_answer) and all(c.get("vector") for c in kbinfos["chunks"]):
-                asyncio.run(_hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs))
-                answer, idx = retriever.insert_citations(
-                    answer,
-                    [ck["content_ltks"] for ck in kbinfos["chunks"]],
-                    [ck["vector"] for ck in kbinfos["chunks"]],
-                    embd_mdl,
-                    tkweight=1 - dialog.vector_similarity_weight,
-                    vtweight=dialog.vector_similarity_weight,
-                )
-            else:
-                for match in CITATION_MARKER_PATTERN.finditer(normalized_answer):
-                    i = int(match.group(1))
-                    if i < len(kbinfos["chunks"]):
-                        idx.add(i)
-
-            answer, idx = repair_bad_citation_formats(answer, kbinfos, idx)
-
-            idx = {kbinfos["chunks"][int(i)]["doc_id"] for i in idx}
-            recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
-            if not recall_docs:
-                recall_docs = kbinfos["doc_aggs"]
-            kbinfos["doc_aggs"] = recall_docs
-
-            # 删除引用文献中的向量信息
-            refs = deepcopy(kbinfos)
-            for c in refs["chunks"]:
-                c.pop("vector", None)
-                c.pop("_citation_vector_chunk_id", None)
-
-        # 如果回答中包含无效API key的提示，添加设置API key的提示
-        if answer.lower().find("invalid key") >= 0 or answer.lower().find("invalid api") >= 0:
-            answer += " Please set LLM API-Key in 'User Setting -> Model providers -> API-Key'"
-        finish_chat_ts = timer()
-
-        total_time_cost = (finish_chat_ts - chat_start_ts) * 1000
-        check_llm_time_cost = (check_llm_ts - chat_start_ts) * 1000
-        check_langfuse_tracer_cost = (check_langfuse_tracer_ts - check_llm_ts) * 1000
-        bind_embedding_time_cost = (bind_models_ts - check_langfuse_tracer_ts) * 1000
-        refine_question_time_cost = (refine_question_ts - bind_models_ts) * 1000
-        retrieval_time_cost = (retrieval_ts - refine_question_ts) * 1000
-        generate_result_time_cost = (finish_chat_ts - retrieval_ts) * 1000
-
-        tk_num = num_tokens_from_string(think + answer)
-        prompt += "\n\n### Query:\n%s" % " ".join(questions)
-        prompt = (
-            f"{prompt}\n\n"
-            "## Time elapsed:\n"
-            f"  - Total: {total_time_cost:.1f}ms\n"
-            f"  - Check LLM: {check_llm_time_cost:.1f}ms\n"
-            f"  - Check Langfuse tracer: {check_langfuse_tracer_cost:.1f}ms\n"
-            f"  - Bind models: {bind_embedding_time_cost:.1f}ms\n"
-            f"  - Query refinement(LLM): {refine_question_time_cost:.1f}ms\n"
-            f"  - Retrieval: {retrieval_time_cost:.1f}ms\n"
-            f"  - Generate answer: {generate_result_time_cost:.1f}ms\n\n"
-            "## Token usage:\n"
-            f"  - Generated tokens(approximately): {tk_num}\n"
-            f"  - Token speed: {int(tk_num / (generate_result_time_cost / 1000.0))}/s"
-        )
-
-        if langfuse_generation is not None:
-            langfuse_output = "\n" + re.sub(r"^.*?(### Query:.*)", r"\1", prompt, flags=re.DOTALL)
-            langfuse_output = {"time_elapsed:": re.sub(r"\n", "  \n", langfuse_output), "created_at": time.time()}
-            generation, langfuse_generation = langfuse_generation, None
-            try:
-                # Local text estimates, not provider-reported billing usage.
-                generation.update(
-                    output=langfuse_output,
-                    usage_details=_chat_usage_details(used_token_count, tk_num, msg, think + answer),
-                )
-            except Exception:
-                logging.warning("Langfuse chat observation update failed; continuing without tracing")
-            finally:
-                _end_chat_observation(generation)
-
-        return {"answer": think + answer, "reference": refs, "prompt": re.sub(r"\n", "  \n", prompt), "created_at": time.time()}
-
-    if langfuse_tracer is not None:
-        try:
-            langfuse_generation = start_langfuse_observation(
-                langfuse_tracer,
-                tenant_id=dialog.tenant_id,
-                session_id=session_id,
-                user_id=trace_user_id,
-                as_type="generation",
-                trace_context=trace_context,
-                name="chat",
-                model=llm_model_config["llm_name"],
-                input={"prompt": prompt, "prompt4citation": prompt4citation, "messages": msg},
-            )
-        except Exception:
-            logging.warning("Langfuse chat observation start failed; continuing without tracing")
-
-    try:
-        if stream:
-            last_ans = ""
-            answer = ""
-            received_answer = False
-            if llm_type == "chat":
-                stream_gen = chat_mdl.chat_streamly(prompt + prompt4citation, msg[1:], gen_conf)
-            else:
-                stream_gen = chat_mdl.chat_streamly(prompt + prompt4citation, msg[1:], gen_conf, images=image_files)
-            for ans in stream_gen:
-                received_answer = True
-                if thought:
-                    ans = re.sub(r"^.*</think>", "", ans, flags=re.DOTALL)
-                answer = ans
-                delta_ans = ans[len(last_ans) :]
-                if num_tokens_from_string(delta_ans) < 16:
-                    continue
-                last_ans = answer
-                yield {"answer": retrieval_trace + thought + answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans)}
-            delta_ans = answer[len(last_ans) :]
-            if delta_ans:
-                yield {"answer": retrieval_trace + thought + answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans)}
-            if not received_answer:
-                # Preserve the sync empty-answer response without inventing usage
-                # when the model stream did not produce even one item.
-                _end_chat_observation(langfuse_generation)
-                langfuse_generation = None
-            final = decorate_answer(thought + answer)
-            final["answer"] = retrieval_trace + final["answer"]
-            yield final
-        else:
-            if llm_type == "chat":
-                answer = chat_mdl.chat(prompt + prompt4citation, msg[1:], gen_conf)
-            else:
-                answer = chat_mdl.chat(prompt + prompt4citation, msg[1:], gen_conf, images=image_files)
-            user_content = msg[-1].get("content", "[content not available]")
-            logging.debug(f"User: {user_content}|Assistant: {answer}")
-            res = decorate_answer(answer)
-            res["audio_binary"] = tts(tts_mdl, answer)
-            yield res
-    finally:
-        _end_chat_observation(langfuse_generation)
-
-    return None
-
-
 async def async_chat(
     dialog: Any,
     messages: list[dict[str, Any]],
@@ -1392,8 +919,8 @@ async def async_chat(
     stream: bool = True,
     run_context: RunContext | None = None,
     **kwargs: Any,
-) -> AsyncGenerator[dict[str, Any], None]:
-    """异步版本的 chat(AsyncSession 全链路;遗留同步 service 经 run_sync 桥接)"""
+) -> AsyncGenerator[dict[str, Any]]:
+    """对话主流程（AsyncSession；遗留同步 service 经 run_sync 桥接）"""
     logging.debug("Begin async_chat")
     if run_context is not None and run_context.tenant_id != dialog.tenant_id:
         raise PermissionError("run identity context is inconsistent")
@@ -2515,110 +2042,10 @@ def _require_search_answer(text: str) -> None:
         raise RuntimeError("Search model returned no visible answer")
 
 
-def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None) -> Generator[dict[str, Any], None, None]:
-    if search_config is None:
-        search_config = {}
-    gen_conf = search_generation(search_config, summary=True)
-    metadata_preferences = resolve_reference_metadata_preferences(None, search_config)
-    doc_ids = search_config.get("doc_ids")
-    rerank_mdl = None
-    kb_ids = search_config.get("kb_ids", kb_ids)
-    chat_llm_name = _search_chat_model_reference(search_config, chat_llm_name)
-    rerank_id = search_config.get("rerank_id", "")
-    meta_data_filter = search_config.get("meta_data_filter")
-
-    kbs = KnowledgebaseService.get_by_ids(db, kb_ids)
-    KnowledgebaseService.ensure_same_embedding_model(kbs, db=db)
-
-    # all(空)=True 会把空 KB 误判成 KG，必须先确认非空
-    is_knowledge_graph = bool(kbs) and all(kb.parser_id == ParserType.KG for kb in kbs)
-    retriever = settings.retriever if not is_knowledge_graph else settings.kg_retriever
-
-    embd_mdl = _dataset_embedding(db, kbs)
-    chat_model_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.CHAT.value, chat_llm_name) if chat_llm_name else get_tenant_default_model_by_type(db, tenant_id, LLMType.CHAT)
-    chat_mdl = LLMBundle(db, tenant_id, chat_model_config)
-    if rerank_id:
-        rerank_model_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.RERANK.value, rerank_id)
-        rerank_mdl = LLMBundle(db, tenant_id, rerank_model_config)
-    max_tokens = chat_mdl.max_length
-    tenant_ids = [kb.tenant_id for kb in kbs]
-
-    if meta_data_filter:
-
-        async def load_metadata() -> dict[str, Any]:
-            return DocMetadataService.get_flatted_meta_by_kbs(db, kb_ids)
-
-        async def filter_metadata(conditions: list[dict[str, Any]], logic: str) -> list[str] | None:
-            return DocMetadataService.filter_doc_ids_by_meta_pushdown(db, kb_ids, conditions, logic)
-
-        doc_ids = asyncio.run(apply_meta_data_filter(meta_data_filter, None, question, chat_mdl, doc_ids, metas_loader=load_metadata, metadata_filterer=filter_metadata))
-
-    filter_exp = ""  # todo 暂时不提供权限过滤的查询，如果需要这边需要完善
-    kb_names = [kb.name for kb in kbs]
-    if is_knowledge_graph:
-        # KGSearch.retrieval 与 Dealer.retrieval 签名不同，按全库统一约定位置传参
-        ck = asyncio.run(settings.kg_retriever.retrieval(question, tenant_ids, kb_ids, embd_mdl, chat_mdl))
-        kbinfos = {"chunks": [ck] if ck.get("content_with_weight") else [], "doc_aggs": []}
-    else:
-        kbinfos = asyncio.run(
-            retriever.retrieval(
-                question=question,
-                filter_exp=filter_exp,
-                embd_mdl=embd_mdl,
-                tenant_id=tenant_ids,
-                kb_names=kb_names,
-                page=1,
-                page_size=12,
-                similarity_threshold=search_config.get("similarity_threshold", 0.1),
-                vector_similarity_weight=search_config.get("vector_similarity_weight", 0.3),
-                top=search_config.get("top_k", 1024),
-                doc_ids=doc_ids,
-                aggs=True,
-                rerank_mdl=rerank_mdl,
-                rank_feature=label_question(db, question, kbs),
-                kb_ids=[kb.id for kb in kbs],
-                search_mode=None,  # todo 无法传递应用里的配置，所以只能使用一种默认检索模式
-            )
-        )
-    enrich_reference_metadata(db, kbinfos["chunks"], metadata_preferences)
-    knowledges = kb_prompt(kbinfos, max_tokens)
-    sys_prompt = PROMPT_JINJA_ENV.from_string(ASK_SUMMARY).render(knowledge="\n".join(knowledges))
-
-    msg = [{"role": "user", "content": question}]
-
-    def decorate_answer(answer: str) -> dict[str, Any]:
-        nonlocal knowledges, kbinfos, sys_prompt
-        idx = set()
-        if embd_mdl is not None:
-            asyncio.run(_hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs))
-            answer, idx = retriever.insert_citations(answer, [ck["content_ltks"] for ck in kbinfos["chunks"]], [ck["vector"] for ck in kbinfos["chunks"]], embd_mdl, tkweight=0.7, vtweight=0.3)
-        idx = {kbinfos["chunks"][int(i)]["doc_id"] for i in idx}
-        recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
-        if not recall_docs:
-            recall_docs = kbinfos["doc_aggs"]
-        kbinfos["doc_aggs"] = recall_docs
-        refs = deepcopy(kbinfos)
-        for c in refs["chunks"]:
-            if c.get("vector"):
-                del c["vector"]
-
-        if answer.lower().find("invalid key") >= 0 or answer.lower().find("invalid api") >= 0:
-            answer += " Please set LLM API-Key in 'User Setting -> Model providers -> API-Key'"
-        refs["chunks"] = chunks_format(refs)
-        return {"answer": answer, "reference": refs}
-
-    answer = ""
-    for ans in chat_mdl.chat_streamly(sys_prompt, msg, gen_conf):
-        answer = ans
-        yield {"answer": answer, "reference": {}}
-    _require_search_answer(answer)
-    yield decorate_answer(answer)
-
-
 async def async_ask(
     db: AsyncSession, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None
-) -> AsyncGenerator[dict[str, Any], None]:
-    """异步版本的 ask（AsyncSession；遗留同步 service 经 run_sync 桥接）"""
+) -> AsyncGenerator[dict[str, Any]]:
+    """搜索问答（AsyncSession；遗留同步 service 经 run_sync 桥接）"""
     if search_config is None:
         search_config = {}
     search_config = validate_search_config(search_config)

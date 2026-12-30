@@ -364,10 +364,6 @@ class Retrieval(ToolBase, ABC):
 
         return form_cnt
 
-    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
-    def _invoke(self, **kwargs):
-        return asyncio.run(self._invoke_async(**kwargs))
-
     def thoughts(self) -> str:
         return """
 Keywords: {}

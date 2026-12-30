@@ -532,7 +532,7 @@ class BigQueryConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
         self,
         query: str,
         query_parameters: list[Any] | None = None,
-    ) -> Generator[list[Document], None, None]:
+    ) -> Generator[list[Document]]:
         batch: list[Document] = []
         for row in self._query_rows(query, query_parameters):
             batch.append(self._row_to_document(dict(row)))
@@ -546,7 +546,7 @@ class BigQueryConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
     def _yield_slim_documents_from_query(
         self,
         query: str,
-    ) -> Generator[list[SlimDocument], None, None]:
+    ) -> Generator[list[SlimDocument]]:
         batch: list[SlimDocument] = []
         for row in self._query_rows(query):
             batch.append(SlimDocument(id=self._build_document_id_from_row(dict(row))))
@@ -562,7 +562,7 @@ class BigQueryConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
         start: Any = None,
         end: Any = None,
         start_id: Any = None,
-    ) -> Generator[list[Document], None, None]:
+    ) -> Generator[list[Document]]:
         base_query = self._build_base_query()
         query, params = self._build_time_filtered_query(base_query, start, end, start_id)
         yield from self._yield_rows_from_query(query, params)
@@ -582,12 +582,12 @@ class BigQueryConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
     # ------------------------------------------------------------------ #
     # LoadConnector / PollConnector
     # ------------------------------------------------------------------ #
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         """Load all rows from the configured table/query (full sync)."""
         logging.debug("Loading all records from BigQuery project: %s", self.project_id)
         return self._yield_documents()
 
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         """Poll for new/updated rows. Provided for interface completeness.
 
         Orchestration drives full/incremental sync via ``load_from_state`` /
@@ -606,7 +606,7 @@ class BigQueryConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
         start_value: Any = None,
         end_value: Any = None,
         start_id: Any = None,
-    ) -> Generator[list[Document], None, None]:
+    ) -> Generator[list[Document]]:
         if end_value is None:
             return iter(())
         if start_value is not None and end_value < start_value:
@@ -616,7 +616,7 @@ class BigQueryConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync)
     def retrieve_all_slim_docs_perm_sync(
         self,
         callback: Any = None,
-    ) -> Generator[list[SlimDocument], None, None]:
+    ) -> Generator[list[SlimDocument]]:
         del callback
         yield from self._yield_slim_documents_from_query(self._build_slim_query(self._build_base_query()))
 

@@ -3,7 +3,6 @@
 from typing import Any
 
 import pytest
-import uvicorn  # noqa: F401 -- initialize before legacy nest_asyncio patches
 
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.debug_response_start import debug_start_case

@@ -91,7 +91,7 @@ class AgentStreamingResponse(StreamingResponse):
                         await self.close_callback()
 
 
-def sound_response(sound: Generator[bytes, None, None], *, headers: dict[str, str] | None = None) -> AgentStreamingResponse:
+def sound_response(sound: Generator[bytes], *, headers: dict[str, str] | None = None) -> AgentStreamingResponse:
     """MP3 from a synchronous generator, taken on the threadpool.
 
     The generator is closed there as soon as the listener leaves. Left to the garbage collector, the session a model

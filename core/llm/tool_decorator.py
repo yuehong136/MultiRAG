@@ -301,7 +301,7 @@ class FunctionToolSession:
     chat model tool loop (duck-typed, no explicit inheritance to avoid
     pulling the MCP client SDK into this module's import graph).
 
-    The chat model only ever calls ``tool_call`` / ``tool_call_async`` with
+    The chat model only ever calls ``tool_call_async`` with
     ``(name, arguments)`` — this class looks the name up in ``tools_map`` and
     invokes the callable, awaiting it if it is a coroutine and otherwise
     pushing it through ``thread_pool_exec`` so the event loop is not blocked.
@@ -321,13 +321,6 @@ class FunctionToolSession:
     @property
     def schemas(self) -> list[dict[str, Any]]:
         return [deepcopy(fn.openai_schema) for fn in self.tools_map.values()]
-
-    def tool_call(self, name: str, arguments: dict[str, Any], timeout: float | int | None = 10) -> Any:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(self.tool_call_async(name, arguments, request_timeout=timeout))
-        raise RuntimeError("Use tool_call_async inside a running event loop")
 
     async def tool_call_async(self, name: str, arguments: dict[str, Any], request_timeout: float | int | None = 10) -> Any:
         if name not in self.tools_map:

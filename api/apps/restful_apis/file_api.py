@@ -124,7 +124,7 @@ async def _upload_form(request: Request, limit: int) -> FormData:
         if len(lengths[0].lstrip("0")) > 19 or int(lengths[0].lstrip("0") or "0") > limit:
             raise _UploadTooLarge("Request exceeds deployment upload limit.")
 
-    async def limited() -> AsyncGenerator[bytes, None]:
+    async def limited() -> AsyncGenerator[bytes]:
         remaining = limit
         async for chunk in request.stream():
             remaining -= len(chunk)

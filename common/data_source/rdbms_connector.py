@@ -448,7 +448,7 @@ class RDBMSConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
             metadata=self._metadata(row) or None,
         )
 
-    def _yield_documents(self, start: Any = None, end: Any = None) -> Generator[list[Document], None, None]:
+    def _yield_documents(self, start: Any = None, end: Any = None) -> Generator[list[Document]]:
         batch: list[Document] = []
         for row in self._rows(start, end):
             batch.append(self._row_to_document(row))
@@ -480,7 +480,7 @@ class RDBMSConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
                     result = candidate
         return result
 
-    def load_from_cursor_range(self, start_value: Any = None, end_value: Any = None) -> Generator[list[Document], None, None]:
+    def load_from_cursor_range(self, start_value: Any = None, end_value: Any = None) -> Generator[list[Document]]:
         if end_value is None:
             return iter(())
         # A reset/decreasing source cursor needs a full bounded replay.
@@ -490,7 +490,7 @@ class RDBMSConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
             start_value = None
         return self._yield_documents(start_value, end_value)
 
-    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument], None, None]:
+    def retrieve_all_slim_docs_perm_sync(self, callback: Any = None) -> Generator[list[SlimDocument]]:
         del callback
         batch: list[SlimDocument] = []
         # Full configured query, including its WHERE/ORDER/LIMIT, never the
@@ -503,10 +503,10 @@ class RDBMSConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
         if batch:
             yield batch
 
-    def load_from_state(self) -> Generator[list[Document], None, None]:
+    def load_from_state(self) -> Generator[list[Document]]:
         return self._yield_documents()
 
-    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document], None, None]:
+    def poll_source(self, start: SecondsSinceUnixEpoch, end: SecondsSinceUnixEpoch) -> Generator[list[Document]]:
         return self._yield_documents(start, end)
 
     def validate_connector_settings(self) -> None:

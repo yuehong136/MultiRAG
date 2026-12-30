@@ -23,7 +23,6 @@ from sqlalchemy.orm import Session
 from api.db.services.llm_service import LLMBundle
 from api.db.services.tenant_llm_service import TenantLangfuseService, TenantLLMService
 from core.llm import ChatModel, chat
-from core.llm.chat_model.models.deepseek_chat import DeepSeekChat
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.tool_decorator import tool
 from tests.support.openai_http import finish_test_logging, intercept_chat
@@ -48,12 +47,6 @@ class _Session:
         self.finished: list[str] = []
         self.arguments: list[dict[str, Any]] = []
         self.second_finished = asyncio.Event()
-
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
-        self.started.append(name)
-        self.arguments.append(arguments)
-        self.finished.append(name)
-        return {"content": name}
 
     async def tool_call_async(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
         self.started.append(name)
@@ -98,7 +91,7 @@ def _http_response(request: httpx.Request, *, stream: bool, final: bool) -> http
     return httpx.Response(200, content=content, headers={"content-type": "text/event-stream"}, request=request)
 
 
-@pytest.mark.parametrize(("backend", "registration"), [("sync", "legacy"), ("async", "legacy"), ("litellm", "legacy"), ("async", "decorated"), ("litellm", "decorated")])
+@pytest.mark.parametrize(("backend", "registration"), [("async", "legacy"), ("litellm", "legacy"), ("async", "decorated"), ("litellm", "decorated")])
 @pytest.mark.parametrize("stream", [False, True])
 async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPatch, backend: str, registration: str, stream: bool) -> None:
     requests: list[dict[str, Any]] = []
@@ -126,7 +119,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
     if backend == "litellm":
         model = ChatModel["DeepSeek"]("fixture-key", "deepseek-chat", "http://fixture.invalid/v1", provider="DeepSeek", max_retries=0, max_rounds=1)
     else:
-        model = (DeepSeekChat if backend == "sync" else _ReasoningBase)("fixture-key", "deepseek-chat", "http://fixture.invalid/v1", max_retries=0, max_rounds=1)
+        model = _ReasoningBase("fixture-key", "deepseek-chat", "http://fixture.invalid/v1", max_retries=0, max_rounds=1)
     session = _Session()
     if registration == "legacy":
         model.bind_tools(session, TOOLS)
@@ -143,9 +136,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
         model.bind_tools(tools=[first, second])
     history = [{"role": "user", "content": "hello"}]
     try:
-        if backend == "sync":
-            answer = "".join(part for part in model.chat_streamly_with_tools("", history, {}) if isinstance(part, str)) if stream else model.chat_with_tools("", history, {})[0]
-        elif stream:
+        if stream:
             answer = "".join([part async for part in model.async_chat_streamly_with_tools("", history, {}) if isinstance(part, str)])
         else:
             answer, tokens = await model.async_chat_with_tools("", history, {})
@@ -153,7 +144,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
         assert "answer" in answer and "final reason" in answer
         assert "**ERROR**" not in answer
         assert session.started == ["first", "second"]
-        assert session.finished == (["first", "second"] if backend == "sync" else ["second", "first"])
+        assert session.finished == ["second", "first"]
         assert session.arguments == [{"query": "中文", "n": 1}, {"query": "two"}]
         assert history == [{"role": "user", "content": "hello"}]
         assert len(requests) == 2
@@ -179,9 +170,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
             model._append_history(single_history, decoded_calls[0], {"content": "first"}, reasoning_content="tool reason")
             assert single_history == [{"role": "assistant", "content": None, "tool_calls": [CALLS[0]], "reasoning_content": "tool reason"}, messages[2]]
     finally:
-        if backend == "sync":
-            model.client.close()
-        elif backend == "async":
+        if backend == "async":
             model.client.close()
             await model.async_client.close()
 

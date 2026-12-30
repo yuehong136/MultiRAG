@@ -10,7 +10,7 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 
-def iterate_owned_stream(factory: Callable[[], AsyncGenerator[T, None]]) -> Iterator[T]:
+def iterate_owned_stream(factory: Callable[[], AsyncGenerator[T]]) -> Iterator[T]:
     # A running loop cannot host run_until_complete, even for a different loop.
     # Move only that case to an owned thread; ordinary worker threads stay local.
     try:
@@ -35,7 +35,7 @@ def iterate_owned_stream(factory: Callable[[], AsyncGenerator[T, None]]) -> Iter
                 raise asyncio.CancelledError from None
         return loop.run_until_complete(work)
 
-    async def open_stream() -> AsyncGenerator[T, None]:
+    async def open_stream() -> AsyncGenerator[T]:
         return factory()
 
     async def drain_tasks() -> None:

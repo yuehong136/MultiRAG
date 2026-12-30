@@ -1,5 +1,6 @@
 """Run the search node and Agent tool with only the provider transport replaced."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -85,20 +86,20 @@ def test_failure_and_cancellation_do_not_publish_stale_results(canvas: Canvas, m
     call = Mock(side_effect=requests.Timeout("private-test-value"))
     monkeypatch.setattr(keenable.requests, "request", call)
     tool.set_output("json", [{"title": "stale"}])
-    assert "timed out" in tool.invoke(query="hello")
+    assert "timed out" in asyncio.run(tool.invoke_async(query="hello"))
     assert "private-test-value" not in caplog.text + str(tool.output())
     assert tool.output("json") == [] and tool.error()
-    assert tool.invoke(query="") == "" and not tool.error()
+    assert asyncio.run(tool.invoke_async(query="")) == "" and not tool.error()
 
     def cancel(*args: Any, **kwargs: Any) -> requests.Response:
         monkeypatch.setattr(canvas, "is_canceled", lambda: True)
         return response()
 
     call.side_effect = cancel
-    assert tool.invoke(query="hello") is None
+    assert asyncio.run(tool.invoke_async(query="hello")) is None
     assert tool.output("json") == [] and "canceled" in tool.error()
     assert not canvas.get_reference()["chunks"]
-    assert tool.invoke(query="later") is None and call.call_count == 2
+    assert asyncio.run(tool.invoke_async(query="later")) is None and call.call_count == 2
 
 
 def test_parameter_validation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,13 +123,13 @@ def test_blank_query_and_whitespace_snippet(canvas: Canvas, monkeypatch: pytest.
     call = Mock(return_value=response())
     monkeypatch.setattr(keenable.requests, "request", call)
     tool = canvas.get_component_obj("KeenableSearch:web")
-    assert tool.invoke(query="  ") == ""
+    assert asyncio.run(tool.invoke_async(query="  ")) == ""
     assert not tool.error() and tool.output("json") == [] and not canvas._has_reference()
     call.assert_not_called()
     assert keenable._result_content({"snippet": " \n ", "description": " A\nB  "}) == "A B"
     tool._param.site = "{sys.query}"
     canvas.globals["sys.query"] = " saved.example "
-    assert "fallback" in tool.invoke(query="  find report  ", site="override.example")
+    assert "fallback" in asyncio.run(tool.invoke_async(query="  find report  ", site="override.example"))
     assert call.call_args.kwargs["json"] == {"query": "find report", "site": "saved.example", "mode": "pro"}
 
 

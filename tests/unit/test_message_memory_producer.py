@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -78,7 +79,7 @@ def test_synchronous_consumer_awaits_the_same_memory_helper(monkeypatch: pytest.
 
     monkeypatch.setattr(module, "async_db_connection", database)
     monkeypatch.setattr(module, "queue_save_to_memory_task", queue)
-    assert component.invoke()["content"] == "answer"
+    assert asyncio.run(component.invoke_async())["content"] == "answer"
     assert calls == ["answer"]
 
 

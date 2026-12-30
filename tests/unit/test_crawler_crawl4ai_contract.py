@@ -69,7 +69,7 @@ async def test_cancelled_crawler_does_not_allocate(monkeypatch: pytest.MonkeyPat
     assert await tool.get_web("https://public.example/article") is None
 
 
-def test_crawler_agent_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_crawler_agent_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock, Mock
 
     param = module.CrawlerParam()
@@ -84,16 +84,16 @@ def test_crawler_agent_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool, "check_if_canceled", lambda _: False)
     browser = Mock()
     monkeypatch.setattr(module, "AsyncWebCrawler", browser)
-    assert tool._invoke(query="") == outputs["formalized_content"] == ""
-    assert tool._invoke(query="http://127.0.0.1/") == outputs["_ERROR"] == "URL not valid"
+    assert await tool._invoke_async(query="") == outputs["formalized_content"] == ""
+    assert await tool._invoke_async(query="http://127.0.0.1/") == outputs["_ERROR"] == "URL not valid"
     browser.assert_not_called()
     read = AsyncMock(return_value="article")
     monkeypatch.setattr(tool, "get_web", read)
-    assert tool._invoke(url="https://public.example") == outputs["formalized_content"] == "article"
+    assert await tool._invoke_async(url="https://public.example") == outputs["formalized_content"] == "article"
     read.side_effect = RuntimeError("secret")
-    assert tool._invoke(query="https://public.example") == outputs["_ERROR"] and "secret" not in outputs["_ERROR"]
+    assert await tool._invoke_async(query="https://public.example") == outputs["_ERROR"] and "secret" not in outputs["_ERROR"]
     monkeypatch.setattr(tool, "check_if_canceled", lambda _: True)
-    assert tool._invoke(query="https://public.example") is None and read.await_count == 2
+    assert await tool._invoke_async(query="https://public.example") is None and read.await_count == 2
     param.proxy = "http://127.0.0.1"
     with pytest.raises(ValueError, match="proxy"):
         param.check()

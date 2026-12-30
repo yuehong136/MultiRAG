@@ -40,6 +40,7 @@ from api.utils.document_upload import UploadDocumentsManifest, UploadManifestVal
 from api.utils.file_utils import filename_type, thumbnail
 from api.utils.web_utils import html2pdf, is_valid_url
 from common import settings
+from common.asyncio_utils import finish_owned_work
 from common.constants import VALID_TASK_STATUS, RetCode
 from common.metadata_utils import convert_conditions, meta_filter, turn2jsonschema
 from common.misc_utils import get_uuid, thread_pool_exec
@@ -2431,13 +2432,16 @@ async def preview_chunks(
 
             file_bytes = await file.read()
             filename = file.filename or "uploaded"
-            chunks = DocumentService.preview_file_chunks(
-                db,
-                filename,
-                file_bytes,
-                parser_config_override=req.parser_config,
-                override_parser_id=req.parser_id,
-                tenant_id=user.id,
+            chunks = await finish_owned_work(
+                thread_pool_exec(
+                    DocumentService.preview_file_chunks,
+                    db,
+                    filename,
+                    file_bytes,
+                    parser_config_override=req.parser_config,
+                    override_parser_id=req.parser_id,
+                    tenant_id=user.id,
+                )
             )
             return get_json_result(data={"chunks": chunks, "count": len(chunks)})
 
@@ -2455,12 +2459,15 @@ async def preview_chunks(
                 batch_index=req.batch_index,
             )
             return get_json_result(data=data)
-        chunks = DocumentService.preview_document_chunks(
-            db,
-            doc_id=req.doc_id,
-            parser_config_override=req.parser_config,
-            limit=req.limit,
-            override_parser_id=req.parser_id,
+        chunks = await finish_owned_work(
+            thread_pool_exec(
+                DocumentService.preview_document_chunks,
+                db,
+                doc_id=req.doc_id,
+                parser_config_override=req.parser_config,
+                limit=req.limit,
+                override_parser_id=req.parser_id,
+            )
         )
         return get_json_result(data={"chunks": chunks, "count": len(chunks)})
     except HTTPException:

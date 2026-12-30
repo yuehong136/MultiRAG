@@ -169,7 +169,7 @@ _MADE = {"id": "f" * 32, "name": "image-1.png", "mime_type": "image/png", "size"
 
 @pytest.mark.parametrize("fails", [False, True])
 async def test_session_keeps_the_note_of_what_a_run_made_whether_the_run_ends_well_or_not(completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
-    async def making_run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def making_run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         # As a tool does through ``Canvas.keep_run_file`` while the run is under way.
         self.run_files.append(dict(_MADE))
         yield {"event": "message", "data": {"content": "an image"}}
@@ -207,7 +207,7 @@ async def test_pause_retains_event_order_and_committed_history(completion_stubs:
     if not end_before_pause:
         terminals.reverse()
 
-    async def pause(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def pause(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         yield {"event": "message", "data": {"content": "Draft"}}
         for event in terminals:
             yield event
@@ -225,7 +225,7 @@ async def test_pause_retains_event_order_and_committed_history(completion_stubs:
 
 
 async def test_completed_workflow_keeps_existing_terminal_contract(completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    async def completed(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def completed(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         yield {"event": "message", "data": {"content": "Done"}}
         yield {"event": "message_end", "data": {}}
         yield {"event": "workflow_finished", "data": {}}
@@ -296,15 +296,15 @@ async def test_close_at_frame_persists_cancelled_round_once(completion_stubs: di
 
 async def test_openai_close_propagates_to_suspended_completion(monkeypatch: pytest.MonkeyPatch) -> None:
     closed: list[bool] = []
-    retained: list[AsyncGenerator[str, None]] = []
+    retained: list[AsyncGenerator[str]] = []
 
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         try:
             yield 'data:{"event":"message","data":{"content":"hello"}}\n\n'
         finally:
             closed.append(True)
 
-    def create(**kwargs: Any) -> AsyncGenerator[str, None]:
+    def create(**kwargs: Any) -> AsyncGenerator[str]:
         result = source(**kwargs)
         retained.append(result)
         return result
@@ -326,7 +326,7 @@ async def test_terminal_failure_restores_history_prefix(completion_stubs: dict[s
             self.history = [("user", "old question"), ("assistant", {"content": "old answer"})]
             self.globals = {"sys.history": ["user: old question", "assistant: old answer"]}
 
-        async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
             self.history.append(("user", kwargs["query"]))
             self.globals["sys.history"].append("user: " + kwargs["query"])
             yield {"event": "message", "data": {"content": "failed answer"}}
@@ -385,7 +385,7 @@ def agent_route_stubs(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> Te
 def test_published_session_exposes_run_usage_once_without_workflow_payload(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
     usage = {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6, "calls": 1}
 
-    async def completion(**kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def completion(**kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         yield {"event": "message", "data": {"content": "hi"}}
         yield {"event": "workflow_finished", "data": {"usage": usage, "inputs": {"private": "secret-input"}, "outputs": {"private": "secret-output"}}}
         yield {"event": "message_end", "data": {"reference": {"doc_aggs": [1]}}}
@@ -430,7 +430,7 @@ _RUN_FRAMES = [
 
 
 def _stream_of(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         for frame in _RUN_FRAMES:
             yield "data:" + json.dumps(frame, ensure_ascii=False) + "\n\n"
 
@@ -538,7 +538,7 @@ def test_restful_agent_delegation_refusal_is_not_an_unhandled_error(
     def reject_canvas(*args: Any, **kwargs: Any) -> None:
         raise McpDelegationError(DelegationErrorCode.CONTEXT_REQUIRED)
 
-    async def reject_completion(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def reject_completion(**kwargs: Any) -> AsyncGenerator[str]:
         reject_canvas()
         yield "unreachable"
 
@@ -591,7 +591,7 @@ async def test_registered_debug_response_owns_bound_runtime(client: TestClient, 
             await super().rollback()
 
     class DebugCanvas(_FakeCanvas):
-        async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
             calls.append("run")
             async for answer in super().run(**kwargs):
                 yield answer
@@ -682,7 +682,7 @@ def test_sdk_agent_bot_completions_stream_frames(agent_route_stubs):
 def test_agentbot_nonstream_rejects_incomplete_or_failed_run(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     closed: list[bool] = []
 
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         try:
             if failure == "empty":
                 return
@@ -721,7 +721,7 @@ def test_agentbot_nonstream_rejects_incomplete_or_failed_run(agent_route_stubs: 
 def test_agentbot_nonstream_aggregates_answer_and_keeps_pause(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, terminal: str) -> None:
     closed: list[bool] = []
 
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         try:
             yield 'data:{"event":"workflow_started","data":{},"session_id":"session"}\n\n'
             yield 'data:{"event":"message","data":{"content":"hel","reference":{"chunks":[1]}},"session_id":"session"}\n\n'
@@ -755,7 +755,7 @@ def test_agentbot_nonstream_aggregates_answer_and_keeps_pause(agent_route_stubs:
 def test_agent_adapter_preserves_failure_and_closes_generator(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, stream: bool, failure: str) -> None:
     closed: list[bool] = []
 
-    async def fail_completion(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def fail_completion(**kwargs: Any) -> AsyncGenerator[str]:
         try:
             yield 'data:{"event":"workflow_started","data":{}}\n\n'
             if failure == "exception":
@@ -786,7 +786,7 @@ def test_agent_adapter_preserves_failure_and_closes_generator(agent_route_stubs:
 async def test_completion_records_failure_without_success(completion_stubs: dict[str, object], monkeypatch: pytest.MonkeyPatch, failure: str, prepared_mode: bool) -> None:
     saved: list[dict[str, Any]] = []
 
-    async def failing_run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def failing_run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         yield {"event": "workflow_started", "data": {}}
         if failure == "after_terminal":
             yield {"event": "message_end", "data": {}}
@@ -885,7 +885,7 @@ async def test_orphaned_reference_cannot_be_assigned_to_the_next_answer(completi
 async def test_openai_agent_adapter_reports_errors_and_closes_source(monkeypatch: pytest.MonkeyPatch, stream: bool, failure: str) -> None:
     closed: list[bool] = []
 
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         assert kwargs["user_id"] == "caller" and kwargs["query"] == "question"
         try:
             yield 'data:{"event":"workflow_started","data":{}}\n\n'
@@ -913,7 +913,7 @@ async def test_openai_agent_adapter_reports_errors_and_closes_source(monkeypatch
 async def test_completion_passes_template_object_to_canvas(completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, value: dict[str, Any] | None) -> None:
     seen: list[Any] = []
 
-    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         seen.append(kwargs["chat_template_kwargs"])
         yield {"event": "message", "data": {"content": "hello"}}
         yield {"event": "message_end", "data": {}}
@@ -929,7 +929,7 @@ def test_a_shared_bot_makes_sound_only_for_a_stream_that_takes_it(
 ) -> None:
     seen: list[Any] = []
 
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         seen.append(kwargs["audio_output"])
         yield 'data:{"event":"message","data":{"content":"answer"}}\n\n'
         yield 'data:{"event":"message_end","data":{}}\n\n'
@@ -947,7 +947,7 @@ def test_a_shared_bot_makes_sound_only_for_a_stream_that_takes_it(
 async def test_completion_passes_the_audio_output_to_canvas(completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, audio_output: str | None) -> None:
     seen: list[Any] = []
 
-    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         seen.append(kwargs["audio_output"])
         yield {"event": "message_end", "data": {}}
 
@@ -982,13 +982,13 @@ def test_restful_agent_template_object_reaches_execution(agent_route_stubs: Test
             return SimpleNamespace(one_or_none=lambda: ({}, "debug", CanvasCategory.Agent, principal.id))
 
     class DebugCanvas(_FakeCanvas):
-        async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        async def run(self, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
             seen.append(kwargs["chat_template_kwargs"])
             audio.append(kwargs["audio_output"])
             async for event in super().run(**kwargs):
                 yield event
 
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         seen.append(kwargs["chat_template_kwargs"])
         audio.append(kwargs["audio_output"])
         yield 'data:{"event":"message","data":{"content":"answer"}}\n\n'
@@ -1103,7 +1103,7 @@ async def test_session_persists_attachment_references_without_inline_bytes(compl
     item = {"doc_id": "d" * 32, "filename": "report.pdf", "mime_type": "application/pdf"}
     attachment = {"doc_id": "a" * 32, "file_name": "answer.pdf", "format": "pdf"}
 
-    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         yield {"event": "message_end", "data": {"downloads": [dict(item, base64="inline-bytes")], "attachment": attachment}}
         yield {"event": "workflow_finished", "data": {"outputs": {"downloads": [dict(item, base64="inline-bytes")]}}}
 
@@ -1126,7 +1126,7 @@ def test_workflow_completion_without_stream_returns_json(agent_route_stubs: Test
 
 @pytest.mark.parametrize("failure", [False, True])
 async def test_openai_agent_uses_one_success_only_terminal_chunk(monkeypatch: pytest.MonkeyPatch, failure: bool) -> None:
-    async def source(**kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
         yield {"event": "message", "data": {"content": "hel"}}
         yield {"event": "message_end", "data": {"reference": {"chunks": []}}}
         yield {"event": "message", "data": {"content": "lo"}}
@@ -1151,7 +1151,7 @@ async def test_openai_agent_uses_one_success_only_terminal_chunk(monkeypatch: py
 
 @pytest.mark.parametrize("failure", ["error", "cancelled", "exception", "missing_terminal"])
 def test_agentbot_stream_preserves_only_public_cancellation_identifiers(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
-    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+    async def source(**kwargs: Any) -> AsyncGenerator[str]:
         yield 'data:{"event":"message","session_id":"session","run_id":"attempt","task_id":"session","data":{"content":"hello","private":"credential"}}\n\n'
         if failure == "exception":
             raise RuntimeError("unavailable")

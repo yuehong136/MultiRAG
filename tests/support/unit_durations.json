@@ -909,7 +909,6 @@
   "test_user_password_reset.py": 0.1,
   "test_user_response_projection.py": 0.1,
   "test_user_restful_api.py": 0.2,
-  "test_uvicorn_runtime.py": 1.4,
   "test_variable_assigner_list_removal.py": 0.0,
   "test_vertex_gemini.py": 0.7,
   "test_video_content.py": 0.1,

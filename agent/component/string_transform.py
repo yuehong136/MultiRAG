@@ -68,20 +68,15 @@ class StringTransform(Message, ABC):
             return {"line": {"name": "String", "type": "line"}}
         return self._reference_input_form((match.group(1) or match.group(2), ref) for match, ref in self._iter_input_references(self._param.script))
 
+    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)), attempts=1)
     async def _invoke_async(self, **kwargs: Any) -> None:
-        # Both scheduled runs and single-step debugging prefer this hook.
-        # Message's async renderer would bypass split/merge completely.
-        await asyncio.to_thread(self._invoke, **kwargs)
-
-    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
-    def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("StringTransform processing"):
             return
 
         if self._param.method == "split":
-            self._split(kwargs.get("line"))
+            await asyncio.to_thread(self._split, kwargs.get("line"))
         else:
-            self._merge(kwargs)
+            await self._merge(kwargs)
 
     def _split(self, line: str | None = None) -> None:
         if self.check_if_canceled("StringTransform split processing"):
@@ -100,13 +95,15 @@ class StringTransform(Message, ABC):
             res.append(s)
         self.set_output("result", res)
 
-    def _merge(self, kwargs: dict[str, Any] | None = None) -> None:
+    async def _merge(self, kwargs: dict[str, Any] | None = None) -> None:
         if self.check_if_canceled("StringTransform merge processing"):
             return
 
         script = self._param.script
-        script, bindings, context = self.get_kwargs(script, kwargs, self._param.delimiters[0])
+        script, bindings, context = await self.get_kwargs(script, kwargs, self._param.delimiters[0])
+        self.set_output("result", await asyncio.to_thread(self._render, script, bindings, context))
 
+    def _render(self, script: str, bindings: dict[str, Any], context: dict[str, Any]) -> str:
         if self._is_jinjia2(script):
             template = _jinja2_sandbox.from_string(script)
             try:
@@ -116,8 +113,7 @@ class StringTransform(Message, ABC):
 
         for k, v in bindings.items():
             script = script.replace(k, self._stringify_message_value(v, fallback_to_str=True))
-
-        self.set_output("result", script)
+        return script
 
     def thoughts(self) -> str:
         return f"It's {self._param.method}ing."

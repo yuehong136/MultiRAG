@@ -12,6 +12,7 @@ from api.db.services.document_service import DocumentService
 from api.db.services.llm_service import LLMBundle
 from api.db.services.metadata_extractor import BatchMetadataExtractor
 from common import settings
+from common.asyncio_utils import finish_owned_work
 from common.constants import MAXIMUM_PAGE_NUMBER, LLMType
 from common.misc_utils import thread_pool_exec
 from common.raptor_config import RaptorSettings
@@ -535,7 +536,7 @@ class PipelineAnalysisService:
 
     async def _parse_document(self, doc_id: str) -> list[dict]:
         """重新解析文档"""
-        chunks = DocumentService.preview_document_chunks(self.db, doc_id=doc_id, parser_config_override=None, limit=None)
+        chunks = await finish_owned_work(thread_pool_exec(DocumentService.preview_document_chunks, self.db, doc_id=doc_id, parser_config_override=None, limit=None))
 
         # 转换为统一格式
         result = []

@@ -29,7 +29,6 @@ from common import resources, settings
 from common.config_utils import CONFIGS
 from tests.support.event_loop import UVICORN_LOOP
 from tests.support.resource_journal import ResourceJournal
-from tests.support.uvicorn_runtime import run_server
 
 
 @pytest.fixture
@@ -173,7 +172,7 @@ def runtime_upload_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.Monke
         journal.event("listener-bound-before-listen", host="127.0.0.1", port=record["port"], pid=os.getpid())
         base = f"http://127.0.0.1:{record['port']}"
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error", loop=UVICORN_LOOP))
-        thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
 
         def stop_server() -> None:
             server.should_exit = True

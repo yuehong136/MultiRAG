@@ -1,9 +1,6 @@
 name: Locked Python test environment
 description: Sync frozen dependencies and prepare test assets on request.
 inputs:
-  python-version:
-    default: '3.12'
-    description: Python interpreter
   eval:
     default: 'false'
     description: Include the optional local quality dependencies
@@ -18,7 +15,7 @@ runs:
   steps:
     - uses: actions/setup-python@v6
       with:
-        python-version: ${{ inputs.python-version }}
+        python-version-file: .python-version
     - uses: astral-sh/setup-uv@v7
       with:
         version: '0.13.10'
@@ -31,13 +28,12 @@ runs:
         save-cache: ${{ github.ref == 'refs/heads/main' }}
     - shell: bash
       env:
-        PYTHON_VERSION: ${{ inputs.python-version }}
         INCLUDE_EVAL: ${{ inputs.eval }}
       run: |
         set -euo pipefail
         groups=(--group dev)
         if [[ "$INCLUDE_EVAL" == true ]]; then groups+=(--group eval); fi
-        python scripts/ci_python_env.py --python "$PYTHON_VERSION" "${groups[@]}"
+        python scripts/ci_python_env.py "${groups[@]}"
     # Test collection can import the tokenizer before the first test and while
     # outbound network access is already restricted.
     - if: inputs.assets == 'true' || inputs.tokenizer == 'true'

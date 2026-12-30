@@ -1,5 +1,6 @@
 """List semantics through real Canvas, Begin, parameter checks and invoke."""
 
+import asyncio
 import json
 from collections.abc import Callable, Iterator
 from copy import deepcopy
@@ -28,7 +29,7 @@ def component(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[dict[str, A
         }
         canvas = Canvas(json.dumps(dsl))
         canvases.append(canvas)
-        canvas.get_component_obj("begin").invoke(inputs={"items": {"type": "array", "value": value}})
+        asyncio.run(canvas.get_component_obj("begin").invoke_async(inputs={"items": {"type": "array", "value": value}}))
         operation = canvas.get_component_obj("ListOperations:test")
         assert isinstance(operation, ListOperations)
         return canvas, operation
@@ -75,7 +76,7 @@ def assert_list_output(output: dict[str, Any], expected: list[Any]) -> None:
 @pytest.mark.parametrize("empty", [False, True])
 def test_new_operation_matrix(component: Callable[..., Any], operation: str, n: int, expected: list[Any], valid: bool, strict: bool, empty: bool) -> None:
     _, node = component({"operations_version": 2, "operations": operation, "n": n, "strict": strict}, [] if empty else list("abcde"))
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     failed = strict and (empty or not valid)
     assert_list_output(output, [] if failed or empty else expected)
     if failed:
@@ -124,12 +125,12 @@ def test_legacy_dsl_result_and_serialized_version(component: Callable[..., Any],
         params["operations"] = operation
     before = deepcopy(params)
     canvas, node = component(params, [] if empty else list("abcde"))
-    assert_list_output(node.invoke(), [] if empty else expected)
+    assert_list_output(asyncio.run(node.invoke_async()), [] if empty else expected)
     assert params == before
     persisted = json.loads(str(canvas))["components"]["ListOperations:test"]["obj"]["params"]
     assert persisted["operations_version"] == 1 and persisted["operations"] == (operation or "topN") and persisted["n"] == n
     _, reloaded = component(persisted, [] if empty else list("abcde"))
-    assert_list_output(reloaded.invoke(), [] if empty else expected)
+    assert_list_output(asyncio.run(reloaded.invoke_async()), [] if empty else expected)
 
 
 @pytest.mark.parametrize(
@@ -156,7 +157,7 @@ def test_legacy_dsl_result_and_serialized_version(component: Callable[..., Any],
 )
 def test_strict_compatibility_values(component: Callable[..., Any], strict: Any, is_strict: bool) -> None:
     _, node = component({"operations_version": 2, "operations": "nth", "n": 0, "strict": strict}, [1])
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert bool(output.get("_ERROR")) is is_strict
     assert_list_output(output, [])
 
@@ -166,7 +167,7 @@ def test_strict_compatibility_values(component: Callable[..., Any], strict: Any,
 def test_n_conversion_preserves_existing_int_boundary(component: Callable[..., Any], n: Any, coerced: int, strict: bool) -> None:
     _, node = component({"operations_version": 2, "operations": "nth", "n": n, "strict": strict}, list("abcde"))
     expected = {2: ["b"], -2: ["d"], 1: ["a"], 0: []}[coerced]
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert_list_output(output, expected)
     assert bool(output.get("_ERROR")) is (strict and coerced == 0)
 
@@ -175,7 +176,7 @@ def test_n_conversion_preserves_existing_int_boundary(component: Callable[..., A
 def test_missing_input_is_empty_array(component: Callable[..., Any], operation: str) -> None:
     canvas, node = component({"operations_version": 2, "operations": operation, "n": 1}, None)
     assert canvas.get_variable_value("{begin@items}") is None
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert_list_output(output, [])
     assert not output.get("_ERROR") and node.get_input_value("{begin@items}") == []
 
@@ -183,7 +184,7 @@ def test_missing_input_is_empty_array(component: Callable[..., Any], operation: 
 @pytest.mark.parametrize("value", ["", "text", 0, False, {}, {"items": []}])
 def test_non_list_input_keeps_type_error(component: Callable[..., Any], value: Any) -> None:
     _, node = component({"operations_version": 2, "operations": "head", "n": 2}, value)
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert output["_ERROR"] == "The input of List Operations should be an array."
     assert_list_output(output, [])
 
@@ -210,7 +211,7 @@ def test_non_list_input_keeps_type_error(component: Callable[..., Any], value: A
 @pytest.mark.parametrize("version", [1, 2])
 def test_other_operations_keep_effective_behavior(component: Callable[..., Any], operation: str, extra: dict[str, Any], value: list[Any], expected: list[Any], version: int) -> None:
     _, node = component({"operations_version": version, "operations": operation, **extra}, value)
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert_list_output(output, expected)
     assert not output.get("_ERROR")
 
@@ -219,7 +220,7 @@ def test_other_operations_keep_effective_behavior(component: Callable[..., Any],
 @pytest.mark.parametrize("version", [1, 2])
 def test_topn_alias_keeps_slice_semantics(component: Callable[..., Any], operation: str, version: int) -> None:
     _, node = component({"operations_version": version, "operations": operation, "n": 2}, list("abcde"))
-    assert_list_output(node.invoke(), ["a", "b"])
+    assert_list_output(asyncio.run(node.invoke_async()), ["a", "b"])
     assert node._param.operations == ("topN" if version == 1 else "head")
 
 
@@ -244,28 +245,28 @@ def test_defaults_and_parameter_copy() -> None:
 
 def test_repeat_failure_clears_success_and_success_clears_error(component: Callable[..., Any]) -> None:
     canvas, node = component({"operations_version": 2, "operations": "head", "n": 2, "strict": True}, list("abcde"))
-    assert_list_output(node.invoke(), ["a", "b"])
+    assert_list_output(asyncio.run(node.invoke_async()), ["a", "b"])
     node._param.n = 6
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert output["_ERROR"] and "got 6" in output["_ERROR"]
     assert_list_output(output, [])
     node._param.n = 1
-    canvas.get_component_obj("begin").invoke(inputs={"items": {"value": "bad", "type": "array"}})
-    output = node.invoke()
+    asyncio.run(canvas.get_component_obj("begin").invoke_async(inputs={"items": {"value": "bad", "type": "array"}}))
+    output = asyncio.run(node.invoke_async())
     assert output["_ERROR"] == "The input of List Operations should be an array."
     assert_list_output(output, [])
-    canvas.get_component_obj("begin").invoke(inputs={"items": {"value": ["ok"], "type": "array"}})
-    output = node.invoke()
+    asyncio.run(canvas.get_component_obj("begin").invoke_async(inputs={"items": {"value": ["ok"], "type": "array"}}))
+    output = asyncio.run(node.invoke_async())
     assert_list_output(output, ["ok"])
     assert "_ERROR" not in output
 
 
 def test_real_sort_error_and_variable_error_are_not_hidden(component: Callable[..., Any]) -> None:
     _, node = component({"operations_version": 2, "operations": "sort"}, [1, "two"])
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert output["_ERROR"] and "not supported" in output["_ERROR"]
     assert_list_output(output, [])
     node._param.query = "{not-a-variable}"
-    output = node.invoke()
+    output = asyncio.run(node.invoke_async())
     assert "not-a-variable" in output["_ERROR"]
     assert_list_output(output, [])

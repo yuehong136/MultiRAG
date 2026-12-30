@@ -13,7 +13,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import asyncio
 import json
 import logging
 import re
@@ -153,18 +152,8 @@ class LLMToolPluginCallSession(ToolCallSession):
             data["files"] = [dict(file) for file in call.files]
         self.emit("tool_result", data)
 
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> Any:
-        """
-        同步工具调用方法 - 内部调用异步版本。
-        """
-        return asyncio.run(self.tool_call_async(name, arguments))
-
     async def tool_call_async(self, name: str, arguments: dict[str, Any]) -> Any:
-        """
-        异步工具调用方法 - 主要实现。
-
-        用于纯异步上下文（如 FastAPI async 端点），避免在已运行的事件循环中调用 asyncio.run()。
-        """
+        """执行模型请求的一次工具调用。"""
         if name not in self.tools_map:
             raise ToolError(f"Tool {name} does not exist", code="unknown_tool")
         if not isinstance(arguments, Mapping):
@@ -227,11 +216,7 @@ class LLMToolPluginCallSession(ToolCallSession):
             if recent_logs:
                 self.callback(f"{name}:mcp_logs", {}, "\n".join(recent_logs))
         else:
-            if hasattr(tool_obj, "invoke_async") and asyncio.iscoroutinefunction(tool_obj.invoke_async):
-                resp = await tool_obj.invoke_async(**arguments)
-            else:
-                resp = await thread_pool_exec(tool_obj.invoke, **arguments)
-
+            resp = await tool_obj.invoke_async(**arguments)
             if resp is None:
                 output = getattr(tool_obj, "output", None)
                 if callable(output):
@@ -334,38 +319,14 @@ class ToolBase(ComponentBase):
             return UnknownToolOutcome(tool_failure_text(error))
         return tool_failure_text(error)
 
-    def invoke(self, **kwargs):
-        if self.check_if_canceled("Tool processing"):
-            return
-
-        self.set_output("_created_time", time.perf_counter())
-        try:
-            res = self._invoke(**kwargs)
-        except Exception as e:
-            res = self._failed(e)
-        self._param.debug_inputs = []
-
-        self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))
-        return res
-
     async def invoke_async(self, **kwargs):
-        """
-        Async wrapper for tool invocation.
-        If `_invoke` is a coroutine, await it directly; otherwise run in a thread to avoid blocking.
-        Mirrors the exception handling of `invoke`.
-        """
+        """Run the tool and return what its caller reads: the result, or ``_failed`` text."""
         if self.check_if_canceled("Tool processing"):
             return
 
         self.set_output("_created_time", time.perf_counter())
         try:
-            fn_async = getattr(self, "_invoke_async", None)
-            if fn_async and asyncio.iscoroutinefunction(fn_async):
-                res = await fn_async(**kwargs)
-            elif asyncio.iscoroutinefunction(self._invoke):
-                res = await self._invoke(**kwargs)
-            else:
-                res = await thread_pool_exec(self._invoke, **kwargs)
+            res = await self._execute(kwargs)
         except Exception as e:
             res = self._failed(e)
         self._param.debug_inputs = []

@@ -293,7 +293,6 @@ def _serve_smoke(mode: str, config: dict[str, Any], *, read_extra: Callable[[Pat
     assert database == config.pop("database")
 
     from api.apps import app
-    from tests.support.uvicorn_runtime import run_server
 
     checkout = Path(os.environ["MULTIRAG_ROLLOUT_WEB"])
     web_sha = os.environ["MULTIRAG_ROLLOUT_WEB_SHA"]
@@ -323,7 +322,7 @@ def _serve_smoke(mode: str, config: dict[str, Any], *, read_extra: Callable[[Pat
             raise RuntimeError("No owned loopback listener available")
         journal.event("listener-bound", host="127.0.0.1", port=port)
         server = uvicorn.Server(uvicorn.Config(guard, lifespan="off", log_level="error"))
-        thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         journal.event("reserve-server-thread", pid=os.getpid(), listener_port=port)
         thread.start()
         owned: list[Path] = []

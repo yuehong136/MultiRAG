@@ -6,7 +6,6 @@ kernel buffer saturation. Auth, Canvas, PostgreSQL and Redis remain real."""
 from typing import Any
 
 import pytest
-import uvicorn  # noqa: F401 -- initialize before legacy nest_asyncio patches
 
 from tests.support.agent_completion_close import close_case
 from tests.support.agent_update_release import release_api as release_api

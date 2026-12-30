@@ -65,7 +65,7 @@ async def test_selected_message_template_preserves_structured_downloads(monkeypa
     monkeypatch.setattr(message, "_convert_content", lambda content: None)
     monkeypatch.setattr(message, "_save_to_memory", AsyncMock())
     with caplog.at_level(logging.DEBUG):
-        message._invoke()
+        await message._invoke_async()
         content = message.output("content")
         if mode == "stream":
             assert isinstance(content, partial)

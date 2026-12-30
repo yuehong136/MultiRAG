@@ -50,7 +50,6 @@ def _serve(pipe: Connection, options: dict[str, Any], hold: Any, observed: Any) 
     from api.run_platform.access import Access, Action, Resource
     from api.run_platform.http import create_admission_app
     from api.run_platform.tickets import KeyMaterial, Keyring
-    from tests.support.uvicorn_runtime import run_server
 
     url = sa.make_url(options["url"])
     assert str(url.database).startswith("multirag_test_") and url.host in {"localhost", "127.0.0.1", "::1"}
@@ -112,7 +111,7 @@ def _serve(pipe: Connection, options: dict[str, Any], hold: Any, observed: Any) 
         # Preserve the actual request dependency and rollback path. Change
         # only the session factory's engine in this isolated child process.
         with patch.object(db_models, "async_session_factory", sessions):
-            run_server(server, sockets=[listener])
+            server.run(sockets=[listener])
 
 
 def attach_clock(engine: Any, shift: Any) -> None:

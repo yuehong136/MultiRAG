@@ -1,3 +1,4 @@
+import asyncio
 import json
 import socket
 from functools import partial
@@ -222,7 +223,7 @@ def test_invoke_proxy_cannot_override_destination_with_host_header() -> None:
     invoke._param.url = "http://93.184.216.34/path"
     invoke._param.proxy = "proxy.test"
     invoke._param.headers = json.dumps({"hOst": "example.test"})
-    assert invoke.invoke()["_ERROR"] == "URL not valid"
+    assert asyncio.run(invoke.invoke_async())["_ERROR"] == "URL not valid"
 
 
 def _http_response(request: requests.PreparedRequest, payload: bytes = b"ok") -> requests.Response:
@@ -262,7 +263,7 @@ def test_invoke_pins_real_session_and_never_follows_redirects(monkeypatch: pytes
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
     monkeypatch.setattr(ssrf_guard, "_ORIGINAL_GETADDRINFO", lookup)
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
-    assert invoke.invoke()["result"] == "ok"
+    assert asyncio.run(invoke.invoke_async())["result"] == "ok"
     proxies = {"https": "http://proxy.test:3128", "http": "http://proxy.test:3128"} if proxy else {}
     assert calls == [("93.184.216.34" if proxy else host, proxies, pin)]
     assert dns.count(host) == 1
@@ -275,7 +276,7 @@ def test_invoke_rechecks_dns_on_retry_and_sanitizes_failure(monkeypatch: pytest.
     monkeypatch.setattr(ssrf_guard, "_ORIGINAL_GETADDRINFO", lambda *_a, **_kw: [(2, 1, 6, "", (next(answers), 0))])
     request = MagicMock(side_effect=requests.Timeout("https://example.com?key=confidential"))
     monkeypatch.setattr(requests.Session, "request", request)
-    assert invoke.invoke()["_ERROR"] == "URL not valid"
+    assert asyncio.run(invoke.invoke_async())["_ERROR"] == "URL not valid"
     request.assert_called_once()
     assert "confidential" not in caplog.text
 
@@ -284,5 +285,5 @@ def test_invoke_rejects_oversized_redirect_before_buffering(monkeypatch: pytest.
     invoke = _make_invoke()
     response = _http_response(requests.Request("GET", invoke._param.url).prepare(), b"X" * (module._MAX_RESPONSE_BYTES + 1))
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", MagicMock(return_value=response))
-    assert invoke.invoke()["_ERROR"] == "Response exceeds 8 MiB"
+    assert asyncio.run(invoke.invoke_async())["_ERROR"] == "Response exceeds 8 MiB"
     assert response.raw.closed

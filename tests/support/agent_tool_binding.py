@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from agent.canvas import Canvas
 from agent.component import agent_with_tools, llm
@@ -110,7 +110,7 @@ def registered_agent(
     canvas = Canvas('{"components":{},"retrieval":{"chunks":[],"doc_aggs":[]}}', tenant_id="tenant-probe", run_context=context)
     model, native, callback = Mock(), Mock(), Mock()
     native.get_meta.return_value = {"type": "function", "function": {"name": "compat_echo", "description": "native", "parameters": {"type": "object"}}}
-    native.invoke.return_value = "native-result"
+    native.invoke_async = AsyncMock(return_value="native-result")
     canvas.tool_use_callback = callback
     param = AgentParam()
     param.llm_id = "controlled-model"

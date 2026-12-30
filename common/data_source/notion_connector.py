@@ -538,7 +538,7 @@ class NotionConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
         self.page_path_cache[page.id] = full_path
         return full_path
 
-    def _read_pages(self, pages: list[NotionPage], start: SecondsSinceUnixEpoch | None = None, end: SecondsSinceUnixEpoch | None = None) -> Generator[Document, None, None]:
+    def _read_pages(self, pages: list[NotionPage], start: SecondsSinceUnixEpoch | None = None, end: SecondsSinceUnixEpoch | None = None) -> Generator[Document]:
         """Reads pages for rich text content and generates Documents."""
         all_child_page_ids: list[str] = []
 
@@ -612,7 +612,7 @@ class NotionConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
         data = fetch_notion_data("https://api.notion.com/v1/search", self.headers, "POST", query_dict)
         return NotionSearchResponse(**data)
 
-    def _recursive_load(self, start: SecondsSinceUnixEpoch | None = None, end: SecondsSinceUnixEpoch | None = None) -> Generator[list[Document], None, None]:
+    def _recursive_load(self, start: SecondsSinceUnixEpoch | None = None, end: SecondsSinceUnixEpoch | None = None) -> Generator[list[Document]]:
         """Recursively load pages starting from root page ID."""
         if self.root_page_id is None or not self.recursive_index_enabled:
             raise RuntimeError("Recursive page lookup is not enabled")
@@ -626,7 +626,7 @@ class NotionConnector(LoadConnector, PollConnector, SlimConnectorWithPermSync):
         pages: list[NotionPage],
         slim_indexed_pages: set[str],
         callback: IndexingHeartbeatInterface | None = None,
-    ) -> Generator[SlimDocument, None, None]:
+    ) -> Generator[SlimDocument]:
         all_child_page_ids: list[str] = []
 
         for page in pages:

@@ -132,7 +132,7 @@ async def test_async_calls_keep_shared_nested_configuration(backend: str, method
     assert all(snapshot == {key: before[key] for key in ("stop", "response_format")} for snapshot in seen)
 
 
-@pytest.mark.parametrize("method", ["chat", "chat_streamly", "chat_with_tools", "chat_streamly_with_tools"])
+@pytest.mark.parametrize("method", ["chat", "chat_streamly"])
 def test_sync_calls_keep_shared_configuration(method: str) -> None:
     config = _config()
     if method == "chat_streamly":
@@ -148,7 +148,7 @@ def test_sync_calls_keep_shared_configuration(method: str) -> None:
 
     models = [SyncBase.__new__(SyncBase) for _ in range(2)]
     for model in models:
-        model.model_name, model.max_retries, model.max_rounds, model.tools = "fixture", 0, 1, []
+        model.model_name, model.max_retries = "fixture", 0
         model.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
 
     def invoke(model: Any) -> None:

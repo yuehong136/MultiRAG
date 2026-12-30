@@ -98,7 +98,7 @@ def _paginate_until_error(
     prev_num_objs: int,
     cursor_url_callback: Callable[[str | None, int], None],
     retrying: bool = False,
-) -> Generator[PullRequest | Issue, None, None]:
+) -> Generator[PullRequest | Issue]:
     num_objs = prev_num_objs
     pag_list = git_objs()
     nextUrl_key = get_nextUrl_key(pag_list)
@@ -150,7 +150,7 @@ def _get_batch_rate_limited(
     cursor_url_callback: Callable[[str | None, int], None],
     github_client: Github,
     attempt_num: int = 0,
-) -> Generator[PullRequest | Issue, None, None]:
+) -> Generator[PullRequest | Issue]:
     if attempt_num > _MAX_NUM_RATE_LIMIT_RETRIES:
         raise RuntimeError("Re-tried fetching batch too many times. Something is going wrong with fetching objects from Github")
     try:

@@ -464,11 +464,6 @@ def form_history(history, limit=-6):
     return context
 
 
-def analyze_task(chat_mdl, prompt, task_name, tools_description: list[dict], user_defined_prompts: dict = {}):
-    """同步版本 - 内部调用异步版本"""
-    return asyncio.run(analyze_task_async(chat_mdl, prompt, task_name, tools_description, user_defined_prompts))
-
-
 async def analyze_task_async(chat_mdl, prompt, task_name, tools_description: list[dict], user_defined_prompts: dict = {}):
     """异步版本 - 主要实现"""
     tools_desc = tool_schema(tools_description)
@@ -486,11 +481,6 @@ async def analyze_task_async(chat_mdl, prompt, task_name, tools_description: lis
     if kwd.find("**ERROR**") >= 0:
         return ""
     return kwd
-
-
-def next_step(chat_mdl, history: list, tools_description: list[dict], task_desc, user_defined_prompts: dict = {}):
-    """同步版本 - 内部调用异步版本"""
-    return asyncio.run(next_step_async(chat_mdl, history, tools_description, task_desc, user_defined_prompts))
 
 
 async def next_step_async(chat_mdl, history: list, tools_description: list[dict], task_desc, user_defined_prompts: dict = {}):
@@ -515,11 +505,6 @@ async def next_step_async(chat_mdl, history: list, tools_description: list[dict]
     tk_cnt = num_tokens_from_string(json_str)
     json_str = re.sub(r"^.*</think>", "", json_str, flags=re.DOTALL)
     return json_str, tk_cnt
-
-
-def reflect(chat_mdl, history: list[dict], tool_call_res: list[tuple], user_defined_prompts: dict = {}):
-    """同步版本 - 内部调用异步版本"""
-    return asyncio.run(reflect_async(chat_mdl, history, tool_call_res, user_defined_prompts))
 
 
 async def reflect_async(chat_mdl, history: list[dict], tool_call_res: list[tuple], user_defined_prompts: dict = {}):

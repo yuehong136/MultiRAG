@@ -24,7 +24,9 @@ Go Infinity 包通过 35 项顶层测试，包含实际记忆消息和标签改�
 `LIKE` / `NOT LIKE` 与显式 `ESCAPE` 解析；新增 7 项真实服务回归，覆盖匹配、
 取反、转义和非法表达式，不以导入或字符串版本比较代替存储操作。
 
-Python 继续支持 `>=3.12,<3.14`。移除未使用的 Linux TensorFlow 测试依赖；
+2026-12-30 起项目只支持 Python 3.13，NumPy 只固定 `2.1.3`；以下两版本记录是当时的验证。
+
+当时 Python 支持 `>=3.12,<3.14`。移除未使用的 Linux TensorFlow 测试依赖；
 NumPy 在 3.12 固定 `1.26.4`，在 3.13 固定 `2.1.3`，避免 3.13 无可用 1.26 wheel
 而退到不兼容的源码构建。其他包版本保持；3.13 的实际数值运行覆盖 Leiden、Numba JIT、
 scikit-learn、Torch、OpenCV、XGBoost 及 ONNX OCR 推理，不能仅凭锁文件声称兼容。

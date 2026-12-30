@@ -54,7 +54,7 @@ ENV PATH=/root/.local/bin:$PATH
 #安装python
 RUN mkdir -p /etc/uv && \
     echo 'python-install-mirror = "http://maven.datav.com/repository/static/indygreg/python-build-standalone/"' > /etc/uv/uv.toml && \
-    uv python install 3.12
+    uv python install 3.13
 
 # 使用mount绑定挂载模型文件并根据条件复制到目标位置
 RUN --mount=type=bind,from=infiniflow/ragflow_deps:latest,source=/huggingface.co,target=/huggingface.co \
@@ -103,7 +103,7 @@ COPY pyproject.toml uv.lock ./
 
 # https://github.com/astral-sh/uv/issues/10462
 # uv records index url into uv.lock but doesn't failover among multiple indexes
-RUN uv sync --python 3.12 --frozen --all-extras;
+RUN uv sync --frozen --all-extras;
 
 COPY .git /multirag/.git
 RUN version_info=$(git describe --tags --match=v* --first-parent --always); \

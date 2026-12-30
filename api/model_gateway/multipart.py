@@ -142,7 +142,7 @@ async def read_form(request: Request, limit: int, *, field_limit: int = 1 << 20)
     if declared.isdigit() and int(declared) > limit:
         raise errors.request_too_large(limit)
 
-    async def counted() -> AsyncGenerator[bytes, None]:
+    async def counted() -> AsyncGenerator[bytes]:
         received = 0
         async for chunk in request.stream():
             received += len(chunk)

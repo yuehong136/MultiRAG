@@ -484,7 +484,7 @@ class LLMBundle(LLM4Tenant):
             if self.langfuse:
                 generation.end()
 
-    def stream_transcription(self, audio: Any) -> Generator[dict[str, Any], None, None]:
+    def stream_transcription(self, audio: Any) -> Generator[dict[str, Any]]:
         """
         流式语音转文字。
         如果底层模型支持 stream_transcription，则使用流式模式；否则回退到非流式模式。
@@ -565,7 +565,7 @@ class LLMBundle(LLM4Tenant):
         parts = [text] if getattr(self.mdl, "reads_whole_text", False) else re.split(r"[，。/《》？；：！\n\r:;]+", text)
         return [part for part in parts if part.strip()]
 
-    def tts(self, text: str) -> Generator[bytes, None, None]:
+    def tts(self, text: str) -> Generator[bytes]:
         if self.langfuse:
             generation = self._start_langfuse_observation(as_type="generation", trace_context=self.trace_context, name="tts", input={"text": text})
 
@@ -688,13 +688,13 @@ class LLMBundle(LLM4Tenant):
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(coro)
+            return asyncio.run(coro)  # noqa: TID251 -- only where no loop is running
 
         result_queue: queue.Queue = queue.Queue()
 
         def runner() -> None:
             try:
-                result_queue.put((True, asyncio.run(coro)))
+                result_queue.put((True, asyncio.run(coro)))  # noqa: TID251 -- the thread owns its loop
             except Exception as e:
                 result_queue.put((False, e))
 

@@ -278,7 +278,6 @@ def openai_http_url(openai_route: tuple[Any, Any, SimpleNamespace, list[dict[str
     import uvicorn
 
     from tests.support.resource_journal import ResourceJournal
-    from tests.support.uvicorn_runtime import run_server
 
     client, _, _, _ = openai_route
     journal = ResourceJournal(request.node.nodeid)
@@ -296,7 +295,7 @@ def openai_http_url(openai_route: tuple[Any, Any, SimpleNamespace, list[dict[str
     else:
         raise RuntimeError("No registered OpenAI test listener available")
     server = uvicorn.Server(uvicorn.Config(client.app, lifespan="off", log_level="error", access_log=False, loop="asyncio"))
-    thread = threading.Thread(target=run_server, args=(server,), kwargs={"sockets": [listener]}, name=thread_name, daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, name=thread_name, daemon=True)
     try:
         thread.start()
         deadline = time.monotonic() + 15
