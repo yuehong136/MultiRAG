@@ -623,11 +623,10 @@ def test_direct_completion_uses_registered_default_model_id(monkeypatch: pytest.
     assert dialog.llm_id == dialog.tenant_llm_id == model_id
 
 
-def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
+def test_related_questions_uses_search_chat_config(monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession) -> None:
     monkeypatch.setattr(chat_api.UserTenantService, "get_membership", lambda *_a, **_kw: Obj(role="owner"))
     monkeypatch.setattr(chat_api.TenantService, "get_or_none", lambda *_a, **_kw: Obj(id="tenant-1", status="1"))
-    """直调式：AsyncSession 化后 db 走 run_sync facade，桩收到的是 facade 同步 session。"""
-    captured = {}
+    captured: dict[str, Any] = {}
     model_id = "5" * 32
     monkeypatch.setattr(
         chat_api.SearchService,
@@ -641,7 +640,7 @@ def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
         },
     )
 
-    def fake_get_model_config(db, tenant_id, model_type, model_name):
+    def fake_get_model_config(db: Session, tenant_id: str, model_type: str, model_name: str) -> dict[str, str]:
         captured["model_lookup"] = (db, tenant_id, model_type, model_name)
         return {"id": model_id}
 
@@ -650,11 +649,11 @@ def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
     monkeypatch.setattr(chat_api, "load_prompt", lambda name: f"prompt:{name}")
 
     class FakeLLMBundle:
-        def __init__(self, db, tenant_id, config):
+        def __init__(self, db: Session, tenant_id: str, config: dict[str, Any]) -> None:
             self.db = db
             captured["bundle"] = (db, tenant_id, config)
 
-        async def async_chat(self, prompt, messages, gen_conf):
+        async def async_chat(self, prompt: str, messages: list[dict[str, Any]], gen_conf: dict[str, Any]) -> str:
             captured["chat"] = (prompt, messages, gen_conf)
             return "1. first term\n2. second term\nnot numbered"
 
@@ -673,7 +672,7 @@ def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
     assert captured["bundle"][1:] == ("tenant-1", {"id": model_id})
     assert captured["chat"][0] == "prompt:related_question"
     assert captured["chat"][1][0]["content"] == "\nKeywords: hybrid search\nRelated search terms:\n    "
-    assert captured["chat"][2] == {"temperature": 0.4}
+    assert captured["chat"][2] == {"temperature": 0.4, "top_p": 0.3, "frequency_penalty": 0.7, "presence_penalty": 0.4}
     assert body["data"] == ["first term", "second term"]
 
 
