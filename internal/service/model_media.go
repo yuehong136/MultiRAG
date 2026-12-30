@@ -136,7 +136,7 @@ func (m *ModelProviderService) AudioSpeech(ctx context.Context, provider, instan
 	}
 	wantedFormat := cfg.Format
 	if wantedFormat == "" && len(cfg.Params) > 0 {
-		wantedFormat, err = models.SpeechFormat(&cfg)
+		wantedFormat, err = models.RequestedSpeechFormat(&cfg)
 		if err != nil {
 			return nil, common.CodeBadRequest, err
 		}
@@ -303,7 +303,7 @@ func (m *ModelProviderService) AudioSpeechStream(ctx context.Context, provider, 
 	}
 	size, format := 0, cfg.Format
 	if format == "" && len(cfg.Params) > 0 {
-		format, err = models.SpeechFormat(&cfg)
+		format, err = models.RequestedSpeechFormat(&cfg)
 		if err != nil {
 			return common.CodeBadRequest, err
 		}

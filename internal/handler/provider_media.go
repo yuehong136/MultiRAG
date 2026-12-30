@@ -79,6 +79,7 @@ func writeMediaEvent(c *gin.Context, event string, data any) error {
 func mediaStream(c *gin.Context, run func(func(any) error) (common.ErrorCode, error)) {
 	disableWriteDeadlineForSSE(c)
 	c.Header("Content-Type", "text/event-stream")
+	c.Header("X-Accel-Buffering", "no")
 	c.Header("Cache-Control", "no-cache")
 	c.Writer.WriteHeader(http.StatusOK)
 	code, err := run(func(data any) error { return writeMediaEvent(c, "message", data) })

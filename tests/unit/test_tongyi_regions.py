@@ -138,3 +138,97 @@ async def test_ocr_probe_cancellation_drains_blocking_parse_before_closing(monke
     with pytest.raises(asyncio.CancelledError):
         await task
     assert events == ["parsed", "closed"]
+
+
+def _voice_sample(rate: int = 24000) -> bytes:
+    import io
+    import wave
+
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as stream:
+        stream.setparams((1, 2, rate, 0, "NONE", ""))
+        stream.writeframes(bytes(rate // 2))
+    return audio.getvalue()
+
+
+def _voice_response(data: bytes, status: int = 200) -> Any:
+    import io
+
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    response.raw = io.BytesIO(data)
+    response.headers["Content-Type"] = "audio/wav"
+    return response
+
+
+@pytest.mark.parametrize("region,rate", [("cn", 24000), ("intl", 16000)])
+def test_native_speech_uses_its_region_and_separate_download(monkeypatch: pytest.MonkeyPatch, region: str, rate: int) -> None:
+    import io
+
+    import av
+
+    from common import model_http
+    from core.llm import TTSModel
+
+    def post(url: str, **options: Any) -> Any:
+        assert url == TONGYI_URLS[region].removesuffix("/compatible-mode/v1") + "/api/v1/services/aigc/multimodal-generation/generation"
+        assert options["headers"]["Authorization"] == "Bearer controlled"
+        assert options["json"] == {"model": "qwen3-tts-instruct-flash", "input": {"voice": "Cherry", "text": "Hello"}}
+        return _voice_response(b'{"output":{"audio":{"url":"https://file.invalid/audio?sig=private"}}}')
+
+    def get(url: str, **options: Any) -> Any:
+        assert url == "https://file.invalid/audio?sig=private" and "headers" not in options and "auth" not in options
+        return _voice_response(_voice_sample(rate))
+
+    monkeypatch.setattr(model_http, "post", post)
+    monkeypatch.setattr(model_http, "get", get)
+    model = TTSModel["Tongyi-Qianwen"]("controlled", "qwen3-tts-instruct-flash", TONGYI_URLS[region])
+    speech, tokens = list(model.tts("Hello"))
+    assert type(tokens) is int and tokens > 0
+    with av.open(io.BytesIO(speech), format="mp3") as playable:
+        assert next(playable.decode(audio=0)).sample_rate == 24000
+
+
+@pytest.mark.parametrize("scenario", ["upstream", "envelope", "invalid", "missing", "redirect", "download", "empty", "truncated", "oversized", "timeout", "mime"])
+def test_qwen_speech_never_emits_error_pages_or_url_details(monkeypatch: pytest.MonkeyPatch, scenario: str) -> None:
+    import requests
+
+    from common import model_http
+
+    def post(_url: str, **_options: Any) -> Any:
+        if scenario == "upstream":
+            return _voice_response(b"controlled", 403)
+        if scenario == "envelope":
+            return _voice_response(b'{"code":"private","message":"controlled"}')
+        if scenario == "invalid":
+            return _voice_response(b"private")
+        if scenario == "missing":
+            return _voice_response(b'{"output":{"audio":{}}}')
+        return _voice_response(b'{"output":{"audio":{"url":"https://file.invalid/audio?sig=private"}}}')
+
+    def get(_url: str, **_options: Any) -> Any:
+        assert scenario not in {"upstream", "envelope", "invalid", "missing"}
+        if scenario == "timeout":
+            raise requests.Timeout("https://file.invalid/audio?sig=private")
+        data = {"empty": b"", "truncated": _voice_sample()[:-1]}.get(scenario, _voice_sample())
+        response = _voice_response(data, {"redirect": 302, "download": 503}.get(scenario, 200))
+        if scenario == "oversized":
+            response.headers["Content-Length"] = str(20 * 1024 * 1024 + 1)
+        if scenario == "mime":
+            response.headers["Content-Type"] = "text/html"
+        return response
+
+    monkeypatch.setattr(model_http, "post", post)
+    monkeypatch.setattr(model_http, "get", get)
+    model = QwenTTS("controlled", "qwen3-tts-flash", TONGYI_URLS["cn"])
+    with pytest.raises(ValueError, match="Qwen speech") as raised:
+        next(model.tts("Hello"))
+    assert all(part not in str(raised.value) for part in ("controlled", "private", "file.invalid"))
+
+
+@pytest.mark.parametrize("model", ["qwen-tts-flash", "qwen3-tts-flash-realtime", "qwen3-tts-vc-2026-01-22", "qwen3-tts-vd-2026-01-26"])
+def test_incompatible_speech_requires_an_explicit_new_model(model: str) -> None:
+    with pytest.raises(ValueError, match="Select a supported"):
+        next(QwenTTS("controlled", model).tts("Hello"))

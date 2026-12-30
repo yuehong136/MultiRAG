@@ -330,3 +330,72 @@ def test_mistral_voice_rotation_is_bound_to_owner_and_endpoint(http: tuple[Any, 
         with Session(engine) as reader:
             assert reader.scalars(select(TenantModelInstance.api_key)).one() == "alternate-key"
         assert len(calls) == 4 and current not in caplog.text and voice not in caplog.text
+
+
+def test_tongyi_native_speech_probes_and_plays_through_saved_instance(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    import io
+    import wave
+
+    import av
+
+    from api.db.services import provider_verification
+    from tests.support.provider_instances import REAL_VERIFY_MODEL
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wave_file:
+        wave_file.setparams((1, 2, 24000, 0, "NONE", ""))
+        wave_file.writeframes(bytes(9600))
+    sample = output.getvalue()
+    credentials, signature = "controlled-voice-credential", "private-download-signature"
+    requests: list[dict[str, Any]] = []
+    downloads: list[tuple[str, str | None, str | None]] = []
+
+    class Audio(BaseHTTPRequestHandler):
+        def log_message(self, _format: str, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            downloads.append((self.path, self.headers.get("Authorization"), self.headers.get("Cookie")))
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.end_headers()
+            self.wfile.write(sample)
+
+    class Supplier(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            valid = self.path == "/speech/api/v1/services/aigc/multimodal-generation/generation" and self.headers.get("Authorization") == f"Bearer {credentials}"
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200 if valid else 400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Set-Cookie", "service=private")
+            self.end_headers()
+            self.wfile.write(json.dumps({"output": {"audio": {"url": f"{files}/audio.wav?sig={signature}"}}}).encode())
+
+    with registered_provider(Audio, "tongyi-download") as files, registered_provider(Supplier, "tongyi-native") as endpoint:
+        base = endpoint + "/speech/api/v1"
+        path = "/api/v1/providers/Tongyi-Qianwen"
+        name = "qwen3-tts-flash"
+        candidate = {"base_url": base, "api_key": credentials, "region": "intl", "model_ids": [name]}
+        response = client.post(path + "/instances", json={**candidate, "instance_name": "native"})
+        assert response.status_code == 200 and response.json()["data"]["has_api_key"] is True, response.status_code
+        assert credentials not in response.text and signature not in response.text
+        assert requests == [{"model": name, "input": {"text": "Connection test", "voice": "Cherry"}}]
+        with Session(engine) as reader:
+            stored = reader.scalars(select(TenantModelInstance)).one()
+            assert stored.base_url == base and stored.region == "intl"
+            model = reader.scalars(select(TenantModel)).one()
+            assert model.model_name == name
+            with pytest.raises(LookupError):
+                get_model_config_by_id(reader, model.id, tenant_id="other", model_type="tts")
+            speech = TenantLLMService.model_instance(reader, owner, get_model_config_by_id(reader, model.id, tenant_id=owner, model_type="tts"))
+        audio, tokens = list(speech.tts("Read **this**", voice="Serena", language_type="English"))
+        assert isinstance(tokens, int) and tokens > 0
+        with av.open(io.BytesIO(audio), format="mp3") as container:
+            assert next(container.decode(audio=0)).samples > 0
+        assert requests[-1] == {"model": name, "input": {"text": "Read this", "voice": "Serena", "language_type": "English"}}
+        assert len(requests) == 2
+        assert downloads == [(f"/audio.wav?sig={signature}", None, None)] * 2
+        assert credentials not in caplog.text and signature not in caplog.text
