@@ -238,7 +238,6 @@ def test_ordinary_search_excludes_even_enabled_compiler_rows_before_ranking(sear
     versions = [{**source, "id": uuid4().hex, "compile_kwd": kind} for kind in ("wiki_page", "wiki_page_draft", "tree")]
     env["journal"].event("reserve-compiled-rows", collection=collection, ids=[row["id"] for row in versions])
     assert settings.docStoreConn.insert(versions, collection, dataset) == []
-    reader.flush(collection, timeout=60)
     assert len(reader.query(collection, filter="compile_kwd is not null", output_fields=["id"], consistency_level="Strong")) == len(versions)
     for mode in ("dense", "sparse", None):
         assert recall("availability dataset regression", mode) == {source["id"]}

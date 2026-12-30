@@ -115,7 +115,7 @@ def test_independent_api_processes_share_configured_jwt_and_session_cookie(tmp_p
                     response = requests.get(base + "/api/v1/system/ping", timeout=2)
                     assert response.status_code == 200
                     break
-                except requests.ConnectionError:
+                except (requests.ConnectionError, requests.Timeout):  # The first request may wait for a cold application.
                     assert time.monotonic() < deadline, "owned API listener never became ready"
                     time.sleep(0.05)
         for issuer, verifier in [(0, 1), (1, 0)]:

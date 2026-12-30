@@ -23,7 +23,7 @@ from api.db import db_models
 from api.db.db_models import APIToken, Base, Knowledgebase, Tenant, User, UserTenant, get_async_db
 from common import resources, settings
 from common.config_utils import CONFIGS
-from tests.support.database import _pg_url
+from tests.support.database import _pg_url, create_model_database
 from tests.support.resource_journal import ResourceJournal
 from tests.support.runtime_upload import read_object
 
@@ -51,12 +51,9 @@ def rest_documents(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
             assert remaining == 0
 
         cleanup.callback(drop_database)
-        with admin.connect() as conn:
-            conn.execute(sa.text(f'CREATE DATABASE "{database}"'))
+        create_model_database(admin, database)
         engine = sa.create_engine(_pg_url(database))
         cleanup.callback(engine.dispose)
-        with engine.begin() as conn:
-            conn.execute(sa.text("CREATE SCHEMA usr_ai"))
 
         def register_insert(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
             if context.isinsert:
@@ -65,7 +62,6 @@ def rest_documents(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
         sa.event.listen(engine, "before_cursor_execute", register_insert)
         cleanup.callback(sa.event.remove, engine, "before_cursor_execute", register_insert)
-        Base.metadata.create_all(engine)
         # Real service resources are borrowed; only our bucket/collection/queue are owned.
         from common.bootstrap import ensure_initialized
 

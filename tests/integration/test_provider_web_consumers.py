@@ -432,12 +432,12 @@ def provider_form_http() -> Iterator[tuple[str, list[dict[str, Any]]]]:
             self.wfile.write(raw)
 
     with ExitStack() as cleanup:
-        address = ("127.0.0.1", 30000 + int(uuid4().hex[:4], 16) % 20000)
-        journal.event("reserve-listener", address=list(address))
-        server = ThreadingHTTPServer(address, Provider, bind_and_activate=False)
+        journal.event("reserve-listener", address=["127.0.0.1", 0])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Provider, bind_and_activate=False)
         cleanup.callback(server.server_close)
         server.server_bind()
         server.server_activate()
+        address = ("127.0.0.1", server.server_port)
         thread = threading.Thread(target=server.serve_forever, name="provider-form-sdk")
         journal.event("reserve-thread", name=thread.name, address=list(address))
         thread.start()

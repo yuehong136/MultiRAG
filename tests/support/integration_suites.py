@@ -33,6 +33,7 @@ DATABASE_TESTS = frozenset(
         "test_channel_identity_resolution.py",
         "test_channel_interaction_repository.py",
         "test_common_service_crud.py",
+        "test_database_templates.py",
         "test_db_bootstrap.py",
         "test_dataset_completion_times.py",
         "test_langfuse_indexes.py",
@@ -160,6 +161,10 @@ ISOLATED_STORAGE_TESTS = frozenset(
         "test_pipeline_vectors.py",
         "test_worker_document_features.py",
         "test_document_parse_retirement.py",
+        "test_document_parser_concurrency.py",
+        "test_document_parser_metadata.py",
+        "test_document_parser_recovery.py",
+        "test_document_parser_requests.py",
         "test_document_parser_update.py",
         "test_source_chunk_writes.py",
         "test_document_status.py",
@@ -286,6 +291,10 @@ def suite_paths(suite: str) -> list[Path]:
     if suite == "core":
         return [path for path in files if path.name not in INFINITY_TESTS and path.name not in ELASTICSEARCH_TESTS and not path.name.startswith("test_serenedb_")]
     return files
+
+
+# These build the Go CLI. The CI shard that holds one prepares Go and the native library.
+GO_TOOLCHAIN_TESTS = frozenset({"test_skill_core.py"})
 
 
 def required_services(paths: list[Path]) -> set[str]:

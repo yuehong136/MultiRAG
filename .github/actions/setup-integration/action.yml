@@ -65,9 +65,12 @@ runs:
         done
         docker logs --tail 100 ci-milvus
         exit 1
+    - id: playwright
+      shell: bash
+      run: uv run --no-sync python -c 'from importlib.metadata import version; print("version=" + version("playwright"))' >> "$GITHUB_OUTPUT"
     - uses: actions/cache@v4
       with:
         path: ~/.cache/ms-playwright
-        key: chromium-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+        key: chromium-${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
     - shell: bash
       run: uv run --no-sync playwright install chromium --with-deps

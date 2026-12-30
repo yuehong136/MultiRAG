@@ -5,7 +5,6 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
-from uuid import uuid4
 
 import pytest
 
@@ -18,9 +17,8 @@ from tests.support.teams_onedrive_fakes import CREDS
 @pytest.mark.parametrize("phase", ["body", "headers", "token-discovery", "token-exchange"])
 def test_body_slow_drip_observes_absolute_guard(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, event: str, phase: str) -> None:
     journal = ResourceJournal(request.node.nodeid)
-    port = 20000 + int(uuid4().hex[:4], 16) % 30000
     thread_name = "graph-drip-" + journal.run_id
-    journal.event("reserve-listener-thread", host="127.0.0.1", port=port, thread=thread_name, watchdog="microsoft-graph-request-guard")
+    journal.event("reserve-listener-thread", host="127.0.0.1", port=0, thread=thread_name, watchdog="microsoft-graph-request-guard")
     cancelled = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -47,7 +45,8 @@ def test_body_slow_drip_observes_absolute_guard(monkeypatch: pytest.MonkeyPatch,
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
-    server = HTTPServer(("127.0.0.1", port), Handler)
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_port
     thread = threading.Thread(target=server.handle_request, name=thread_name)
     original = module._send_request
     monkeypatch.setattr(module, "_send_request", lambda session, method, url, **kwargs: original(session, method, f"http://127.0.0.1:{port}/drip", **kwargs))

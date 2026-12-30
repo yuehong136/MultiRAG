@@ -98,7 +98,6 @@ def embedding_api(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatc
                 for i, identifier in enumerate(chunk_ids)
             ],
         )
-        reader.flush(collection, timeout=60)
         assert settings.docStoreConn.db_type() == "milvus"
         env.update(embedding_state=state, model_ids=models, collection=collection, reader=reader, chunk_ids=chunk_ids)
         yield env

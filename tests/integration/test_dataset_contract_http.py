@@ -1018,8 +1018,6 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
             reader.create_collection(collection, schema=schema, index_params=indexes, consistency_level="Strong")
         for i, dataset in enumerate(targets):
             reader.insert(collections[i], [{"pk": dataset, "kb_id": dataset, "doc_id": env["documents"][i], "vector": [0.25, 0.75]}])
-        for collection in collections:
-            reader.flush(collection)
         before = sql_state(env)
         for ids in [[targets[2], targets[0]], [targets[0], targets[2]], [targets[0], "nonexistent"]]:
             response = request_api(env, "DELETE", "/datasets", credential=env["keys"][0], payload={"ids": ids})

@@ -85,6 +85,89 @@ def light_process() -> Iterator[None]:
         gc.unfreeze()
 
 
+# One prepared database per server and set of models, while database_templates() is active.
+_templates: dict[tuple[str, frozenset[str]], tuple[str, ResourceJournal]] | None = None
+
+
+def _bootstrap(name: str) -> None:
+    """Create the model tables and stamp the head revision, like a fresh installation."""
+    from alembic import command
+
+    from api.db.db_models import Base
+
+    engine = sa.create_engine(_pg_url(name), poolclass=sa.NullPool)
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE SCHEMA usr_ai"))
+    Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        cfg = _alembic_config()
+        cfg.attributes["connection"] = connection
+        command.stamp(cfg, "head")
+
+
+def _drop_database(admin: sa.Engine, name: str) -> None:
+    with admin.connect() as connection:
+        connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        assert connection.scalar(sa.text("SELECT count(*) FROM pg_database WHERE datname=:name"), {"name": name}) == 0
+
+
+def _drop_template(name: str, journal: ResourceJournal) -> None:
+    _drop_database(sa.create_engine(_pg_url(CONFIGS["postgresql"]["dbname"]), isolation_level="AUTOCOMMIT", poolclass=sa.NullPool), name)
+    journal.event("database-cleanup-readback", database=name, absent=True)
+
+
+def _template(admin: sa.Engine) -> str | None:
+    if _templates is None:
+        return None
+    from api.db.db_models import Base
+
+    # A test may register further models; they must not be missing from its database.
+    key = (admin.url.render_as_string(hide_password=True), frozenset(Base.metadata.tables))
+    if key not in _templates:
+        name = f"multirag_test_template_{uuid4().hex[:12]}"
+        journal = ResourceJournal("database_template")
+        journal.event("reserve-database", database=name, host=admin.url.host, port=admin.url.port, role=admin.url.username)
+        with admin.connect() as connection:
+            connection.execute(sa.text(f'CREATE DATABASE "{name}"'))
+        try:
+            _bootstrap(name)
+            with admin.connect() as connection:
+                # PostgreSQL refuses to copy a database that somebody is connected to.
+                connection.execute(sa.text(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false'))
+        except BaseException:
+            _drop_database(admin, name)
+            raise
+        _templates[key] = name, journal
+    return _templates[key][0]
+
+
+def create_model_database(admin: sa.Engine, name: str) -> None:
+    """Create a database with the tables of the models, stamped at the head revision."""
+    template = _template(admin)
+    with admin.connect() as connection:
+        connection.execute(sa.text(f'CREATE DATABASE "{name}"' + (f' TEMPLATE "{template}"' if template else "")))
+    if template is None:
+        _bootstrap(name)
+
+
+@contextmanager
+def database_templates() -> Iterator[None]:
+    """Create model databases inside this block as copies of one that is built once.
+
+    Building the tables takes seconds and most tests need a database of their own.
+    """
+    global _templates
+    assert _templates is None, "Database templates are active already"
+    _templates = {}
+    try:
+        yield
+    finally:
+        created, _templates = list(_templates.values()), None
+        with ExitStack() as cleanup:  # One failure must not leave the others behind.
+            for name, journal in created:
+                cleanup.callback(_drop_template, name, journal)
+
+
 @contextmanager
 def scratch_database(evidence: Path, *, bootstrap: bool = True) -> Iterator[sa.Engine]:
     """Optionally bootstrap and always drop the exact owned DB."""
@@ -130,7 +213,10 @@ def scratch_database(evidence: Path, *, bootstrap: bool = True) -> Iterator[sa.E
         with admin.connect() as connection:
             identity = connection.execute(sa.text("SELECT current_database(), current_user, inet_server_addr()::text, inet_server_port()")).one()
             journal.event("database-endpoint", database=name, admin_database=identity[0], role=identity[1], address=identity[2], port=identity[3])
-            connection.execute(sa.text(f'CREATE DATABASE "{name}"'))
+            if not bootstrap:
+                connection.execute(sa.text(f'CREATE DATABASE "{name}"'))
+        if bootstrap:
+            create_model_database(admin, name)
         manifest["created"] = True
         save()
         engine = sa.create_engine(_pg_url(name))
@@ -139,18 +225,6 @@ def scratch_database(evidence: Path, *, bootstrap: bool = True) -> Iterator[sa.E
             identity = reader.execute(sa.text("SELECT current_database(), current_user, inet_server_addr()::text, inet_server_port()")).one()
             assert identity[0] == name
             journal.event("database-created-readback", database=identity[0], role=identity[1], address=identity[2], port=identity[3])
-        if bootstrap:
-            from alembic import command
-
-            from api.db.db_models import Base
-
-            with engine.begin() as connection:
-                connection.execute(sa.text("CREATE SCHEMA usr_ai"))
-            Base.metadata.create_all(engine)
-            with engine.begin() as connection:
-                cfg = _alembic_config()
-                cfg.attributes["connection"] = connection
-                command.stamp(cfg, "head")
         yield engine
 
 

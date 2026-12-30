@@ -21,6 +21,11 @@ runs:
         version: '0.13.10'
         enable-cache: true
         cache-dependency-glob: uv.lock
+        # Holds the packages built from source; wheels come from PyPI as fast as from
+        # the cache. Without a suffix lint, which builds nothing, saves an empty cache
+        # under the same key first. Pull requests read the cache of main.
+        cache-suffix: runtime
+        save-cache: ${{ github.ref == 'refs/heads/main' }}
     - shell: bash
       env:
         INCLUDE_EVAL: ${{ inputs.eval }}
@@ -28,12 +33,7 @@ runs:
         set -euo pipefail
         groups=(--group dev)
         if [[ "$INCLUDE_EVAL" == true ]]; then groups+=(--group eval); fi
-        for attempt in 1 2 3; do
-          if uv sync "${groups[@]}" --frozen; then exit 0; fi
-          echo "Dependency sync failed (attempt $attempt)" >&2
-          sleep 15
-        done
-        exit 1
+        python scripts/ci_python_env.py "${groups[@]}"
     # Test collection can import the tokenizer before the first test and while
     # outbound network access is already restricted.
     - if: inputs.assets == 'true' || inputs.tokenizer == 'true'

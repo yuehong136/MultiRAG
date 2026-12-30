@@ -1,12 +1,32 @@
 name: Go and real native tokenizer
 description: Prepare the pinned Go/CMake toolchain, native library and real dictionaries.
+inputs:
+  cache:
+    required: true
+    description: Go build cache to restore; the job saves it again on main
+outputs:
+  cache-key:
+    description: Key to save the Go build cache under
+    value: ${{ steps.go-cache.outputs.cache-primary-key }}
+  cache-hit:
+    description: Whether this exact cache exists already
+    value: ${{ steps.go-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
+    # setup-go would save one cache for all jobs, from whichever finishes first.
     - uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
-        cache-dependency-path: go.sum
+        cache: false
+    - id: go-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-
     - shell: bash
       run: |
         set -euo pipefail
