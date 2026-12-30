@@ -9,10 +9,18 @@ import (
 )
 
 func TestAgenticDepthAndRouting(t *testing.T) {
-	for i, d := range []struct{ n, r, p, s, tools int }{{1, 1, 1, 30, 1}, {3, 3, 1, 60, 1}, {4, 3, 2, 100, 3}, {6, 4, 3, 150, 6}} {
+	for i, d := range []struct{ n, r, p, s, tools int }{{1, 1, 1, 30, 1}, {3, 3, 1, 60, 1}, {4, 3, 2, 100, 3}, {6, 4, 3, 150, 7}} {
 		m, err := ModeFor(i + 1)
 		if err != nil || m.Claims != d.n || m.Cycles != d.r || m.Parallel != d.p || m.Timeout != time.Duration(d.s)*time.Second || len(m.Tools) != d.tools {
 			t.Fatal(m, err)
+		}
+	}
+	for depth := 1; depth <= 4; depth++ {
+		mode, err := ModeFor(depth)
+		runner := run{mode: mode}
+		method := runner.defaultClaim(route{Hint: "wiki"}).Method
+		if err != nil || (depth == 4 && method != Wiki) || (depth < 4 && method != Hybrid) {
+			t.Fatalf("wiki routing depth %d: %q %v", depth, method, err)
 		}
 	}
 	for _, n := range []int{-1, 0, 5} {

@@ -111,6 +111,14 @@ func (s *ChatPipelineService) agenticSearch(ctx context.Context, actor string, r
 			if err := scope.Recheck(ctx, dao.DB, actor, scope.Documents); err != nil {
 				return nil, err
 			}
+			if len(req.Filter) == 0 && claim.Method == agenticrag.Wiki {
+				passages, err := s.researchWiki(ctx, actor, scope, query, terms, min(8, *req.Size))
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, passages...)
+				continue
+			}
 			if len(req.Filter) == 0 && (claim.Method == agenticrag.Ontology || claim.Method == agenticrag.Mindmap) {
 				passages, err := agenticrag.Navigate(ctx, dao.DB, s.chunks.docEngine, actor, scope, claim.Method, query, min(8, *req.Size), research.Complete)
 				if err != nil {

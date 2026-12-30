@@ -15,7 +15,7 @@ type Claim struct {
 }
 
 func (r *run) defaultClaim(route route) Claim {
-	method := map[string]string{"toc": Tree, "page_index": Tree, "graph": Ontology, "mindmap": Mindmap}[route.Hint]
+	method := map[string]string{"toc": Tree, "page_index": Tree, "graph": Ontology, "mindmap": Mindmap, "wiki": Wiki}[route.Hint]
 	if !slices.Contains(r.mode.Tools, method) {
 		method = Hybrid
 	}

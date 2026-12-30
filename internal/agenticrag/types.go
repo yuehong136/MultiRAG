@@ -20,6 +20,7 @@ const (
 	Tree     = "dataset_navigation_by_tree"
 	Ontology = "ontology_navigate"
 	Mindmap  = "mindmap_navigate"
+	Wiki     = "wiki_query"
 )
 
 var ErrAccess = errors.New("research source unavailable")

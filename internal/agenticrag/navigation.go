@@ -205,6 +205,35 @@ func Navigate(ctx context.Context, db *gorm.DB, store engine.DocEngine, actor st
 	if err != nil {
 		return nil, err
 	}
+	refs := make([]SourceReference, 0, len(selected))
+	for _, i := range selected {
+		refs = append(refs, SourceReference{Documents: rows[i].Sources, Chunks: rows[i].Chunks})
+	}
+	return ReadPublishedSources(ctx, db, store, actor, scope, revision, refs, limit)
+}
+
+// SourceReference names original passages. It never carries generated text.
+type SourceReference struct {
+	Documents []string
+	Chunks    []string
+}
+
+// ReadPublishedSources fences both sides of the engine read by membership and
+// publication revision. Never turn an empty allowlist into an unfiltered query.
+func ReadPublishedSources(ctx context.Context, db *gorm.DB, store engine.DocEngine, actor string, scope Scope, revision int64, refs []SourceReference, limit int) ([]Passage, error) {
+	if len(refs) == 0 {
+		return nil, ctx.Err()
+	}
+	if scope.KB == nil || store == nil || revision <= 0 || limit < 1 || limit > 8 {
+		return nil, ErrAccess
+	}
+	var docs []string
+	for _, ref := range refs {
+		if len(ref.Documents) == 0 || len(ref.Chunks) == 0 || slices.Contains(ref.Documents, "") || slices.Contains(ref.Chunks, "") {
+			return nil, ErrAccess
+		}
+		docs = append(docs, ref.Documents...)
+	}
 	if err := CheckPublication(ctx, db, scope, revision); err != nil {
 		return nil, err
 	}
@@ -217,10 +246,9 @@ func Navigate(ctx context.Context, db *gorm.DB, store engine.DocEngine, actor st
 	}
 	var out []Passage
 	seen := map[sourceKey]bool{}
-	for _, i := range selected {
-		row := rows[i]
+	for _, row := range refs {
 		ids := row.Chunks[:min(64, len(row.Chunks))]
-		result, err := store.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{scope.KB.ID}, Limit: len(ids), SelectFields: []string{"id", "kb_id", "doc_id", "docnm_kwd", "position_int", "content_with_weight", "img_id", "available_int", "compile_kwd", "knowledge_graph_kwd", "raptor_kwd"}, Filter: map[string]any{"id": ids, "doc_id": row.Sources, "available_int": 1, "must_not": map[string]any{"exists": "compile_kwd"}}})
+		result, err := store.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{scope.KB.ID}, Limit: len(ids), SelectFields: []string{"id", "kb_id", "doc_id", "docnm_kwd", "position_int", "content_with_weight", "img_id", "available_int", "compile_kwd", "knowledge_graph_kwd", "raptor_kwd"}, Filter: map[string]any{"id": ids, "doc_id": row.Documents, "available_int": 1, "must_not": map[string]any{"exists": "compile_kwd"}}})
 		if err != nil {
 			return nil, err
 		}
@@ -232,20 +260,20 @@ func Navigate(ctx context.Context, db *gorm.DB, store engine.DocEngine, actor st
 			if id == "" {
 				id = scalar(chunk["chunk_id"])
 			}
-			if !slices.Contains(ids, id) || !slices.Contains(row.Sources, doc) || scalar(chunk["kb_id"]) != scope.KB.ID {
+			if !slices.Contains(ids, id) || !slices.Contains(row.Documents, doc) || scalar(chunk["kb_id"]) != scope.KB.ID {
 				return nil, ErrAccess
 			}
 			text := scalar(chunk["content_with_weight"])
 			if strings.TrimSpace(text) == "" || fmt.Sprint(chunk["available_int"]) != "1" || scalar(chunk["compile_kwd"]) != "" || scalar(chunk["knowledge_graph_kwd"]) != "" || scalar(chunk["raptor_kwd"]) != "" {
 				continue
 			}
-			key := sourceKey{row.Tenant, row.Dataset, doc, id}
+			key := sourceKey{scope.KB.TenantID, scope.KB.ID, doc, id}
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			chunk["chunk_id"], chunk["kb_id"], chunk["doc_id"] = id, row.Dataset, doc
-			out = append(out, Passage{Tenant: row.Tenant, Dataset: row.Dataset, Document: doc, ID: id, Text: text, Data: chunk, Revision: revision})
+			chunk["chunk_id"], chunk["kb_id"], chunk["doc_id"] = id, scope.KB.ID, doc
+			out = append(out, Passage{Tenant: scope.KB.TenantID, Dataset: scope.KB.ID, Document: doc, ID: id, Text: text, Data: chunk, Revision: revision})
 			if len(out) >= limit {
 				break
 			}

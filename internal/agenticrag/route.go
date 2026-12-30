@@ -28,7 +28,7 @@ func ModeFor(depth int) (Mode, error) {
 	case 3:
 		return Mode{4, 3, 2, 2, .65, .30, 100 * time.Second, append(tools, Tree, Ontology)}, nil
 	case 4:
-		return Mode{6, 4, 2, 3, .55, .20, 150 * time.Second, append(tools, Tree, Ontology, Mindmap, Dense, Sparse)}, nil
+		return Mode{6, 4, 2, 3, .55, .20, 150 * time.Second, append(tools, Tree, Ontology, Mindmap, Wiki, Dense, Sparse)}, nil
 	default:
 		return Mode{}, errors.New("invalid research depth")
 	}

@@ -84,6 +84,7 @@ func TestAgenticSearchLive(t *testing.T) {
 	owner := strings.ToLower(f.Prefix) + "rag"
 	active := "1"
 	var embeds, answers atomic.Int32
+	var wikiHint atomic.Bool
 	peer := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer local-only" {
 			t.Error("unauthorized model")
@@ -118,6 +119,9 @@ func TestAgenticSearchLive(t *testing.T) {
 		switch {
 		case strings.Contains(input, "Classify this question"):
 			output = `{"question_type":"factual","suggests_compilation":"mindmap"}`
+			if wikiHint.Load() {
+				output = `{"question_type":"factual","suggests_compilation":"wiki"}`
+			}
 		case strings.Contains(input, "Select relevant candidates"):
 			output = `{"indices":[0]}`
 		case strings.Contains(input, "Check every claim"):
@@ -207,7 +211,14 @@ func TestAgenticSearchLive(t *testing.T) {
 		if kind == "mindmap" {
 			variant = "mindmap"
 		}
-		products = append(products, map[string]any{"tenant_id": owner, "kb_id": "kb", "doc_id": "kb", "id": kind, "scope_kwd": "dataset", "available_int": 1, "kc_merged": 1, "compilation_template_kind_kwd": kind, "compile_kwd": variant, "compilation_template_ids": []string{"template"}, "source_doc_ids": []string{"doc"}, "source_chunk_ids": []string{"original", "disabled", "compiled", "missing"}, "kc_name": "Atlas", "content_with_weight": "generated summary"})
+		products = append(products, map[string]any{"tenant_id": owner, "kb_id": "kb", "doc_id": "kb", "id": fmt.Sprintf("%064x", len(products)+1), "scope_kwd": "dataset", "available_int": 1, "kc_merged": 1, "compilation_template_kind_kwd": kind, "compile_kwd": variant, "compilation_template_ids": []string{"template"}, "source_doc_ids": []string{"doc"}, "source_chunk_ids": []string{"original", "disabled", "compiled", "missing"}, "kc_name": "Atlas", "content_with_weight": "generated summary"})
+	}
+	for i, kind := range []string{"wiki_page", "wiki_page_draft"} {
+		products = append(products, map[string]any{
+			"tenant_id": owner, "kb_id": "kb", "doc_id": "kb", "id": fmt.Sprintf("%064x", i+3), "scope_kwd": "dataset", "available_int": 1,
+			"compile_kwd": kind, "kc_kind": "page", "kc_slug": "manual", "kc_title": "Guide", "kc_merged": 1, "content_with_weight": "Atlas generated summary",
+			"source_doc_ids": []string{"doc"}, "source_chunk_ids": []string{"disabled", "compiled", "original"}, "q_4_vec": []float32{1, 0, 0, 0},
+		})
 	}
 	data, err := json.Marshal(products)
 	must(err)
@@ -261,7 +272,19 @@ func TestAgenticSearchLive(t *testing.T) {
 	if found, err := agenticrag.Navigate(ctx, db, observed, owner, scope, agenticrag.Ontology, "Atlas", 1, nil); err != nil || len(found) != 0 {
 		t.Fatal("unpublished outline", found, err)
 	}
+	wikiService := &ChatPipelineService{chunks: NewChunkServiceWithModels(nil, observed)}
+	if passages, err := wikiService.researchWiki(ctx, owner, scope, "semantic", nil, 3); err != nil || len(passages) != 0 {
+		t.Fatal("pending wiki", passages, err)
+	}
 	update(map[string]any{"applied": 5})
+	before := embeds.Load()
+	passages, err := wikiService.researchWiki(ctx, owner, scope, "semantic", []string{"manual"}, 3)
+	if err != nil || len(passages) != 1 || passages[0].ID != "original" || passages[0].Revision != 5 || passages[0].Text != "Atlas manual passage" || embeds.Load() != before+1 {
+		t.Fatal("wiki source", passages, err)
+	}
+	if _, err := agenticrag.ReadPublishedSources(ctx, db, observed, owner, scope, 4, []agenticrag.SourceReference{{Documents: []string{"doc"}, Chunks: []string{"original"}}}, 1); !errors.Is(err, agenticrag.ErrAccess) {
+		t.Fatal("stale wiki revision", err)
+	}
 	catalog, err := models.NewProviderManager("configs/models")
 	must(err)
 	provider := NewModelProviderServiceWithCatalog(catalog, nil)
@@ -285,6 +308,15 @@ func TestAgenticSearchLive(t *testing.T) {
 			}
 		})
 	}
+	t.Run("published-wiki-chat", func(t *testing.T) {
+		wikiHint.Store(true)
+		defer wikiHint.Store(false)
+		before := embeds.Load()
+		result, err := service.AsyncChat(ctx, owner, dialog, messages, map[string]any{"reasoning": 4}, nil)
+		if err != nil || !strings.Contains(result.Answer, "Atlas confirmed") || !strings.Contains(fmt.Sprint(result.Reference), "original") || embeds.Load() != before+1 {
+			t.Fatal(result, err, embeds.Load()-before)
+		}
+	})
 	revoke := func(context.Context, string, string) (string, error) {
 		must(db.Model(&entity.Document{}).Where("id=?", "doc").Update("status", "0").Error)
 		return `{"indices":[0]}`, nil
