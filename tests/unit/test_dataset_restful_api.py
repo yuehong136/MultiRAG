@@ -14,7 +14,9 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
@@ -127,10 +129,11 @@ def test_dataset_trace_routes_use_async_session(client, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_dataset_delete_runs_off_loop_with_own_sync_session(client, monkeypatch):
+def test_dataset_delete_runs_off_loop_with_own_sync_session(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     records: list[dict] = []
 
-    def _delete(s, tenant_id, ids, delete_all):
+    def _delete(s: Session, tenant_id: str, ids: list[str], delete_all: bool) -> tuple[bool, None]:
+        assert threading.current_thread().name.startswith("long-time")
         _record(records, s)
         assert (tenant_id, ids, delete_all) == ("tenant-unit", ["kb-1"], False)
         return True, None

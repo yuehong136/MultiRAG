@@ -166,3 +166,15 @@ async def thread_pool_exec[T, **P](func: Callable[P, T], *args: P.args, **kwargs
     finally:
         # A cancelled await must not block the event loop on running sync code.
         executor.shutdown(wait=False, cancel_futures=True)
+
+
+# Keep blocking storage and index cleanup out of the shared asyncio executor.
+_LONG_TIME_THREAD_POOL_EXECUTOR = ThreadPoolExecutor(max_workers=int(os.getenv("LONG_TIME_THREAD_POOL_WORKERS", "1")), thread_name_prefix="long-time")
+
+
+async def thread_pool_exec_long_time[T, **P](func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """Run a long operation with the request context and a process-wide concurrency limit."""
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    inner = functools.partial(func, *args, **kwargs)
+    return await loop.run_in_executor(_LONG_TIME_THREAD_POOL_EXECUTOR, ctx.run, inner)

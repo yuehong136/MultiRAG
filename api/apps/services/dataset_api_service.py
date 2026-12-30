@@ -45,6 +45,7 @@ from common import settings
 from common.constants import PAGERANK_FLD, FileSource, TaskStatus
 from common.doc_store.search_metadata import SearchMetadata
 from common.metadata_config import apply_metadata_config, metadata_config_view
+from common.misc_utils import thread_pool_exec_long_time
 from core.graphrag.persistence import GRAPH_KINDS, GraphRAGControlLease, GraphRAGLease, delete_rows, graph_rows, settled_io
 from core.graphrag.phase_markers import clear_phase_markers
 from core.nlp import search
@@ -296,7 +297,7 @@ async def delete_datasets_async(tenant_id: str, ids: list | None = None, delete_
         with db_connection() as s:
             return delete_datasets(s, tenant_id, ids, delete_all)
 
-    return await asyncio.to_thread(_run)
+    return await thread_pool_exec_long_time(_run)
 
 
 def _dataset_connectors(dataset_id: str, tenant_id: str) -> Select[Any]:

@@ -696,7 +696,6 @@ async def list_documents(
 async def delete_documents(
     dataset_id: str,
     request: DeleteDocumentsRequest,
-    db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     """删除数据集中的文档（web 会话与 API token 统一入口）。
@@ -709,34 +708,7 @@ async def delete_documents(
     if request.ids and len(set(request.ids)) != len(request.ids):
         return get_error_data_result(retmsg="Duplicate document ids.", retcode=RetCode.ARGUMENT_ERROR)
 
-    def _delete(s: Session) -> Response:
-        if not KnowledgebaseService.accessible(s, kb_id=dataset_id, user_id=tenant_id):
-            return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
-
-        doc_ids = request.ids or []
-        if not request.delete_all and not doc_ids:
-            return get_error_data_result(retmsg=f"should either provide doc ids or set delete_all(true), dataset: {dataset_id}.")
-        if request.delete_all and "ids" in request.model_fields_set:
-            return get_error_data_result(retmsg=f"should not provide both doc ids and delete_all(true), dataset: {dataset_id}.")
-
-        dataset_doc_ids = {doc.id for doc in DocumentService.query(s, kb_id=dataset_id)}
-        if request.delete_all:
-            doc_ids = list(dataset_doc_ids)
-        else:
-            invalid_ids = [doc_id for doc_id in doc_ids if doc_id not in dataset_doc_ids]
-            if invalid_ids:
-                return get_error_data_result(retmsg=f"These documents do not belong to dataset {dataset_id} or Document not found: {', '.join(invalid_ids)}")
-
-        try:
-            errors = FileService.delete_docs(s, doc_ids, tenant_id)
-        except Exception as exc:
-            return server_error_response(exc)
-        if errors:
-            return get_error_data_result(retmsg=str(errors))
-
-        return get_result(data={"deleted": len(doc_ids)})
-
-    return await db.run_sync(_delete)  # TODO(async-phase4)
+    return await document_api_service.delete_dataset_documents_async(dataset_id, tenant_id, request.ids, delete_all=request.delete_all, ids_provided="ids" in request.model_fields_set)
 
 
 @router.post("/datasets/{dataset_id}/documents/parse", summary="解析数据集中的文档")
