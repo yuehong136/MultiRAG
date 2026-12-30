@@ -1,6 +1,7 @@
 """Exercise saved retrieval settings through both editors and the real chat API."""
 
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,6 +13,7 @@ from scripts.acceptance.api import ProductAPI
 from scripts.acceptance.browser import WebAcceptance
 from scripts.acceptance.evidence import Evidence
 from tests.support.product_acceptance import product_web_server
+from tests.support.registered_model import register_model
 from tests.support.rest_chat_contract import RestChatContract
 from tests.support.rest_chat_contract import rest_chat_contract as rest_chat_contract
 from tests.support.rest_chat_contract import runtime_upload_api as runtime_upload_api
@@ -207,6 +209,118 @@ def test_retrieval_editors_discard_retired_options(rest_chat_contract: RestChatC
                 field.press("Enter")
                 expect(page.get_by_role("dialog").get_by_role("alert")).to_have_text("变量名已存在")
                 view._screenshot(page, "studio-duplicate", "dark", VIEWPORT, status="Reload reads the saved required variable")
+            assert not errors
+        report.completed = True
+    finally:
+        client.session.close()
+        report.contact_sheets()
+        report.save()
+
+
+def test_turn_thinking_survives_retry_but_never_changes_chat_settings(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    env = ctx.runtime
+    with Session(env["engine"]) as db:
+        register_model(db, tenant_id=env["owners"][0], provider_name=ctx.factory, model_name="chat", instance_name="Second", api_key="controlled")
+        db.commit()
+    chat = ctx.create_chat(name="Field notes", llm_id=ctx.model_id("chat"), prompt_config={"system": "Compare", "parameters": [], "refine_multiturn": False})
+    saved = ctx.read_chat(chat["id"])
+    report = Evidence(Path(os.environ.get("MULTIRAG_D_EVIDENCE_DIR", Path(env["record_path"]).parent)) / "chat-thinking", mode="full")
+    client = ProductAPI(env["base"], env["jwt"], ctx.datasets["parsed"])
+    report.secrets.append(client.token)
+    report.save()
+    errors: list[str] = []
+    try:
+        with product_web_server(env["base"], report) as base, sync_playwright() as playwright, playwright.chromium.launch(headless=True) as browser:
+            view = WebAcceptance(client, report, base, lambda: None)
+            for route, size, theme in (("explore", VIEWPORT, "light"), ("home", (390, 844), "dark")):
+                with view._context(browser, theme, size, errors) as context:
+                    context.add_init_script("localStorage.setItem('i18n_language','en-US')")
+                    page = context.new_page()
+                    page.emulate_media(reduced_motion="reduce")
+                    page.set_default_timeout(12000)
+                    view._observe(page, errors, [])
+                    try:
+                        path = f"/{route}/{chat['id']}"
+                        if route == "home":
+                            topic = ctx.request("POST", f"/chats/{chat['id']}/sessions", json={"name": "Observation"}).json()["data"]["id"]
+                            view._navigate(page, f"{path}/{topic}")
+                        else:
+                            view._navigate(page, path)
+                        picker = page.get_by_role("combobox", name="Thinking", exact=True)
+                        draft = page.locator(".chat-composer textarea.prompt-input-textarea:visible").last
+                        expect(picker).to_have_attribute("aria-description", "Use app setting")
+                        draft.fill("Which observation?")
+                        picker.press("Enter")
+                        option = page.get_by_role("option", name="On", exact=True)
+                        expect(option).to_be_visible()
+                        assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
+                        view._screenshot(page, f"{route}-picker", theme, size, status="Thinking choices for a single turn")
+                        page.keyboard.press("Escape")
+                        expect(picker).to_be_focused()
+                        expect(draft).to_have_value("Which observation?")
+                        picker.press("Enter")
+                        option.press("Enter")
+                        expect(picker).to_have_attribute("aria-description", "On")
+                        with page.expect_response("**/chat/completions") as submitted:
+                            draft.press("Enter")
+                        turn = submitted.value.request.post_data_json
+                        assert turn["thinking"] == "enabled" and turn["chat_id"] == chat["id"]
+                        expect(page.get_by_text("Controlled answer", exact=True).first).to_be_visible(timeout=15000)
+                        expect(picker).to_have_attribute("aria-description", "Use app setting")
+                        assert ctx.provider["calls"][-1]["gen_conf"]["thinking"] == "enabled"
+                        view._screenshot(page, f"{route}-answer", theme, size, status="The picker reset after sending")
+                        if route == "explore":
+                            retry = page.get_by_role("button", name=re.compile("^(Regenerate|Generate again)$")).last
+                            with page.expect_response("**/chat/completions") as replay:
+                                retry.press("Enter")
+                            payload = replay.value.request.post_data_json
+                            assert payload["thinking"] == "enabled" and payload["pass_all_history_messages"]
+                            replay.value.finished()
+                        view._navigate(page, f"{path}/{turn['session_id']}")
+                        expect(picker).to_have_attribute("aria-description", "Use app setting")
+                        draft.fill("Check again")
+                        with page.expect_response("**/chat/completions") as reopened:
+                            draft.press("Enter")
+                        assert "thinking" not in reopened.value.request.post_data_json
+                        reopened.value.finished()
+                        assert ctx.provider["calls"][-1]["gen_conf"]["thinking"] == "disabled"
+                        assert ctx.read_chat(chat["id"])["llm_setting"] == saved["llm_setting"]
+                    except BaseException:
+                        view._screenshot(page, f"{route}-failed", theme, size, status="Last state before failure")
+                        raise
+            with view._context(browser, "dark", VIEWPORT, errors) as context:
+                context.add_init_script("localStorage.setItem('i18n_language','en-US')")
+                page = context.new_page()
+                page.emulate_media(reduced_motion="reduce")
+                view._observe(page, errors, [])
+                submitted = []
+                page.on("request", lambda req: submitted.append(req.post_data_json) if req.method == "POST" and urlsplit(req.url).path == "/api/v1/chat/completions" else None)
+                view._navigate(page, f"/explore/{chat['id']}")
+                page.get_by_role("button", name="Compare models", exact=True).click()
+                expect(page.get_by_text("One question, different perspectives", exact=True)).to_be_visible()
+                try:
+                    for i, value in enumerate(("System default", "Off")):
+                        page.get_by_role("button", name=re.compile("^Adjust ")).nth(i).press("Enter")
+                        picker = page.get_by_role("combobox", name="Thinking", exact=True)
+                        picker.press("Enter")
+                        page.get_by_role("option", name=value, exact=True).press("Enter")
+                        expect(picker).to_have_attribute("aria-description", value)
+                        if not i:
+                            view._screenshot(page, "comparison", "dark", VIEWPORT, status="Separate model settings")
+                        page.keyboard.press("Escape")
+                        expect(picker).to_have_count(0)
+                    draft = page.locator(".chat-composer textarea.prompt-input-textarea:visible").last
+                    draft.fill("Compare observations")
+                    draft.press("Enter")
+                    expect(page.get_by_text("Controlled answer", exact=True)).to_have_count(2, timeout=15000)
+                    assert sorted(turn["thinking"] for turn in submitted) == ["default", "disabled"]
+                    assert all(not turn["store_history_messages"] and "session_id" not in turn for turn in submitted)
+                    assert len({turn["llm_id"] for turn in submitted}) == 2
+                    assert ctx.read_chat(chat["id"])["llm_setting"] == saved["llm_setting"]
+                except BaseException:
+                    view._screenshot(page, "comparison-failed", "dark", VIEWPORT, status="Last state before failure")
+                    raise
             assert not errors
         report.completed = True
     finally:
