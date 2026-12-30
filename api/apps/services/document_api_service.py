@@ -20,12 +20,12 @@ from api.db.services.file2document_service import File2DocumentService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.user_service import UserTenantService
-from api.utils.api_utils import get_error_data_result
+from api.utils.api_utils import get_error_data_result, get_result, server_error_response
 from api.utils.web_utils import html2pdf, is_valid_url
 from common import settings
 from common.constants import RetCode
 from common.metadata_utils import convert_conditions, meta_filter
-from common.misc_utils import get_uuid
+from common.misc_utils import get_uuid, thread_pool_exec_long_time
 from core.nlp import rag_tokenizer, search
 
 
@@ -306,6 +306,42 @@ def stop_dataset_documents(db: Session, dataset_id: str, document_ids: list[str]
         partial = exc.result.get("results", {}) if exc.result else {}
         success_count = sum("error" not in item for item in partial.values())
         raise DocumentParseError(str(exc), {"success_count": success_count, "errors": [str(exc)], **(exc.result or {})}) from exc
+
+
+async def delete_dataset_documents_async(dataset_id: str, tenant_id: str, ids: list[str] | None, *, delete_all: bool, ids_provided: bool) -> Response:
+    def _delete(s: Session) -> Response:
+        if not KnowledgebaseService.accessible(s, kb_id=dataset_id, user_id=tenant_id):
+            return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
+
+        doc_ids = ids or []
+        if not delete_all and not doc_ids:
+            return get_error_data_result(retmsg=f"should either provide doc ids or set delete_all(true), dataset: {dataset_id}.")
+        if delete_all and ids_provided:
+            return get_error_data_result(retmsg=f"should not provide both doc ids and delete_all(true), dataset: {dataset_id}.")
+
+        dataset_doc_ids = {doc.id for doc in DocumentService.query(s, kb_id=dataset_id)}
+        if delete_all:
+            doc_ids = list(dataset_doc_ids)
+        else:
+            invalid_ids = [doc_id for doc_id in doc_ids if doc_id not in dataset_doc_ids]
+            if invalid_ids:
+                return get_error_data_result(retmsg=f"These documents do not belong to dataset {dataset_id} or Document not found: {', '.join(invalid_ids)}")
+
+        try:
+            errors = FileService.delete_docs(s, doc_ids, tenant_id)
+        except Exception as exc:
+            return server_error_response(exc)
+        if errors:
+            return get_error_data_result(retmsg=str(errors))
+
+        return get_result(data={"deleted": len(doc_ids)})
+
+    def _run() -> Response:
+        # Storage, document indexes and SQL cleanup must share the worker's session.
+        with db_connection() as s:
+            return _delete(s)
+
+    return await thread_pool_exec_long_time(_run)
 
 
 async def parse_dataset_documents_async(dataset_id: str, tenant_id: str, document_ids: list[str], errors: list[str]) -> dict[str, Any]:

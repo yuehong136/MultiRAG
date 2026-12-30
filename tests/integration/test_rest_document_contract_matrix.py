@@ -5,14 +5,17 @@ add the missing parameter, auth and bounded concurrency readbacks without
 restoring retired document GET/PUT contracts or permissive upstream assertions.
 """
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.orm import Session
 
 from api.constants import FILE_NAME_LEN_LIMIT
 from api.db.db_models import Document
+from api.db.services.file_service import FileService
 from common import settings
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.rest_document_contract import call, snapshot
@@ -194,6 +197,35 @@ def test_auth_and_invalid_selections_preserve_sql_objects_index_queue(rest_docum
     assert not REDIS_CONN.REDIS.exists(env["queue"])
     assert all(not settings.docStoreConn.has_collection(name) for name in env["collections"])
     env["journal"].event("assertions", auth_matrix=True, invalid_selection_matrix=True, sql_objects_unchanged=True, queue_absent=True, indexes_absent=True)
+
+
+def test_blocked_delete_allows_parallel_http_read(rest_documents: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = rest_documents
+    path = f"/datasets/{env['datasets'][0]}/documents"
+    identifier = upload(env, ["blocked.txt"])[0]["id"]
+    started, release = threading.Event(), threading.Event()
+    original = FileService.delete_docs
+    workers: list[str] = []
+
+    def blocked(session: Session, ids: list[str], tenant_id: str) -> str:
+        workers.append(threading.current_thread().name)
+        started.set()
+        assert release.wait(20)
+        return original(session, ids, tenant_id)
+
+    monkeypatch.setattr(FileService, "delete_docs", staticmethod(blocked))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(call, env, "DELETE", path, json={"ids": [identifier]})
+        try:
+            assert started.wait(10)
+            read = call(env, "GET", path, timeout=5)
+            assert read.status_code == 200 and read.json()["code"] == 0, read.text
+            assert identifier in documents(env) and not pending.done()
+        finally:
+            release.set()
+        assert pending.result().json() == {"code": 0, "data": {"deleted": 1}}
+    assert len(workers) == 1 and workers[0].startswith("long-time")
+    assert not documents(env) and not list(env["storage"].list_objects(env["bucket"], recursive=True))
 
 
 def test_delete_duplicate_denial_repetition_bulk_and_concurrent_readback(rest_documents: dict[str, Any]) -> None:
