@@ -507,7 +507,9 @@ def test_batch_instance_model_types_drive_inventory_defaults_and_inference(http:
     assert client.patch(defaults, json={"model_type": "embedding", "model_id": catalog_id}).status_code == 200
 
     declared = client.get(catalog).json()["data"]["items"]
-    assert client.get(path + "?supported=true").json()["data"]["items"] == declared
+    common = {"model_name": "catalog-chat", "model_types": ["chat", "image2text"], "is_tools": True, "rank": 500}
+    assert declared == [{**common, "context_length": 8192}]
+    assert client.get(path + "?supported=true").json()["data"]["items"] == [{**common, "max_tokens": 8192}]
     assert client.post(catalog + "/discovery", json={}).json()["data"]["items"][0]["model_types"] == ["chat", "image2text"]
     with pytest.raises((DataError, IntegrityError)) as rejected, engine.begin() as conn:
         conn.execute(text("UPDATE usr_ai.t_ai_tenant_models SET status = 'unsupported' WHERE id = :id"), {"id": catalog_id})
@@ -2846,13 +2848,14 @@ def test_ocr_catalog_selection_saves_only_selected_models(http: tuple[Any, ...],
         name = "PaddleOCR-VL" if provider == "PaddleOCR" else provider + "-model"
         assert len(rows) == len({row["model_name"] for row in rows})
         (preset,) = [row for row in rows if row["model_name"] == name]
-        assert preset["model_types"] == ["ocr"] and preset["max_tokens"] == (16384 if provider == "PaddleOCR" else 8192)
+        assert preset["model_types"] == ["ocr"] and preset["context_length"] == (16384 if provider == "PaddleOCR" else 8192)
+        assert "max_tokens" not in preset and "max_output" not in preset
         payload = {"instance_name": "configured", "model_ids": [name], "base_url": "https://private.invalid/ocr", "api_key": ""}
         saved = client.post(path + "/instances", json=payload)
         assert saved.status_code == 200, saved.text
         assert client.post(path + "/instances", json=payload).status_code == 409
         models = client.get(path + "/instances/configured/models").json()["data"]["items"]
-        assert [(row["name"], row["model_types"], row["max_tokens"]) for row in models] == [(name, ["ocr"], preset["max_tokens"])]
+        assert [(row["name"], row["model_types"], row["max_tokens"]) for row in models] == [(name, ["ocr"], preset["context_length"])]
         with Session(engine) as db:
             assert db.get_one(TenantModel, models[0]["id"]).model_name == name
             assert db.get_one(TenantModelInstance, saved.json()["data"]["id"]).base_url == payload["base_url"]
@@ -3232,7 +3235,7 @@ def test_instance_edits_keep_tool_and_token_overrides_separate_from_catalog(http
         ("HuaweiCloud", "deepseek-v4-pro", "ap-southeast-1", "v2"),
         ("Qiniu", "deepseek/deepseek-v4-flash", "", "v1"),
         ("Jina", "jina-vlm", "", "v1"),
-        ("SILICONFLOW", "qwen/qwen3-8b", "cn", "v1"),
+        ("SILICONFLOW", "Qwen/Qwen3-8B", "cn", "v1"),
         ("Tongyi-Qianwen", "qwen3-vl-plus", "intl", "v1"),
     ],
 )
