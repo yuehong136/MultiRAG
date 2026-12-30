@@ -31,6 +31,7 @@ class SDKHTTP:
         self.requests: list[httpx.Request] = []
         self.handler: Callable[[httpx.Request], Awaitable[httpx.Response]] = self.success
         original = replicate.client._build_httpx_client
+        transport_type = model_http.AsyncModelTransport
 
         async def handle(request: httpx.Request) -> httpx.Response:
             self.requests.append(request)
@@ -38,7 +39,7 @@ class SDKHTTP:
 
         def build(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
             assert args[0] is httpx.AsyncClient
-            assert isinstance(kwargs.pop("transport"), model_http.AsyncModelTransport)
+            assert isinstance(kwargs.pop("transport"), transport_type)
             assert not kwargs["trust_env"] and not kwargs["follow_redirects"]
             client = original(*args, **kwargs, transport=httpx.MockTransport(handle))
             self.clients.append(client)
@@ -60,6 +61,15 @@ class SDKHTTP:
 @pytest.fixture
 def sdk_http(monkeypatch: pytest.MonkeyPatch) -> SDKHTTP:
     return SDKHTTP(monkeypatch)
+
+
+@pytest.fixture
+async def deadline_http(sdk_http: SDKHTTP, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SDKHTTP]:
+    # The SDK mock replaces this transport before sending requests. Load its
+    # CA bundle before the short deadlines for reading the paused responses.
+    async with model_http.AsyncModelTransport() as transport:
+        monkeypatch.setattr(model_http, "AsyncModelTransport", lambda: transport)
+        yield sdk_http
 
 
 @pytest.mark.parametrize("key", ["fixture", '{"api_key":"fixture"}', {"api_key": "fixture"}])
@@ -139,9 +149,9 @@ async def test_stream_yields_before_completion_and_counts_the_entire_answer(sdk_
 
 
 @pytest.mark.parametrize("mode", ["early-close", "cancel", "timeout"])
-async def test_stream_closes_http_response_on_every_exit(sdk_http: SDKHTTP, mode: str) -> None:
+async def test_stream_closes_http_response_on_every_exit(deadline_http: SDKHTTP, mode: str) -> None:
     body = PausedSSE()
-    stream_response(sdk_http, body)
+    stream_response(deadline_http, body)
     model = ReplicateChat("fixture", "meta/model", timeout=0.03 if mode == "timeout" else 1)
     stream = model.async_chat_streamly("", [], {})
     assert await anext(stream) == "first"
@@ -155,7 +165,7 @@ async def test_stream_closes_http_response_on_every_exit(sdk_http: SDKHTTP, mode
         assert await anext(stream) == "**ERROR**: Replicate chat request failed"
     await stream.aclose()
     assert body.closed
-    sdk_http.assert_closed()
+    deadline_http.assert_closed()
 
 
 async def test_sync_stream_bridge_works_inside_a_running_loop(sdk_http: SDKHTTP) -> None:
@@ -168,7 +178,7 @@ async def test_sync_stream_bridge_works_inside_a_running_loop(sdk_http: SDKHTTP)
     sdk_http.assert_closed()
 
 
-async def test_sync_stream_bridge_keeps_the_deadline_after_the_first_chunk(sdk_http: SDKHTTP) -> None:
+async def test_sync_stream_bridge_keeps_the_deadline_after_the_first_chunk(deadline_http: SDKHTTP) -> None:
     class SlowSSE(PausedSSE):
         async def __aiter__(self) -> AsyncIterator[bytes]:
             yield b"event: output\ndata: first\nid: 1\n\n"
@@ -176,20 +186,20 @@ async def test_sync_stream_bridge_keeps_the_deadline_after_the_first_chunk(sdk_h
             yield b"event: output\ndata: late\nid: 2\n\n"
 
     body = SlowSSE()
-    stream_response(sdk_http, body)
+    stream_response(deadline_http, body)
     model = ReplicateChat("fixture", "meta/model", timeout=0.05)
     assert list(model.chat_streamly("", [], {})) == ["first", "**ERROR**: Replicate chat request failed", num_tokens_from_string("first")]
     assert body.closed
-    sdk_http.assert_closed()
+    deadline_http.assert_closed()
 
 
-def test_sync_stream_bridge_rejects_buffered_chunks_after_the_deadline(sdk_http: SDKHTTP) -> None:
+def test_sync_stream_bridge_rejects_buffered_chunks_after_the_deadline(deadline_http: SDKHTTP) -> None:
     class BufferedSSE(PausedSSE):
         async def __aiter__(self) -> AsyncIterator[bytes]:
             yield b"event: output\ndata: first\nid: 1\n\nevent: output\ndata: late\nid: 2\n\nevent: done\ndata: {}\nid: 3\n\n"
 
     body = BufferedSSE()
-    stream_response(sdk_http, body)
+    stream_response(deadline_http, body)
     model = ReplicateChat("fixture", "meta/model", timeout=0.05)
     stream = model.chat_streamly("", [], {})
     try:
@@ -202,7 +212,7 @@ def test_sync_stream_bridge_rejects_buffered_chunks_after_the_deadline(sdk_http:
     finally:
         stream.close()
     assert body.closed
-    sdk_http.assert_closed()
+    deadline_http.assert_closed()
 
 
 async def test_provider_errors_never_echo_credentials_or_private_responses(sdk_http: SDKHTTP) -> None:
@@ -252,16 +262,17 @@ def test_embedding_rejects_malformed_results_without_partial_success(sdk_http: S
     sdk_http.assert_closed()
 
 
-def test_embedding_deadline_closes_the_request(sdk_http: SDKHTTP) -> None:
+def test_embedding_deadline_closes_the_request(deadline_http: SDKHTTP) -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
 
-    sdk_http.handler = handler
+    deadline_http.handler = handler
     with pytest.raises(ModelException, match=r"^Replicate embedding request failed$") as error:
         ReplicateEmbed("fixture", "meta/embedding", timeout=0.01).encode(["Hi"])
     assert error.value.retryable is True
-    sdk_http.assert_closed()
+    assert len(deadline_http.requests) == 1
+    deadline_http.assert_closed()
 
 
 async def test_catalog_identity_and_unsupported_rerank_are_explicit(monkeypatch: pytest.MonkeyPatch) -> None:

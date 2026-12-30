@@ -256,10 +256,12 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-python
         with:
-          assets: 'true'
+          tokenizer: 'true'
       - name: Real Elasticsearch contracts
         run: make integration-elasticsearch
       - name: Real SereneDB document contracts
+        env:
+          NLTK_DATA: ${{ github.workspace }}/nltk_data
         run: make integration-serenedb
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

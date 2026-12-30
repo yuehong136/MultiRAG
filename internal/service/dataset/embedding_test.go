@@ -13,6 +13,7 @@ import (
 	"multirag/internal/entity"
 	coresvc "multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/modelhttp"
 )
 
 type sampledDatasetStore struct {
@@ -28,6 +29,7 @@ func (s *sampledDatasetStore) GetChunk(ctx context.Context, index, id string, id
 }
 
 func TestDatasetServiceCheckEmbedding(t *testing.T) {
+	t.Cleanup(modelhttp.RouteFixtures())
 	f := datasetScratch(t)
 	if err := f.DB.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.TenantLLM{}); err != nil {
 		t.Fatal(err)

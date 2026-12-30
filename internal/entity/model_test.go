@@ -231,6 +231,7 @@ func TestModelLevelThinkingAndGoogleFactory(t *testing.T) {
 	}{
 		{"Gemini", "gemini-2.5-flash", true}, {"DeepSeek", "deepseek-v4-pro", true},
 		{"Moonshot", "kimi-k2.5", true}, {"ZHIPU-AI", "glm-5-turbo", true},
+		{"ZHIPU-AI", "glm-5.1", true}, {"ZHIPU-AI", "glm-5.2", true},
 		{"ZHIPU-AI", "glm-4.7-flashx", true}, {"MiniMax", "minimax-m2.7", true},
 		{"SiliconFlow", "Pro/deepseek-ai/DeepSeek-V4-Pro", true},
 		{"SiliconFlow", "Pro/deepseek-ai/DeepSeek-V4-Flash", true},
@@ -246,8 +247,8 @@ func TestModelLevelThinkingAndGoogleFactory(t *testing.T) {
 	if provider == nil || provider.ModelDriver.Name() != "Gemini" {
 		t.Fatal("Google not wired to factory")
 	}
-	if _, err := manager.GetModelByName("ZHIPU-AI", "glm-5.1"); err == nil {
-		t.Fatal("target removed model still advertised")
+	if _, err := manager.GetModelByName("ZHIPU-AI", "glm-3-turbo"); err == nil {
+		t.Fatal("retired glm-3-turbo still advertised")
 	}
 	for _, provider := range []string{"GiteeAI", "SiliconFlow"} {
 		catalog := manager.FindProvider(provider)

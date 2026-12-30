@@ -21,10 +21,12 @@ globalThis.fetch = (input, options) => {
 try {
   for (const token of tokens) {
     apiClient.setAuthToken(token)
-    const defaultChats = await dialogAPI.listChats({ page: 0, page_size: 0 })
-    const defaultSearches = await searchAPI.list({ page: 0, page_size: 0 })
+    const defaultChats = await dialogAPI.listChats()
+    const defaultSearches = await searchAPI.list()
     assert.equal(defaultChats.total, 4)
     assert.equal(defaultSearches.total, 4)
+    assert.equal(defaultChats.chats.length, 4)
+    assert.equal(defaultSearches.search_apps.length, 4)
     const params = { owner_ids: [owners[0], owners[0]], page: 2, page_size: 1, orderby: 'name', desc: false }
     const chats = await dialogAPI.listChats(params)
     const searches = await searchAPI.list(params)
@@ -32,6 +34,7 @@ try {
     assert.equal(chats.chats.length, 1)
     assert.equal(chats.chats[0].name, 'Owner App 1')
     assert.equal(searches.total, 2)
+    assert.equal(searches.search_apps.length, 1)
     assert.equal(searches.search_apps[0].name, 'Owner App 1')
     for (const row of [chats.chats[0], searches.search_apps[0]]) {
       assert.equal(row.tenant_id, owners[0])
