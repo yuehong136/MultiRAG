@@ -185,8 +185,8 @@ func fitChatHistory(history []models.Message, model *models.ChatModel, settings 
 		return nil, fmt.Errorf("%w: final user message required", ErrRetrievalArgument)
 	}
 	window := tokenizer.DefaultContextWindow
-	if limit := model.ModelConfig.MaxTokens; limit != nil && *limit > 0 {
-		window = *limit
+	if limit := model.ModelConfig.ContextLength; limit > 0 {
+		window = limit
 	}
 	costs := make([]tokenizer.MessageCost, len(history))
 	for i, message := range history {
@@ -257,6 +257,12 @@ func fitChatHistory(history []models.Message, model *models.ChatModel, settings 
 	if err := models.ValidateMessages(fitted); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRetrievalArgument, err)
 	}
+	if remaining <= 0 {
+		return nil, fmt.Errorf("%w: chat input exceeds the model context length", ErrRetrievalArgument)
+	}
+	if model.ModelConfig.MaxOutput > 0 {
+		remaining = min(remaining, model.ModelConfig.MaxOutput)
+	}
 	if settings != nil {
 		if raw, ok := settings["max_tokens"]; ok {
 			data, err := json.Marshal(raw)
@@ -264,7 +270,9 @@ func fitChatHistory(history []models.Message, model *models.ChatModel, settings 
 			if err == nil && json.Unmarshal(data, &requested) == nil && requested > remaining {
 				settings["max_tokens"] = remaining
 			}
-		} else if model.ModelConfig.MaxTokens != nil {
+		} else if requested := model.ModelConfig.MaxTokens; requested != nil {
+			settings["max_tokens"] = min(*requested, remaining)
+		} else if model.ModelConfig.MaxOutput > 0 {
 			settings["max_tokens"] = remaining
 		}
 	}
@@ -724,8 +732,8 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 				return nil, err
 			}
 		}
-		if limit := knowledge.model.ModelConfig.MaxTokens; limit != nil && *limit > 0 {
-			window = *limit
+		if limit := knowledge.model.ModelConfig.ContextLength; limit > 0 {
+			window = limit
 		}
 	}
 	budget, err := answerKnowledgeBudget(window, history)

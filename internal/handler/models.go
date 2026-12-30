@@ -52,5 +52,5 @@ func (h *ModelHandler) ShowModel(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeNotFound, nil, "Model not found")
 		return
 	}
-	common.SuccessWithData(c, model, "success")
+	common.SuccessWithData(c, model.CatalogDetail(), "success")
 }

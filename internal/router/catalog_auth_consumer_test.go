@@ -441,7 +441,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 			}
 			if tc.want == "" {
 				rows := result.(*cli.CommonResponse).Data
-				if len(rows) != 2 || rows[0]["name"] != "canonical" || rows[0]["max_tokens"] != float64(0) {
+				if len(rows) != 2 || rows[0]["name"] != "canonical" || rows[0]["context_length"] != float64(0) || rows[0]["max_tokens"] != nil {
 					t.Fatal("list includes installed models or lost metadata")
 				}
 			} else {

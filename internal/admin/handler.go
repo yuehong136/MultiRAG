@@ -1253,5 +1253,5 @@ func (h *Handler) ShowModel(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Model not found")
 		return
 	}
-	common.SuccessWithData(c, model, "success")
+	common.SuccessWithData(c, model.CatalogDetail(), "success")
 }

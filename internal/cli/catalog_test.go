@@ -48,11 +48,11 @@ func TestCatalogParserAndTransport(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/admin/all-models", "/api/v1/all-models", "/api/v1/providers/provider/models", "/api/v1/admin/providers/provider/models":
-			fmt.Fprint(w, `{"code":0,"data":[{"name":"static","max_tokens":0}],"total":1}`)
+			fmt.Fprint(w, `{"code":0,"data":[{"name":"static","context_length":0}],"total":1}`)
 		case "/api/v1/providers/provider/models/legacy", "/api/v1/admin/providers/provider/models/legacy":
 			fmt.Fprint(w, `{"code":0,"data":{"name":"legacy"}}`)
 		case "/api/v1/all-models/" + base64.StdEncoding.EncodeToString([]byte("组织/a+b?")), "/api/v1/admin/all-models/" + base64.StdEncoding.EncodeToString([]byte("组织/a+b?")):
-			fmt.Fprint(w, `{"code":0,"data":{"name":"static","max_tokens":0}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"name":"static","context_length":0}}`)
 		default:
 			t.Errorf("wrong path %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -115,7 +115,7 @@ func TestCatalogResponseFailures(t *testing.T) {
 			{`{"code":0,"data":null}`, 200, false, false}, {`{"code":0,"data":[null]}`, 200, false, false},
 			{`{"code":0,"data":{}}`, 200, false, false}, {`{"code":0,"data":{"name":42}}`, 200, false, false},
 			{`{"code":0,"data":{"name":" "}}`, 200, false, false}, {`{"code":0,"data":[{}]}`, 200, false, false},
-			{`{"code":0,"data":[]}`, 200, true, false}, {`{"code":0,"data":{"name":"valid","max_tokens":0}}`, 200, false, true},
+			{`{"code":0,"data":[]}`, 200, true, false}, {`{"code":0,"data":{"name":"valid","context_length":0}}`, 200, false, true},
 			{`{"code":400,"data":[],"message":"secret-key"}`, 200, false, false},
 			{`secret-key`, 500, false, false}, {`{`, 200, false, false},
 		} {

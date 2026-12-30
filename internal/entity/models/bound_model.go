@@ -168,6 +168,14 @@ func NewChatModel(driver ModelDriver, name *string, config *APIConfig) *ChatMode
 	return &ChatModel{ModelDriver: driver, ModelName: name, APIConfig: config}
 }
 
+// LimitOutput bounds a request-local copy. A context window is never an output default.
+func (c *ChatConfig) LimitOutput() {
+	if c.MaxOutput > 0 && (c.MaxTokens == nil || *c.MaxTokens > c.MaxOutput) {
+		limit := c.MaxOutput
+		c.MaxTokens = &limit
+	}
+}
+
 func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, driver ModelDriver) (*ChatConfig, error) {
 	// Map the established ChatSession keys to the driver's typed configuration.
 	data, err := json.Marshal(values)
@@ -212,6 +220,7 @@ func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, dr
 	if parsed.MaxTokens != nil {
 		result.MaxTokens = parsed.MaxTokens
 	}
+	result.LimitOutput()
 	if parsed.Temperature != nil {
 		result.Temperature = parsed.Temperature
 	}

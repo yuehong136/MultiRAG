@@ -170,7 +170,7 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
-	common.SuccessWithData(c, model, "success")
+	common.SuccessWithData(c, model.CatalogDetail(), "success")
 }
 
 func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {

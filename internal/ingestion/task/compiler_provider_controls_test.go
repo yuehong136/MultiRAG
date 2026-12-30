@@ -103,7 +103,10 @@ func TestCompilerRegisteredModelOptions(t *testing.T) {
 	if _, err := ordinary.Generate(ctx, []*schema.Message{schema.UserMessage("hello")}); err != nil {
 		t.Fatal(err)
 	}
-	if body := next(); body["max_tokens"] != float64(1048576) || body["thinking"].(map[string]any)["type"] != "enabled" {
+	if window, ok := ordinary.(interface{ ContextWindow() int }); !ok || window.ContextWindow() != 1048576 {
+		t.Fatalf("ordinary registration lost the DeepSeek V4 context window: %v", window)
+	}
+	if body := next(); body["max_tokens"] != float64(393216) || body["max_completion_tokens"] != nil || body["thinking"].(map[string]any)["type"] != "enabled" {
 		t.Fatalf("ordinary defaults changed: %v", body)
 	}
 	const qwenID = "11111111111111111111111111111111"

@@ -233,6 +233,9 @@ def test_internal_aliases_without_capabilities_do_not_create_public_models(clien
     [
         ("Anthropic", "claude-sonnet-4-5-20250929", 200000, 64000),
         ("GiteeAI", "qwen3-8b", 131072, 32768),
+        ("DeepSeek", "deepseek-v4-flash", 1048576, 393216),
+        ("DeepSeek", "deepseek-v4-pro", 1048576, 393216),
+        ("DeepSeek", "deepseek-v4-flash-vision-exp", 1048576, 393216),
         ("Moonshot", "kimi-k3", 1000000, 131072),
         ("ZHIPU-AI", "glm-5.2", 1000000, 128000),
         ("PPIO", "deepseek/deepseek-v4-pro", 1048576, 393216),

@@ -35,7 +35,15 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 				switch provider {
 				case "Avian", "TogetherAI":
 					payload = items
-				case "Cohere", "DeepInfra", "Gemini", "Replicate":
+				case "Gemini":
+					// Google returns resource names, not arbitrary OpenAI-compatible IDs.
+					native := make([]map[string]any, 0, len(items))
+					for i := range items {
+						want[i] = []string{"gemini-second-001", "gemini-first-001"}[i]
+						native = append(native, map[string]any{"name": "models/" + want[i], "displayName": "display label", "supportedGenerationMethods": []string{"generateContent"}})
+					}
+					payload = map[string]any{"models": native}
+				case "Cohere", "DeepInfra", "Replicate":
 					native := make([]map[string]string, 0, len(items))
 					for i, item := range items {
 						name := item["id"]
@@ -44,8 +52,6 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 							native = append(native, map[string]string{"name": name})
 						case "DeepInfra":
 							native = append(native, map[string]string{"model_name": name})
-						case "Gemini":
-							native = append(native, map[string]string{"name": name, "displayName": "display label"})
 						case "Replicate":
 							name = []string{"second", "first"}[i]
 							native = append(native, map[string]string{"owner": "owner", "name": name})
@@ -53,7 +59,7 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 						}
 					}
 					switch provider {
-					case "Cohere", "Gemini":
+					case "Cohere":
 						payload = map[string]any{"models": native}
 					case "DeepInfra":
 						payload = native

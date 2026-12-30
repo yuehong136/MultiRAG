@@ -261,6 +261,9 @@ func (m *ModelProviderService) userInstanceChatModel(ctx context.Context, provid
 		if config != nil {
 			selected := *config
 			selected.ModelClass = bound.ModelConfig.ModelClass
+			selected.ContextLength = bound.ModelConfig.ContextLength
+			selected.MaxOutput = bound.ModelConfig.MaxOutput
+			selected.LimitOutput()
 			if selected.Thinking == nil {
 				selected.Thinking = bound.ModelConfig.Thinking
 			}
@@ -292,9 +295,9 @@ func (m *ModelProviderService) userInstanceChatModel(ctx context.Context, provid
 		if selected.Thinking == nil {
 			selected.Thinking = bound.ModelConfig.Thinking
 		}
-		if selected.MaxTokens == nil {
-			selected.MaxTokens = bound.ModelConfig.MaxTokens
-		}
+		selected.ContextLength = bound.ModelConfig.ContextLength
+		selected.MaxOutput = bound.ModelConfig.MaxOutput
+		selected.LimitOutput()
 		selected.ModelClass = bound.ModelConfig.ModelClass
 		bound.ModelConfig = selected
 	}

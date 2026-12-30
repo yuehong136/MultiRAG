@@ -52,6 +52,7 @@ type ModelList struct {
 type ListModelResponse struct {
 	Name         string         `json:"name"`
 	MaxTokens    *int           `json:"max_tokens"`
+	MaxOutput    *int           `json:"max_output,omitempty"`
 	ModelTypes   []string       `json:"model_types"`
 	Thinking     *ModelThinking `json:"thinking"`
 	Tools        *ModelTools    `json:"tools,omitempty"`
@@ -105,7 +106,9 @@ type ChatConfig struct {
 	Vision           *bool
 	Stream           *bool
 	Thinking         *bool
-	MaxTokens        *int
+	MaxTokens        *int // Requested generation budget, not the model context.
+	ContextLength    int  `json:"-"`
+	MaxOutput        int  `json:"-"`
 	Temperature      *float64
 	TopP             *float64
 	DoSample         *bool

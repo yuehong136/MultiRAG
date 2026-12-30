@@ -1597,8 +1597,10 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
     from contextlib import ExitStack
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+    import httpx
     import httpx2
 
+    from common import model_http
     from tests.support.model_discovery_web import run_web_discovery
 
     client, owner, engine, _module = http
@@ -1609,6 +1611,8 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
     )
     journal = ResourceJournal("after298-web-" + case)
     calls: list[dict[str, Any]] = []
+    expected_host = "dashscope-intl.aliyuncs.com" if case in {"intl", "mixed"} else "dashscope.aliyuncs.com"
+    model_path = "/custom/v1/models" if case == "explicit" else "/compatible-mode/v1/models"
 
     from api.db.services import model_provider_service
 
@@ -1659,6 +1663,11 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
             self.end_headers()
 
         def do_GET(self) -> None:
+            if case != "mineru":
+                assert self.path == model_path and self.headers["Authorization"] == "Bearer fixture-after298"
+                calls.append({"method": "GET", "path": self.path})
+                self.reply(200, b'{"data":[{"id":"controlled-qwen"}]}', "application/json")
+                return
             assert self.path == "/openapi.json"
             calls.append({"path": self.path})
             self.reply(200, b"{}", "application/json")
@@ -1729,14 +1738,28 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
 
         async def redirect(client: httpx2.AsyncClient, request: httpx2.Request, *args: Any, **kwargs: Any) -> httpx2.Response:
             if request.url.host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"}:
-                expected_host = "dashscope-intl.aliyuncs.com" if case in {"intl", "mixed"} else "dashscope.aliyuncs.com"
-                assert request.url.host == expected_host
+                assert case in {"cn", "intl", "mixed"} and request.url.host == expected_host
                 assert request.url.path == "/compatible-mode/v1/chat/completions"
                 journal.event("controlled-official-request", host=request.url.host, path=request.url.path)
                 request.url = request.url.copy_with(scheme="http", host=address[0], port=address[1])
             return await original_send(client, request, *args, **kwargs)
 
         monkeypatch.setattr(httpx2.AsyncClient, "send", redirect)
+        if case != "mineru":
+            # Discovery uses the model metadata transport, independent of the chat SDK.
+            send_discovery = model_http.AsyncModelTransport.handle_async_request
+
+            async def discover(transport: model_http.AsyncModelTransport, request: httpx.Request) -> httpx.Response:
+                assert request.method == "GET" and request.url.path == model_path
+                if case == "explicit":
+                    assert str(request.url) == origin + model_path
+                else:
+                    assert str(request.url) == f"https://{expected_host}{model_path}"
+                    journal.event("controlled-official-discovery", host=request.url.host, path=request.url.path)
+                    request.url = request.url.copy_with(scheme="http", host=address[0], port=address[1])
+                return await send_discovery(transport, request)
+
+            monkeypatch.setattr(model_http.AsyncModelTransport, "handle_async_request", discover)
         key = json.dumps({"api_key": {"mineru_apiserver": origin, "mineru_delete_output": 1}}) if case == "mineru" else "fixture-after298"
         base = origin + "/custom/v1" if case == "explicit" else ""
         region = "intl" if case in {"intl", "explicit", "mixed"} else "cn" if case == "cn" else ""
@@ -1762,6 +1785,8 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
         if case == "mineru":
             assert sum(call["path"] == "/file_parse" for call in calls) >= 2
         else:
+            assert [call for call in calls if call.get("method") == "GET"] == [{"method": "GET", "path": model_path}]
+            assert sum(call.get("model") == "controlled-fail" for call in calls) == 2
             assert sum(call.get("model") == "controlled-qwen" for call in calls) >= 2
         monkeypatch.setattr(tempfile, "mkdtemp", original_mkdtemp)
 

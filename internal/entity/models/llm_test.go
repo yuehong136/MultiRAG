@@ -434,3 +434,28 @@ func TestEinoToolStreamDeliversBeforeTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestEinoContextAndGenerationCeilingAreIndependent(t *testing.T) {
+	driver := &einoProbeDriver{config: make(chan ChatConfig, 1)}
+	name := "authorized"
+	bound := NewChatModel(driver, &name, &APIConfig{})
+	bound.ModelConfig = ChatConfig{ContextLength: 200000, MaxOutput: 64000}
+	generation := 100000
+	adapter := NewEinoChatModel(bound, &ChatConfig{MaxTokens: &generation})
+	input := []*schema.Message{{Role: schema.System, Content: "rules"}, {Role: schema.User, Content: "question"}}
+	for _, requested := range []int{128, 90000, 0, -1} {
+		var options []model.Option
+		expect := 64000
+		if requested >= 0 {
+			options = append(options, model.WithMaxTokens(requested))
+			expect = min(requested, 64000)
+		}
+		if _, err := adapter.Generate(t.Context(), input, options...); err != nil {
+			t.Fatal(err)
+		}
+		cfg := <-driver.config
+		if cfg.MaxTokens == nil || *cfg.MaxTokens != expect || adapter.ContextWindow() != 200000 || bound.ModelConfig.MaxTokens != nil || generation != 100000 {
+			t.Fatal(cfg)
+		}
+	}
+}

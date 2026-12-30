@@ -172,6 +172,7 @@ type Model struct {
 	Rank              *int           `json:"rank,omitempty"`
 	Alias             []string       `json:"alias,omitempty"`
 	MaxTokens         int            `json:"max_tokens"`
+	MaxOutput         *int           `json:"max_completion_tokens,omitempty"`
 	MaxDimension      *int           `json:"max_dimension,omitempty"`
 	Dimensions        []int          `json:"dimensions,omitempty"`
 	ModelTypes        []string       `json:"model_types"` // Capabilities, such as chat, embedding and rerank.
@@ -207,6 +208,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 type SupportedModel struct {
 	Name         string         `json:"name"`
 	MaxTokens    *int           `json:"max_tokens,omitempty"`
+	MaxOutput    *int           `json:"max_output,omitempty"`
 	MaxDimension *int           `json:"max_dimension,omitempty"`
 	Dimensions   *[]int         `json:"dimensions,omitempty"`
 	ModelTypes   *[]string      `json:"model_types,omitempty"`
@@ -234,6 +236,7 @@ func (pm *ProviderManager) DescribeSupportedModels(providerName string, names []
 				value := model.MaxTokens
 				row.MaxTokens = &value
 			}
+			row.MaxOutput = model.MaxOutput
 			row.MaxDimension = model.MaxDimension
 			if model.Dimensions != nil {
 				row.Dimensions = &model.Dimensions
@@ -244,9 +247,68 @@ func (pm *ProviderManager) DescribeSupportedModels(providerName string, names []
 			row.Thinking = model.Thinking
 			row.Tools = model.Tools
 		}
+		// A provider may serve a shorter context or output than the canonical model.
+		// Keep other canonical metadata, including embedding dimensions and aliases.
+		if preset, err := pm.GetModelByName(providerName, name); err == nil && preset.Name == name {
+			if preset.maxTokensDeclared || preset.MaxTokens != 0 {
+				window := preset.MaxTokens
+				row.MaxTokens = &window
+			}
+			if preset.MaxOutput != nil {
+				output := *preset.MaxOutput
+				row.MaxOutput = &output
+			}
+		}
 		result = append(result, row)
 	}
 	return result
+}
+
+// CatalogSummary is the public, read-only limit contract. Registration retains
+// its separate max_tokens field for the tenant's configurable context.
+func (m *Model) CatalogSummary() map[string]any {
+	row := map[string]any{"name": m.Name, "model_types": slices.Clone(m.ModelTypes)}
+	if m.maxTokensDeclared || m.MaxTokens != 0 {
+		row["context_length"] = m.MaxTokens
+	}
+	if m.MaxOutput != nil {
+		row["max_output"] = *m.MaxOutput
+	}
+	if m.MaxDimension != nil {
+		row["max_dimension"] = *m.MaxDimension
+	}
+	if m.Dimensions != nil {
+		row["dimensions"] = slices.Clone(m.Dimensions)
+	}
+	if m.Thinking != nil {
+		row["thinking"] = "supported"
+	}
+	if m.Tools != nil && m.Tools.Support {
+		row["tools"] = "supported"
+	}
+	return row
+}
+
+// CatalogDetail includes capability settings, without exporting private lookup maps.
+func (m *Model) CatalogDetail() map[string]any {
+	row := m.CatalogSummary()
+	row["features"] = m.Features
+	if m.Rank != nil {
+		row["rank"] = *m.Rank
+	}
+	if len(m.Alias) != 0 {
+		row["alias"] = slices.Clone(m.Alias)
+	}
+	if m.Thinking != nil {
+		row["thinking"] = *m.Thinking
+	}
+	if m.Tools != nil {
+		row["tools"] = *m.Tools
+	}
+	if m.Class != nil {
+		row["class"] = *m.Class
+	}
+	return row
 }
 
 // UnmarshalJSON validates suffix keys locally while preserving provider extensions.
@@ -450,25 +512,9 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 
 	models := []map[string]interface{}{}
 	for _, model := range provider.Models {
-		modelData := map[string]interface{}{
-			"name":        model.Name,
-			"rank":        model.CatalogRank(),
-			"max_tokens":  model.MaxTokens,
-			"model_types": model.ModelTypes,
-			"features":    getFeatureNames(model),
-		}
-		if model.MaxDimension != nil {
-			modelData["max_dimension"] = *model.MaxDimension
-		}
-		if model.Dimensions != nil {
-			modelData["dimensions"] = slices.Clone(model.Dimensions)
-		}
-		if model.Thinking != nil {
-			modelData["thinking"] = "supported"
-		}
-		if model.Tools != nil && model.Tools.Support {
-			modelData["tools"] = "supported"
-		}
+		modelData := model.CatalogSummary()
+		modelData["rank"] = model.CatalogRank()
+		modelData["features"] = getFeatureNames(model)
 		models = append(models, modelData)
 	}
 
@@ -841,6 +887,10 @@ func (pm *ProviderManager) GetModelByNameOrAlias(name string) (*Model, error) {
 // cloneCatalogModel prevents consumers from changing catalog identity or metadata.
 func cloneCatalogModel(model *Model) *Model {
 	clone := *model
+	if model.MaxOutput != nil {
+		value := *model.MaxOutput
+		clone.MaxOutput = &value
+	}
 	if model.Tools != nil {
 		v := *model.Tools
 		clone.Tools = &v
