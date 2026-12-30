@@ -20,6 +20,7 @@ from fastmcp import Client
 from sqlalchemy.orm import Session
 
 from api.db.db_models import APIToken, Document, DocumentMetadata, Knowledgebase
+from common.constants import RetCode
 from mcp.shared.exceptions import MCPError
 from tests.support.resource_journal import ResourceJournal
 from tests.support.retrieval_rerank_api import rerank_api as rerank_api
@@ -124,6 +125,7 @@ async def test_metadata_pagination_through_host_client(rerank_api: dict[str, Any
     module.TRANSPORT_SSE_ENABLED = False
     module.RATE_LIMIT_RPS = 1000.0
     pages: list[tuple[int, int]] = []
+    selections: list[tuple[list[str], int]] = []
     fail_second = False
 
     async def trace(response: httpx.Response) -> None:
@@ -131,6 +133,8 @@ async def test_metadata_pagination_through_host_client(rerank_api: dict[str, Any
         body = response.json()
         url = response.request.url
         journal.event("mcp-rest-response", path=url.path, query=str(url.params), status=response.status_code, code=body["code"])
+        if url.path.endswith("/datasets"):
+            selections.append((url.params.get_list("ids"), body["code"]))
         if url.path.endswith("/documents"):
             assert url.params["page_size"] == "30" and url.params["orderby"] == "create_time"
             assert response.status_code == 200 and body["code"] == 0
@@ -169,8 +173,11 @@ async def test_metadata_pagination_through_host_client(rerank_api: dict[str, Any
             calls = env["fetch"].call_count
             journal.event("reserve-foreign-mcp-request", dataset=dataset)
             pages.clear()
-            with pytest.raises(MCPError, match="Unknown or inaccessible dataset_ids") as rejected:
+            selections.clear()
+            with pytest.raises(MCPError, match="One or more datasets are missing or inaccessible") as rejected:
                 await denied.call_tool("multirag_retrieval", {"question": "metadata", "dataset_ids": [dataset]})
+            assert selections == [([dataset], RetCode.DATA_ERROR)]
+            assert dataset not in str(rejected.value)
             assert env["fetch"].call_count == calls and not pages
             journal.event("foreign-denied-before-ranking", error_code=rejected.value.code, document_requests=len(pages))
         fail_second = True
