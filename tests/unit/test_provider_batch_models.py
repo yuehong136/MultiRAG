@@ -243,7 +243,6 @@ async def test_paddle_probe_performs_real_keyless_inference_and_closes_listener(
     import threading
     from contextlib import ExitStack
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from uuid import uuid4
 
     from tests.support.resource_journal import ResourceJournal
 
@@ -266,13 +265,13 @@ async def test_paddle_probe_performs_real_keyless_inference_and_closes_listener(
             self.end_headers()
             self.wfile.write(encoded)
 
-    address = ("127.0.0.1", 30000 + int(uuid4().hex[:4], 16) % 20000)
-    journal.event("reserve-listener", address=list(address))
+    journal.event("reserve-listener", address=["127.0.0.1", 0])
     with ExitStack() as cleanup:
-        server = ThreadingHTTPServer(address, Provider, bind_and_activate=False)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Provider, bind_and_activate=False)
         cleanup.callback(server.server_close)
         server.server_bind()
         server.server_activate()
+        address = ("127.0.0.1", server.server_port)
         thread = threading.Thread(target=server.serve_forever, name="owned-ocr-probe")
         thread.start()
         cleanup.callback(thread.join, 5)
