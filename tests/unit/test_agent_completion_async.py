@@ -18,6 +18,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -89,14 +90,15 @@ class _RecordingAsyncSession(AsyncSession):
         super().__init__()
         self.calls: list[str] = []
         self._conv_row = conv_row
-        self.owner_id = owner_id
+        self.canvas = UserCanvas(id="agent-1", user_id=owner_id, canvas_category=CanvasCategory.Agent)
 
     async def run_sync(self, fn, *args, **kwargs):
         self.calls.append("run_sync")
         return fn(Session(), *args, **kwargs)
 
-    async def scalar(self, statement: Any, **kwargs: Any) -> str:
-        return self.owner_id
+    async def scalar(self, statement: Any, **kwargs: Any) -> str | None:
+        lookup = select(UserCanvas.canvas_category).where(UserCanvas.id == self.canvas.id, UserCanvas.user_id == self.canvas.user_id)
+        return self.canvas.canvas_category if statement.compare(lookup) else None
 
     async def get(self, entity: Any, ident: Any, **kwargs: Any) -> Any:
         return API4ConversationService.get_by_id(Session(), ident)
@@ -233,6 +235,27 @@ async def test_completed_workflow_keeps_existing_terminal_contract(completion_st
     assert [frame["event"] for frame in frames] == ["message", "workflow_finished", "message_end"]
     _, payload = completion_stubs["payload"]
     assert "runtime_pause" not in payload["message"][-1]
+
+
+@pytest.mark.parametrize(
+    ("tenant", "agent", "category", "reason"),
+    [
+        ("foreign", "agent-1", CanvasCategory.Agent, "does not belong to the authenticated tenant"),
+        ("tenant-unit", "other", CanvasCategory.Agent, "does not belong to the authenticated tenant"),
+        ("tenant-unit", "agent-1", CanvasCategory.DataFlow, "requires a dataflow preview"),
+    ],
+)
+async def test_completion_rejects_ineligible_canvas_before_reading_session(
+    completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tenant: str, agent: str, category: CanvasCategory, reason: str
+) -> None:
+    db = _RecordingAsyncSession({})
+    db.canvas.canvas_category = category
+    get_session = AsyncMock()
+    monkeypatch.setattr(db, "get", get_session)
+    with pytest.raises(PermissionError, match=reason):
+        [frame async for frame in canvas_service.completion(db, tenant, agent, session_id="sess-1", query="hi")]
+    get_session.assert_not_awaited()
+    assert not db.calls and not _FakeCanvas.task_ids and "payload" not in completion_stubs
 
 
 async def test_completion_raises_when_session_missing(monkeypatch):
