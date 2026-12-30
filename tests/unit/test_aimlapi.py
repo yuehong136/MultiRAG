@@ -78,7 +78,7 @@ async def test_aimlapi_inventory_rejects_partial_or_unsafe_rows(monkeypatch: pyt
     monkeypatch.setattr(model_meta.AIMLAPI, "_client", lambda self: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
     with pytest.raises(model_meta.DiscoveryError) as exc:
         await model_meta.AIMLAPI("synthetic", "https://server.invalid").get_model_list()
-    assert not any(value in str(exc.value) for value in ("private data", "synthetic", "server.invalid"))
+    assert not any(value in str(exc.value) for value in ("private data", "synthetic", "server.invalid", "bad@name"))
 
 
 async def test_aimlapi_discovery_cancellation_closes_transport(monkeypatch: pytest.MonkeyPatch) -> None:

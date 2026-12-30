@@ -83,7 +83,7 @@ async def test_registered_default_never_becomes_a_builtin_placeholder(monkeypatc
     )
     row = (
         TenantModel(id="a" * 32, model_name="registered", model_type=MODEL_TYPE_BITS["embedding"], status="active", extra={}),
-        TenantModelInstance(id="b" * 32, instance_name="local", status="active"),
+        TenantModelInstance(id="b" * 32, instance_name="local", api_key="fixture", status="active"),
         TenantModelProvider(id="c" * 32, provider_name="OpenAI", status="active"),
     )
     db = AsyncSession()

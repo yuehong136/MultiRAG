@@ -932,6 +932,8 @@ class AIMLAPI(Base):
             if not capability or not row.get("id"):
                 continue
             name = identifier(row["id"])
+            if "@" in name:
+                raise DiscoveryError("Invalid AIMLAPI model identity")
             if name not in merged:
                 info = row.get("info")
                 length = context_length(info.get("contextLength") if isinstance(info, dict) else None)
