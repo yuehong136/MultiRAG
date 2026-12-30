@@ -152,6 +152,34 @@ def validate_instance_name(value: str) -> str:
 InstanceName = Annotated[StrictStr, Field(min_length=1, max_length=128), AfterValidator(validate_instance_name)]
 
 
+class AddModelInput(ModelInput):
+    """A single registration may be saved before its capabilities are known."""
+
+    model_name: StrictStr = Field(min_length=1, max_length=128)
+    model_types: list[ModelType] = Field(alias="model_type", default_factory=list, max_length=len(MODEL_TYPE_BITS))
+    max_tokens: StrictInt = Field(ge=0, le=2147483647)
+    extra: ModelOptions = Field(default_factory=dict)
+
+    @field_validator("model_types", mode="before")
+    @classmethod
+    def recognized_capabilities(cls, value: object) -> object:
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            return value
+        return [item for item in value if canonical_model_type(item) in MODEL_TYPE_BITS]
+
+    @model_validator(mode="after")
+    def validate_registration(self) -> "AddModelInput":
+        if self.model_name != self.model_name.strip() or not self.model_name.isprintable():
+            raise ValueError("Invalid model name")
+        if len(self.model_types) != len(set(self.model_types)):
+            raise ValueError("Duplicate model capability")
+        return self
+
+    @property
+    def is_tools(self) -> bool:
+        return self.extra.get("is_tools") is True
+
+
 class InstanceModelInput(ModelInput):
     model_name: StrictStr = Field(min_length=1, max_length=128)
     model_type: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))

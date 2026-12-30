@@ -2891,6 +2891,10 @@ def test_inventory_repairs_only_unambiguous_owned_zero_masks(http: tuple[Any, ..
     assert client.patch(defaults, json={"model_type": "tts"}).status_code == 200
     assert {row["model_type"] for row in client.get(defaults).json()["data"]["models"]} == {"speech2text", "image2text"}
     assert masks() == expected
+    historical = {row["id"]: row for row in client.get(inventory).json()["data"]["items"]}
+    for name in ("ambiguous", "incomplete", "unknown"):
+        row = historical[ids[name]]
+        assert row["model_types"] == [] and row["effective_status"] == "inactive"
     # A user can explicitly configure a previously unknown model. The next
     # inventory read must preserve that edit and the registration metadata.
     changed = client.patch(
@@ -2967,10 +2971,28 @@ def test_inventory_repair_distinguishes_provider_spelling_region_and_ambiguity(h
             db.execute(update(TenantModelInstance).where(TenantModelInstance.id == row.instance_id).values(region=region))
             ids.append(row.id)
     items = client.get("/api/v1/models").json()["data"]["items"]
-    assert {item["id"] for item in items} == set(ids[:2])
+    assert {item["id"] for item in items} == set(ids)
+    assert {item["id"] for item in items if not item["model_types"] and item["effective_status"] == "inactive"} == set(ids[2:])
+    active = client.get("/api/v1/models?active=true").json()["data"]["items"]
+    assert {item["id"] for item in active} == set(ids[:2])
     with Session(engine) as reader:
         assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [4, 9, 0, 0]
         assert {row.provider_name for row in reader.scalars(select(TenantModelProvider))} == {"siliconflow", "Other"}
+
+
+def test_unknown_nonzero_capabilities_abort_inventory_repair(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _ = http
+    with Session(engine) as db, db.begin():
+        repair = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="catalog-chat", model_types=())
+        invalid = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="invalid", model_types=("chat",))
+        repair_id, invalid_id = repair.id, invalid.id
+        invalid.model_type |= 1 << 28
+        mask = invalid.model_type
+    response = client.get("/api/v1/models")
+    assert response.status_code == 500 and "Model inventory operation failed" in response.text
+    with Session(engine) as reader:
+        assert reader.get_one(TenantModel, repair_id).model_type == 0
+        assert reader.get_one(TenantModel, invalid_id).model_type == mask
 
 
 def test_builtin_dataset_creation_preserves_the_selected_embedding(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4006,3 +4028,70 @@ def test_gemini_saved_discovery_uses_live_ids_and_instance_version(http: tuple[A
             assert row.model_name == "embed-b" and row.model_types == ["embedding"] and row.max_tokens == 500
             assert row.id == result.json()["data"]["added"][0]["id"]
         assert calls == ["/api/v1beta/models"] * 6
+
+
+def test_single_registration_preserves_unclassified_owner_rows_until_corrected(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _ = http
+    first = create(client, models=[])
+    second = create(client, "other", models=[])
+    prefix = "/api/v1/providers/OpenAI/instances/"
+    path = prefix + first["id"]
+    url = path + "/models"
+    peer = prefix + second["id"] + "/models"
+    assert client.post(peer, json={"model_name": "unclassified", "model_type": ["chat"], "max_tokens": 0}).status_code == 200
+    pending = []
+    for name, fields in (("unclassified", {}), ("empty", {"model_type": []}), ("future", {"model_type": ["unsupported", "  "]})):
+        response = client.post(url, json={"model_name": name, "max_tokens": 0, **fields})
+        assert response.status_code == 200, response.text
+        row = response.json()["data"]
+        assert row["model_types"] == [] and row["status"] == "active" and row["effective_status"] == "inactive"
+        assert parse_model_id(row["id"]) and row["instance_id"] == first["id"]
+        pending.append(row["id"])
+    assert client.post(url, json={"model_name": "unclassified", "max_tokens": 0}).status_code == 409
+    assert client.get(path + "/connection", params={"model_id": pending[0]}).status_code in (400, 404)
+    assert client.post(url + "/unclassified", json={"message": "no inference"}).status_code == 404
+    defaults = "/api/v1/models/default"
+    assert client.patch(defaults, json={"model_type": "chat", "model_id": pending[0]}).status_code == 400
+    assert client.patch(url + "/unclassified", json={"model_id": pending[0], "model_type": []}).status_code == 422
+    assert client.patch(peer + "/unclassified", json={"model_id": pending[0], "model_type": ["embedding"]}).status_code == 404
+    for model_type in (None, [None], ["chat", 3], ["chat", "chat"], ["asr", "speech2text"], "chat"):
+        assert client.post(url, json={"model_name": "bad", "model_type": model_type, "max_tokens": 1}).status_code == 422
+    for fields in ({"model_name": " bad"}, {"max_tokens": -1}, {"model_types": ["chat"]}, {"instance_name": "other"}):
+        assert client.post(url, json={"model_name": "bad", "max_tokens": 1, **fields}).status_code == 422
+    for model_type in ([], ["chat", "future"]):
+        assert client.put(path, json={"model_info": [{"model_name": "bad", "model_type": model_type, "max_tokens": 0}]}).status_code == 422
+    response = client.post(url, json={"model_name": "mixed", "model_type": ["chat", "", "future", "embedding"], "max_tokens": 15})
+    assert response.status_code == 200, response.text
+    mixed = response.json()["data"]
+    assert mixed["model_types"] == ["chat", "embedding"] and mixed["effective_status"] == "active"
+    inherited = client.post(url, json={"model_name": "catalog-chat", "max_tokens": 0}).json()["data"]
+    assert inherited["model_types"] == ["chat", "image2text"]
+    assert client.get(path + "/connection").status_code == 200
+    for listing in (url, "/api/v1/models"):
+        inventory = client.get(listing).json()["data"]
+        rows = {row["id"]: row for row in inventory["items"]}
+        assert all(rows[identifier]["model_types"] == [] and rows[identifier]["effective_status"] == "inactive" for identifier in pending)
+        assert rows[mixed["id"]]["effective_status"] == "active"
+    assert not set(pending) & {row["id"] for row in client.get("/api/v1/models?active=true").json()["data"]["items"]}
+    with Session(engine) as db:
+        assert not db.scalar(select(TenantModel.id).where(TenantModel.model_name == "bad"))
+        assert all(db.get_one(TenantModel, identifier).model_type == 0 for identifier in pending)
+        assert db.get_one(TenantModel, mixed["id"]).model_type == 3
+        with pytest.raises(LookupError):
+            get_model_config_by_id(db, pending[0], tenant_id=owner, model_type="chat")
+    result = client.patch(url + "/unclassified", json={"model_id": pending[0], "model_type": ["chat"], "max_tokens": 41})
+    assert result.status_code == 200, result.text
+    assert result.json()["data"]["id"] == pending[0] and result.json()["data"]["effective_status"] == "active"
+    assert client.patch(defaults, json={"model_type": "chat", "model_id": pending[0]}).status_code == 200
+    assert client.patch(defaults, json={"model_type": "embedding", "model_id": mixed["id"]}).status_code == 200
+    ocr = client.post(url, json={"model_name": "ocr", "model_type": ["ocr"], "max_tokens": 0}).json()["data"]
+    assert client.patch(defaults, json={"model_type": "ocr", "model_id": ocr["id"]}).status_code == 200
+    expected = {"chat": pending[0], "embedding": mixed["id"], "ocr": ocr["id"]}
+    for kind in ("chat", "ocr", "embedding"):
+        assert client.patch(defaults, json={"model_type": kind, "model_id": ""}).status_code == 200
+        identifier = expected.pop(kind)
+        assert {row["model_type"]: row["model_id"] for row in client.get(defaults).json()["data"]["models"]} == expected
+        with Session(engine) as db:
+            assert db.get_one(TenantModel, identifier).status == "active"
+            assert get_model_config_by_id(db, identifier, tenant_id=owner, model_type=kind)["id"] == identifier
+            assert db.get_one(TenantModel, pending[0]).max_tokens == 41
