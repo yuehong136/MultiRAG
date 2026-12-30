@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -292,3 +293,32 @@ async def test_missing_first_tool_slot_starts_nothing(monkeypatch: pytest.Monkey
 async def test_incomplete_tool_name_holds_every_sibling(monkeypatch: pytest.MonkeyPatch, model: Any, prefix: str) -> None:
     deltas = [[call(1, name=prefix)], [call(0)]]
     await Exchange(monkeypatch, model, True, lambda request: sse(request, deltas)).refused()
+
+
+async def test_text_before_fragmented_call_is_live_and_tool_runs_once(monkeypatch: pytest.MonkeyPatch, model: Any) -> None:
+    def response(request: httpx.Request) -> httpx.Response:
+        chunks = [
+            _envelope("chat.completion.chunk", [{"index": 0, "delta": delta, "finish_reason": None}])
+            for delta in ({"role": "assistant", "reasoning_content": "consider"}, {"content": "part"}, {"content": "part"})
+        ]
+        prefix = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks).encode()
+        tail = sse(request, [[call(0, '{"to":')], [{"index": 0, "function": {"arguments": '"good"}'}}]])
+        return httpx.Response(200, content=prefix + tail.content, headers={"content-type": "text/event-stream"}, request=request)
+
+    from api.db.services.llm_service import LLMBundle
+
+    exchange = Exchange(monkeypatch, model, True, response)
+    # The SDK stream includes private tool records for the run journal. Only the
+    # non-verbose bundle defines the public delta contract consumed by Agent.
+    bundle = LLMBundle.__new__(LLMBundle)
+    bundle.mdl, bundle.is_tools, bundle.langfuse, bundle.verbose_tool_use = model, True, None, False
+    bundle._record_usage_async = AsyncMock(return_value=True)
+    history = [{"role": "user", "content": "question"}]
+    answer = "".join([delta async for delta in bundle.async_chat_streamly_delta("", history, {}, **exchange.options)])
+    assert answer.count("partpart") == 1 and answer.count("finished") == 1
+    assert exchange.session.started == [("send", {"to": "good"})]
+    assert len(exchange.requests) == 2
+    first, result = exchange.requests[1][-2:]
+    assert len(first["tool_calls"]) == 1 and first["tool_calls"][0]["id"] == "id-0"
+    assert result["role"] == "tool" and result["tool_call_id"] == "id-0" and result["content"] == "applied"
+    assert "applied" not in answer and GOOD not in answer

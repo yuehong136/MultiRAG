@@ -1775,7 +1775,10 @@ func runAgentStreamingModel(t *testing.T, kind, action, template, want string) [
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"reasoning_content":"想法","content":"甲"}}]}`+"\n\n")
+		// Independent provider frames must reach the client before the final delta.
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"reasoning_content":"想法"}}]}`+"\n\n")
+		w.(http.Flusher).Flush()
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"甲"}}]}`+"\n\n")
 		w.(http.Flusher).Flush()
 		select {
 		case <-r.Context().Done():
@@ -1864,6 +1867,15 @@ func runAgentStreamingModel(t *testing.T, kind, action, template, want string) [
 		seen = append(seen, event)
 		if !first && event.Event == "message" && event.Data["content"] == "甲" && action != "buffered" {
 			first = true
+			var early strings.Builder
+			for _, frame := range seen {
+				if frame.Event == "message" {
+					early.WriteString(AgentMessageText(frame.Data))
+				}
+			}
+			if !strings.HasSuffix(early.String(), "<think>想法</think>甲") {
+				t.Fatalf("out-of-order live response %q", early.String())
+			}
 			select {
 			case <-closed:
 				t.Fatal("provider already finished")
