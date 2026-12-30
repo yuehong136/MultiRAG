@@ -188,7 +188,12 @@ def test_beta_http_auth_and_foreign_owner_denial_have_no_session_writes(release_
     url = f"{env['base']}/api/v1/agentbots/{agent_id}/completions"
     for credential in ["", "Bearer invalid", f"Bearer {foreign_beta}"]:
         response = env["client"].post(url, headers={"Authorization": credential}, json={"query": "denied", "stream": False}, timeout=30)
-        assert response.status_code in {200, 401, 403} and response.json().get("code", -1) != 0, response.text
+        assert response.status_code == 200 and response.headers["Content-Type"].startswith("application/json")
+        if credential == f"Bearer {foreign_beta}":
+            assert response.json() == {"code": 102, "message": "Agent not found."}
+        else:
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.json() == {"code": 102, "message": "Authorization is not valid!"}
     with Session(env["engine"]) as db:
         assert db.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0
         assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id)) == len(before["versions"])
