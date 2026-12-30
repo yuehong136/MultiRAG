@@ -266,7 +266,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-python
         with:
-          tokenizer: 'true'
+          assets: 'true'
       - name: Real Elasticsearch contracts
         run: make integration-elasticsearch
       - name: Real SereneDB document contracts
