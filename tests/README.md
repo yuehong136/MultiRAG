@@ -92,6 +92,8 @@ exec，在 Windows 上登记任何内容前即拒绝；其单测与经它运行�
 按所选文件准备依赖。默认启动带随机密码的临时容器，退出时回收。也可提供独占且可销毁的
 `SERENEDB_TEST_DSN`。显式指定的服务不可用会直接失败。探针只读验证原生 JSON 提取，
 不会选择应用的 `SERENEDB_DSN` 或用关系库充当文档库。
+只选 SereneDB 文件时，运行器在收集测试前临时设置 `DOC_ENGINE=serenedb`，无需启动 Milvus。
+混合运行保留原引擎设置，SereneDB 用例自行切换。
 
 Go 使用同一测试变量，文档状态测试另需 `MULTIRAG_AFTERDCF_G_CONFIG` 指向隔离的
 PostgreSQL、Redis、MinIO 配置。运行 `REQUIRE_SERVICES=1 go test -race -tags integration -count=1 ./internal/engine ./internal/engine/serenedb ./internal/service/document -run '^TestSereneDB'`。
