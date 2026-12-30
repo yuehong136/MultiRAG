@@ -519,14 +519,6 @@
                     "is_tools": true
                 },
                 {
-                    "llm_name": "qwen-tts-flash",
-                    "max_tokens": 8192,
-                    "mdl_type": [
-                        "tts"
-                    ],
-                    "is_tools": false
-                },
-                {
                     "llm_name": "qwen-asr-flash",
                     "max_tokens": 8192,
                     "mdl_type": [
