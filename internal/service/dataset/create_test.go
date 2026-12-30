@@ -17,7 +17,7 @@ import (
 
 func TestCreateDatasetAllocatesTenantSuffix(t *testing.T) {
 	f := datasetScratch(t)
-	if err := f.DB.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.File{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
 		t.Fatal(err)
 	}
 	s := NewDatasetService()

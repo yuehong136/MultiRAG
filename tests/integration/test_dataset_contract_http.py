@@ -263,6 +263,46 @@ def test_team_member_settings_and_revocation(contracts: dict[str, Any]) -> None:
     assert stored(env, dataset)["permission"] == "me"
 
 
+def test_member_rename_is_scoped_to_dataset_owner(contracts: dict[str, Any]) -> None:
+    env = contracts
+    owner, _, member = env["users"]
+    dataset, sibling = env["datasets"][:2]
+    old = stored(env, dataset)["name"]
+    conflict = stored(env, sibling)["name"].upper()
+    member_dataset = create(env)
+    target = member_dataset["name"]
+    folders = [uuid4().hex for _ in range(3)]
+    env["contract_record"]["files"].extend(folders)
+    env["save_record"]()
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(role="normal"))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(permission="team"))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == member_dataset["id"]).values(tenant_id=member, created_by=member))
+        for key, tenant, source in zip(folders, [owner, member, owner], [FileSource.KNOWLEDGEBASE, FileSource.KNOWLEDGEBASE, ""], strict=True):
+            db.add(File(id=key, parent_id=tenant, tenant_id=tenant, created_by=tenant, name=old, type="folder", source_type=source))
+        db.commit()
+
+    def rename(name: str) -> dict[str, Any]:
+        response = request_api(env, "PUT", "/datasets/" + dataset, payload={"name": name}, credential=env["jwt"][2])
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def verify(expected: str) -> None:
+        assert stored(env, dataset)["name"] == expected
+        with env["engine"].connect() as db:
+            rows = db.execute(sa.select(File.id, File.name).where(File.id.in_(folders))).all()
+            assert dict(rows) == dict(zip(folders, [expected, old, old], strict=True))
+
+    assert "already exists" in rename(conflict)["message"]
+    verify(old)
+    assert rename(target)["code"] == 0
+    verify(target)
+    with env["engine"].begin() as db:
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(status="0"))
+    assert rename("forbidden")["code"] != 0
+    verify(target)
+
+
 def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict[str, Any]) -> None:
     env = contracts
     field = "compilation_template_group_id"

@@ -47,7 +47,7 @@ func (p *rankWriteProbe) UpdateChunks(ctx context.Context, filter, change map[st
 
 func TestDatasetTeamSettingsTransactions(t *testing.T) {
 	f := datasetScratch(t)
-	if err := f.DB.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.File{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tenant := range []string{"team", "owner"} {
@@ -74,6 +74,54 @@ func TestDatasetTeamSettingsTransactions(t *testing.T) {
 		}
 	}
 	check()
+	t.Run("rename follows dataset owner and transaction", func(t *testing.T) {
+		active := "1"
+		if err := f.DB.Create(&entity.Knowledgebase{
+			ID: "sibling", TenantID: "team", CreatedBy: "team", Name: "Actual Conflict",
+			Status: &active, ParserID: "naive", ParserConfig: entity.JSONMap{},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []entity.File{
+			{ID: "managed", TenantID: "team", SourceType: "knowledgebase", Type: "folder"},
+			{ID: "other-tenant", TenantID: actor, SourceType: "knowledgebase", Type: "folder"},
+			{ID: "ordinary", TenantID: "team", Type: "folder"},
+			{ID: "same-name-document", TenantID: "team", SourceType: "knowledgebase", Type: "doc"},
+		} {
+			row.CreatedBy, row.ParentID, row.Name = row.TenantID, row.TenantID, teamKB
+			if err := f.DB.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkRename := func(expected string) {
+			t.Helper()
+			var name, folder string
+			var untouched int
+			if err := f.Read.QueryRow("SELECT name FROM t_ai_knowledgebases WHERE id=$1", teamKB).Scan(&name); err != nil || name != expected {
+				t.Fatal("dataset rename", name, err)
+			}
+			if err := f.Read.QueryRow("SELECT name FROM t_ai_files WHERE id='managed'").Scan(&folder); err != nil || folder != expected {
+				t.Fatal("managed folder", folder, err)
+			}
+			if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_files WHERE id<>'managed' AND name=$1", teamKB).Scan(&untouched); err != nil || untouched != 3 {
+				t.Fatal("unrelated entries changed", untouched, err)
+			}
+		}
+		conflict, target := "actual conflict", tagKB // The member already owns a dataset matching target.
+		for _, invalid := range []coresvc.UpdateDatasetRequest{
+			{Name: &conflict},
+			{Name: &target, Connectors: &[]coresvc.DatasetConnectorRequest{{ID: "owner-source"}}},
+		} {
+			if _, code, err := svc.UpdateDataset(ctx, teamKB, actor, invalid, nil); err == nil || code != common.CodeDataError {
+				t.Fatal("invalid rename accepted", code, err)
+			}
+			checkRename(teamKB)
+		}
+		if _, code, err := svc.UpdateDataset(ctx, teamKB, actor, coresvc.UpdateDatasetRequest{Name: &target}, nil); err != nil || code != common.CodeSuccess {
+			t.Fatal(code, err)
+		}
+		checkRename(target)
+	})
 	enabled := true
 	if _, code, err := svc.UpdateMetadataConfig(ctx, teamKB, actor, coresvc.MetadataConfigRequest{Metadata: json.RawMessage(`[{"key":"topic","type":"string"}]`), Enabled: &enabled}); err != nil || code != common.CodeSuccess {
 		t.Fatal(code, err)

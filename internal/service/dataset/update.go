@@ -126,6 +126,14 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 				return err
 			}
 		}
+		if name, changed := updates["name"].(string); changed && name != kb.Name {
+			// File bindings resolve the managed folder by the dataset owner's tenant and name.
+			if err := tx.Model(&entity.File{}).
+				Where("tenant_id = ? AND name = ? AND source_type = ? AND type = ?", tenantID, kb.Name, "knowledgebase", "folder").
+				Update("name", name).Error; err != nil {
+				return err
+			}
+		}
 		var connectors []*dao.ConnectorDatasetListItem
 		if req.Connectors != nil {
 			links := make([]dao.DatasetConnectorLink, 0, len(*req.Connectors))
