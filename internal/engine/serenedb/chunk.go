@@ -468,12 +468,29 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[strin
 	if err != nil {
 		return err
 	}
+	doc, source := condition["doc_id"]
+	status, availability := newValue["available_int"]
+	if source && availability && len(newValue) == 1 && fmt.Sprint(status) == "1" {
+		// Mothers are context only, even for pre-existing child references.
+		args = nil
+		parents, err := buildFilters(&args, map[string]any{"doc_id": doc}, []string{datasetID}, false, true)
+		if err != nil {
+			return err
+		}
+		sets = []string{"available_int=CASE WHEN id IN (SELECT mom_id FROM " + baseName + " WHERE " + parents + " AND compile_kwd IS NULL AND mom_id IS NOT NULL) THEN 0 ELSE 1 END"}
+	}
 	where, err := buildFilters(&args, condition, []string{datasetID}, false, true)
 	if err != nil {
 		return err
 	}
+	if source && condition["compile_kwd"] == nil {
+		where += " AND compile_kwd IS NULL"
+	}
 	ok, err := e.tableExists(ctx, baseName)
 	if err != nil || !ok {
+		if err == nil && source && availability {
+			return errors.New("serenedb: missing source chunk store")
+		}
 		return err
 	}
 	return e.exec(ctx, "UPDATE "+baseName+" SET "+strings.Join(sets, ",")+" WHERE "+where, args...)
@@ -539,6 +556,6 @@ func (e *Engine) DocumentChunkCount(ctx context.Context, base, kb, doc string) (
 		return 0, err
 	}
 	var n int64
-	err = e.db.QueryRowContext(ctx, "SELECT count(*) FROM "+base+" WHERE kb_id=$1 AND doc_id=$2", kb, doc).Scan(&n)
+	err = e.db.QueryRowContext(ctx, "SELECT count(*) FROM "+base+" WHERE kb_id=$1 AND doc_id=$2 AND compile_kwd IS NULL", kb, doc).Scan(&n)
 	return n, err
 }

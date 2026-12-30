@@ -149,7 +149,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 	} else if counter, ok := s.docEngine.(interface {
 		DocumentChunkCount(context.Context, string, string, string) (int64, error)
 	}); ok {
-		if s.engineType == serverconfig.EngineElasticsearch {
+		if s.engineType == serverconfig.EngineElasticsearch || s.engineType == serverconfig.EngineSereneDB {
 			prefix = "multirag_" + kb.TenantID
 		}
 		count, err = counter.DocumentChunkCount(ctx, prefix, datasetID, id)

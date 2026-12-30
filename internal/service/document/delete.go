@@ -674,7 +674,7 @@ func readDocumentDeleteFiles(tx *gorm.DB, tenantID string, ids []string, lock bo
 
 func (s *DocumentDeleteService) documentDeleteBase(kb *entity.Knowledgebase) (string, error) {
 	switch s.engineType {
-	case serverconfig.EngineElasticsearch, serverconfig.EngineType("opensearch"):
+	case serverconfig.EngineElasticsearch, serverconfig.EngineSereneDB, serverconfig.EngineType("opensearch"):
 		return "multirag_" + kb.TenantID, nil
 	case serverconfig.EngineInfinity:
 		return "multirag_" + kb.TenantID + "_" + kb.Name, nil
