@@ -227,6 +227,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		return fmt.Errorf("model stream sender is required")
 	}
 	scanner := newChatEventReader(reader, d.compatible, true)
+	cleaner := d.compatible.minimaxFilter()
 	receivedAnswer, finished := false, false
 	rootStop := false
 	var toolChoice int
@@ -265,6 +266,11 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 				if err := emit(tail.content, tail.reasoning); err != nil {
 					return err
 				}
+			}
+		}
+		if tail := cleaner.flush(); tail != "" {
+			if err := emit(tail, ""); err != nil {
+				return err
 			}
 		}
 		if toolFinish && len(calls) == 0 {
@@ -456,7 +462,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 						return err
 					}
 				}
-			} else if err := emit(content, reasoning); err != nil {
+			} else if err := emit(cleaner.feed(content), reasoning); err != nil {
 				return err
 			}
 		}

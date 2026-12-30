@@ -8,6 +8,7 @@ import requests
 from common.token_utils import num_tokens_from_string
 from core.llm.chat_model.base import LENGTH_NOTIFICATION_CN, LENGTH_NOTIFICATION_EN, Base
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
+from core.llm.chat_model.minimax_content import MiniMaxContent, clean_minimax_content
 from core.llm.chat_model.minimax_response import MiniMaxError, check_minimax_response
 from core.nlp import is_chinese
 
@@ -47,7 +48,7 @@ class MiniMaxChat(Base):
         payload = json.dumps({"model": self.model_name, "messages": history, **gen_conf})
         with requests.request("POST", url=self.base_url, params=self.query, headers=headers, data=payload, timeout=self.client.timeout) as result:
             response = self._checked_body(result)
-        ans = response["choices"][0]["message"]["content"].strip()
+        ans = clean_minimax_content(response["choices"][0]["message"]["content"]).strip()
         if response["choices"][0]["finish_reason"] == "length":
             if is_chinese(ans):
                 ans += LENGTH_NOTIFICATION_CN
@@ -63,6 +64,7 @@ class MiniMaxChat(Base):
             if k not in ["temperature", "top_p", "max_tokens"]:
                 del gen_conf[k]
         total_tokens = 0
+        cleaner = MiniMaxContent()
         try:
             headers = {
                 "Authorization": f"Bearer {self.api_key}",
@@ -91,8 +93,10 @@ class MiniMaxChat(Base):
                         total_tokens = tol
                     elif text:
                         total_tokens += num_tokens_from_string(text)
-                    if text:
-                        yield text
+                    if text and (part := cleaner.feed(text)):
+                        yield part
+                if tail := cleaner.flush():
+                    yield tail
         except MiniMaxError as exc:
             yield f"\n**ERROR**: {exc}"
             yield total_tokens

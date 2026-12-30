@@ -49,6 +49,7 @@ from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, Supporte
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
+from core.llm.chat_model.minimax_content import MiniMaxContent, clean_minimax_content
 from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.gemini import gemini_base, google_history, output_token_limit, with_system_instruction
@@ -440,6 +441,9 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
     max_rounds: int
     base_delay: float
 
+    def _minimax_content(self) -> MiniMaxContent | None:
+        return None
+
     @abstractmethod
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -638,6 +642,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 try:
                     if not summary:
                         logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
+                    cleaner = self._minimax_content()
                     async with self._tool_response(run.history, conf, stream=True, allow_tools=not summary, chat_template_kwargs=chat_template_kwargs) as response:
                         async for chunk in response:
                             usage.observe(chunk)
@@ -654,6 +659,10 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                                 calls.add(getattr(choice, "index", 0), call)
                             if content or thought:
                                 usage.count_content(chunk, content, tool_round=True)
+                            if cleaner is not None:
+                                content = cleaner.feed(content)
+                                if finish_reason:
+                                    content += cleaner.flush()
                             if thought and not summary:
                                 if self._need_reasoning_content_back():
                                     reasoning += thought
@@ -667,6 +676,11 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                             if finish_reason == "length" and not calls:
                                 emitted = True
                                 yield self._length_stop("")
+                    if cleaner is not None and (tail := cleaner.flush()):
+                        emitted = True
+                        answered |= bool(tail.strip())
+                        text += tail
+                        yield tail
                     tokens = tokens.plus(usage.total())
                     break
                 except Exception as error:
@@ -2115,6 +2129,9 @@ class LiteLLMBase(_AsyncToolChat):
     def _need_reasoning_content_back(self) -> bool:
         return self.provider == SupportedLiteLLMProvider.DeepSeek
 
+    def _minimax_content(self) -> MiniMaxContent | None:
+        return MiniMaxContent() if self.provider == SupportedLiteLLMProvider.MiniMax else None
+
     @asynccontextmanager
     async def _completion(self, completion_args: dict[str, Any]) -> AsyncIterator[Any]:
         """Own the provider HTTP client through response and stream consumption.
@@ -2168,6 +2185,10 @@ class LiteLLMBase(_AsyncToolChat):
                     response = await stack.enter_async_context(response)
                 elif hasattr(response, "aclose"):
                     stack.push_async_callback(response.aclose)
+            elif self.provider == SupportedLiteLLMProvider.MiniMax and getattr(response, "choices", None):
+                message = response.choices[0].message
+                if message and isinstance(message.content, str):
+                    message.content = clean_minimax_content(message.content)
             yield response
 
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
@@ -2233,6 +2254,7 @@ class LiteLLMBase(_AsyncToolChat):
         for attempt in range(self.max_retries + 1):
             emitted = False
             usage = _StreamUsage()
+            cleaner = self._minimax_content()
             try:
                 async with self._completion(completion_args) as stream:
                     async for resp in stream:
@@ -2244,15 +2266,19 @@ class LiteLLMBase(_AsyncToolChat):
                         if not hasattr(delta, "content") or delta.content is None:
                             delta.content = ""
 
+                        usage.count_content(resp, delta.content)
+                        finish_reason = getattr(resp.choices[0], "finish_reason", None)
+                        content = delta.content
+                        if cleaner is not None:
+                            content = cleaner.feed(content)
+                            if finish_reason:
+                                content += cleaner.flush()
                         _reasoning = self._reasoning_text(delta)
                         if kwargs.get("with_reasoning", True) and _reasoning:
                             ans = f"<think>{_reasoning}</think>"
                         else:
-                            ans = delta.content
+                            ans = content
 
-                        usage.count_content(resp, delta.content)
-
-                        finish_reason = resp.choices[0].finish_reason if hasattr(resp.choices[0], "finish_reason") else ""
                         if finish_reason == "length":
                             if is_chinese(ans):
                                 ans += LENGTH_NOTIFICATION_CN
@@ -2261,8 +2287,10 @@ class LiteLLMBase(_AsyncToolChat):
 
                         emitted |= bool(ans)
                         yield ans
-                        if kwargs.get("with_reasoning", True) and _reasoning and delta.content:
-                            yield delta.content
+                        if kwargs.get("with_reasoning", True) and _reasoning and content:
+                            yield content
+                if cleaner is not None and (tail := cleaner.flush()):
+                    yield tail
                 yield total_tokens.plus(usage.total())
                 return
             except Exception as error:

@@ -250,6 +250,9 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if err != nil {
 		return nil, err
 	}
+	if d.provider == "minimax" {
+		content = minimaxToken.ReplaceAllString(content, "")
+	}
 	if d.inlineThink && d.provider != "jina" {
 		var inline string
 		content, inline = splitNovitaThink(content)
@@ -361,6 +364,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		return decoder.stream(resp.Body, apiConfig, d.requireToolDone, sender, results, modelUsage)
 	}
 	scanner := newChatEventReader(resp.Body, d, d.sseEvents)
+	cleaner := d.minimaxFilter()
 	receivedAnswer, finished := false, false
 	var usage chatStreamUsage
 	waitForUsage := body["stream_options"] != nil
@@ -394,6 +398,11 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 				if err := emit(tail.content, tail.reasoning); err != nil {
 					return err
 				}
+			}
+		}
+		if tail := cleaner.flush(); tail != "" {
+			if err := emit(tail, ""); err != nil {
+				return err
 			}
 		}
 		if !receivedAnswer {
@@ -530,7 +539,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 					return err
 				}
 			}
-		} else if err := emit(content, ""); err != nil {
+		} else if err := emit(cleaner.feed(content), ""); err != nil {
 			return err
 		}
 
