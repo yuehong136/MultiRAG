@@ -225,6 +225,23 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	if err != nil {
 		return nil, err
 	}
+	// Retrieval preserves one index per authorized KB, including repeated
+	// owners. A multi-tenant query must not grant every KB to every table.
+	grouped := map[string][]string{}
+	if len(req.IndexNames) > 1 && len(req.KbIDs) > 1 {
+		owners := map[string]string{}
+		if len(req.IndexNames) != len(req.KbIDs) {
+			return nil, errors.New("serenedb: ambiguous dataset scope")
+		}
+		for i, kb := range req.KbIDs {
+			table := req.IndexNames[i]
+			if owner, ok := owners[kb]; ok && owner != table {
+				return nil, errors.New("serenedb: conflicting dataset owners")
+			}
+			owners[kb] = table
+			grouped[table] = append(grouped[table], kb)
+		}
+	}
 	var clauses []string
 	if len(req.MatchExprs) > 0 {
 		clauses = append(clauses, "_score DESC")
@@ -260,9 +277,17 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		if !present {
 			continue
 		}
-		branch := "SELECT * FROM " + table + " WHERE " + where
+		scoped := where
+		if len(grouped) > 1 {
+			ids := make([]string, len(grouped[table]))
+			for i, kb := range grouped[table] {
+				ids[i] = args.bind(kb)
+			}
+			scoped += " AND kb_id IN (" + strings.Join(ids, ",") + ")"
+		}
+		branch := "SELECT * FROM " + table + " WHERE " + scoped
 		if len(req.MatchExprs) > 0 {
-			branch = buildFusionSQL(table, where, pm, &args)
+			branch = buildFusionSQL(table, scoped, pm, &args)
 		}
 		branches = append(branches, "("+branch+")")
 	}

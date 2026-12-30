@@ -131,6 +131,21 @@ async def test_app_rerank_without_query_vector_has_no_components(backend: str) -
     assert await scores(dealer, SPARSE) == {"hit": (12.5, None, None)}
 
 
+async def test_serenedb_reranks_projected_vectors_without_a_second_search() -> None:
+    fields = {
+        "aligned": chunk(0.3, content_ltks="aligned", q_2_vec=[2.0, 0.0]),
+        "orthogonal": chunk(0.7, content_ltks="orthogonal", q_2_vec=[0.0, 3.0]),
+        "missing": chunk(0.2, content_ltks="missing"),
+    }
+    dealer = dealer_for("serenedb", fields, [1.0, 0.0])
+    assert await scores(dealer, {"hybrid": {"weight_sparse": 0.5, "weight_dense": 0.5}}) == {
+        "aligned": (pytest.approx(0.625), pytest.approx(1.0), 0.25),
+        "orthogonal": (pytest.approx(0.375), pytest.approx(0.0), 0.75),
+        "missing": (pytest.approx(0.25), None, 0.5),
+    }
+    assert await scores(dealer_for("serenedb", {"hit": chunk(2.0)}, query_vector=[]), SPARSE) == {"hit": (2.0, None, None)}
+
+
 async def test_rerank_model_components_are_kept_including_zero() -> None:
     fields = {"first": chunk(0.1, content_ltks="aligned"), "second": chunk(0.1, content_ltks="orthogonal")}
     model = SimpleNamespace(similarity=lambda _query, _texts: (np.array([0.9, 0.0]), 0))

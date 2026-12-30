@@ -88,6 +88,12 @@ def test_serenedb_retrieval_vectors_lexical_and_aggregation() -> None:
         engine.insert(rows, table, "k")
         engine.insert([row("f", "alpha", unit)], table, "wrong")
         engine.insert([row("z", "zeta", unit)], other, "k")
+        scoped_tables = engine.search(["id"], [], {}, [], OrderByExpr(), 0, 10, [table, other], ["wrong", "k"])
+        assert engine.get_doc_ids(scoped_tables) == ["f", "z"]
+        with pytest.raises(ValueError):
+            engine.search(["id"], [], {}, [], OrderByExpr(), 0, 10, [table, other], ["wrong", "k", "extra"])
+        with pytest.raises(ValueError, match="ownership"):
+            engine.search(["id"], [], {}, [], OrderByExpr(), 0, 10, [table, other], ["k", "k"])
         scoped = query([], agg=["tag_kwd"], limit=2)
         assert scoped.total == 4 and engine.get_doc_ids(scoped) == ["a", "b"]
         assert engine.get_aggregation(scoped, "tag_kwd") == [("a", 4), ("b", 4)]

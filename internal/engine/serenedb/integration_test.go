@@ -426,3 +426,27 @@ func TestSereneDBSkillsPublication(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 }
+
+func TestSereneDBTenantDatasetAssociations(t *testing.T) {
+	e := liveEngine(t)
+	first, second := liveTable(t, e), liveTable(t, e)
+	ctx := t.Context()
+	for _, p := range [][3]string{{first, "a", "one"}, {first, "b", "two"}, {first, "c", "foreign"}, {second, "a", "misplaced"}, {second, "c", "three"}} {
+		if _, err := e.InsertChunks(ctx, []map[string]any{{"id": p[2], "q_4_vec": []float64{1, 0, 0, 0}}}, p[0], p[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := &types.SearchRequest{IndexNames: []string{first, first, second}, KbIDs: []string{"a", "b", "c"}, Limit: 10, SelectFields: []string{"id", "q_4_vec"}}
+	got, err := e.Search(ctx, req)
+	if err != nil || got.Total != 3 || strings.Join(e.GetDocIDs(got.Chunks), ",") != "one,three,two" {
+		t.Fatal(got, err)
+	}
+	req.IndexNames = []string{first, second}
+	if _, err := e.Search(ctx, req); err == nil {
+		t.Fatal("accepted ambiguous scope")
+	}
+	req.KbIDs = []string{"a", "a"}
+	if _, err := e.Search(ctx, req); err == nil {
+		t.Fatal("accepted conflicting owners")
+	}
+}
