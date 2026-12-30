@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -90,6 +91,59 @@ func TestCodeExec_Info(t *testing.T) {
 	}
 	if !strings.Contains(info.Desc, "Python") {
 		t.Errorf("Desc = %q, want to mention Python", info.Desc)
+	}
+	if !strings.Contains(info.Desc, "main") || !strings.Contains(info.Desc, "export") {
+		t.Errorf("model must see the Python and JavaScript entry points: %s", info.Desc)
+	}
+	params, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Properties map[string]struct {
+			Type        string
+			Enum        []string
+			Description string
+		}
+		Required []string
+	}
+	if err := json.Unmarshal(encoded, &spec); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(spec.Required)
+	lang, script := spec.Properties["lang"], spec.Properties["script"]
+	if len(spec.Properties) != 2 || !slices.Equal(spec.Required, []string{"lang", "script"}) ||
+		lang.Type != "string" || !slices.Equal(lang.Enum, []string{"python", "javascript"}) ||
+		script.Type != "string" || !strings.Contains(script.Description, "main") {
+		t.Errorf("unexpected model-facing execute_code schema: %s", encoded)
+	}
+}
+
+func TestCodeExecToolForwardsAdvertisedParameters(t *testing.T) {
+	prev := GetSandboxClient()
+	t.Cleanup(func() { SetSandboxClient(prev) })
+	var calls []SandboxRequest
+	SetSandboxClient(stubSandbox(func(_ context.Context, req SandboxRequest) (*SandboxResponse, error) {
+		calls = append(calls, req)
+		return &SandboxResponse{StructuredResult: map[string]any{"present": true, "value": "ok"}}, nil
+	}))
+	for _, tt := range []struct{ lang, runtime, script string }{
+		{"python", "python", "def main(): return 'ok'"},
+		{"javascript", "nodejs", "module.exports.main = () => 'ok'"},
+	} {
+		raw, err := json.Marshal(map[string]string{"lang": tt.lang, "script": tt.script})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls = nil
+		result, err := NewCodeExecTool().InvokableRun(t.Context(), string(raw))
+		if err != nil || len(calls) != 1 || calls[0].Lang != tt.runtime || calls[0].Script != tt.script || !strings.Contains(result, `"content":"ok"`) {
+			t.Fatalf("bad %s call: %#v, %q, %v", tt.lang, calls, result, err)
+		}
 	}
 }
 

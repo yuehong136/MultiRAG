@@ -384,3 +384,18 @@ def test_process_execution_result_preserves_json_looking_string_when_metadata_ma
     assert result["result"] == '{"a":1}'
     assert result["actual_type"] == "String"
     assert result["content"] == '{"a":1}'
+
+
+def test_execute_code_model_schema_has_only_required_lang_and_script() -> None:
+    definition = code_exec.CodeExecParam().get_meta()
+    assert definition["type"] == "function"
+    function = definition["function"]
+    assert function["name"] == "execute_code"
+    assert "def main(" in function["description"] and "module.exports = { main }" in function["description"]
+    params = function["parameters"]
+    assert params["type"] == "object"
+    assert set(params["properties"]) == set(params["required"]) == {"lang", "script"}
+    assert params["properties"]["lang"]["type"] == "string"
+    assert params["properties"]["lang"]["enum"] == ["python", "javascript"]
+    assert params["properties"]["script"]["type"] == "string"
+    assert "main" in params["properties"]["script"]["description"]
