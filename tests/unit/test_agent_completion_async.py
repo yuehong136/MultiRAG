@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from agent import canvas as agent_canvas
+from api.db import CanvasCategory
+from api.db.db_models import UserCanvas
 from api.db.services import canvas_service
 from api.db.services.api_service import API4ConversationService
 from api.db.services.canvas_service import UserCanvasService
@@ -351,7 +353,8 @@ def agent_route_stubs(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> Te
 
     client.app.dependency_overrides[async_token_required] = lambda: "tenant-unit"
     client.app.dependency_overrides[async_beta_token_required] = lambda: "tenant-unit"
-    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value="tenant-unit"))
+    canvas = UserCanvas(id="agent-1", user_id="tenant-unit", canvas_category=CanvasCategory.Agent, dsl={})
+    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value=canvas))
     return client
 
 
@@ -498,7 +501,6 @@ def test_canvas_run_rejects_non_owner(client, monkeypatch):
 def test_restful_agent_delegation_refusal_is_not_an_unhandled_error(
     agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, release: bool, openai_compatible: bool, stream: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from api.db import CanvasCategory
     from api.db.db_models import get_async_db
     from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
     from api.utils.api_utils import async_current_user
@@ -550,7 +552,6 @@ def test_restful_agent_delegation_refusal_is_not_an_unhandled_error(
 async def test_registered_debug_response_owns_bound_runtime(client: TestClient, monkeypatch: pytest.MonkeyPatch, window: str) -> None:
     from starlette.requests import ClientDisconnect
 
-    from api.db import CanvasCategory
     from api.utils.api_utils import async_current_user
 
     module = _route_module("api.apps.restful_apis.agent")
@@ -945,7 +946,6 @@ async def test_completion_rejects_invalid_template_before_database(monkeypatch: 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("value", [{}, {"enable_thinking": False, "limit": 0}, None])
 def test_restful_agent_template_object_reaches_execution(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, mode: str, stream: bool, value: dict[str, Any] | None) -> None:
-    from api.db import CanvasCategory
     from api.db.db_models import get_async_db
     from api.utils.api_utils import async_current_user
 
@@ -1029,7 +1029,6 @@ def test_restful_agent_rejects_template_strings_and_scalars_before_sql(client: T
     ],
 )
 def test_draft_session_name_uses_first_query(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], expected: str) -> None:
-    from api.db import CanvasCategory
     from api.db.db_models import get_async_db
     from api.utils.api_utils import async_current_user
 
