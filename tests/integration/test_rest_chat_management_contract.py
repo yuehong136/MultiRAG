@@ -500,6 +500,8 @@ def test_file_upload_persists_sql_and_object_bytes(runtime_upload_api: dict[str,
     owner = env["owners"][credential == "api_key"]
     folder, file_id = uuid4().hex, uuid4().hex
     name, blob = "uploaded.txt", b"uploaded bytes \xe4\xb8\xad\xe6\x96\x87"
+    if credential == "jwt":
+        blob += b"x" * (10 << 20)
     env["journal"].event("reserve-file-upload", database=env["engine"].url.database, owner=owner, folder=folder, file_id=file_id, bucket=env["bucket"], object_key=f"{folder}/{name}")
 
     @contextmanager
@@ -513,9 +515,22 @@ def test_file_upload_persists_sql_and_object_bytes(runtime_upload_api: dict[str,
         with Session(env["engine"]) as db:
             db.add(File(id=folder, parent_id=folder, tenant_id=owner, created_by=owner, name="upload-folder", type="folder", location="", size=0))
             db.commit()
-        response = requests.post(
-            f"{env['base']}/api/v1/files", headers={"Authorization": f"Bearer {env[credential]}"}, data={"parent_id": folder}, files={"file": (name, blob, "text/plain")}, timeout=30
-        )
+        url = f"{env['base']}/api/v1/files"
+        prepared = requests.Request("POST", url, data={"parent_id": folder}, files={"file": (name, blob, "text/plain")}).prepare()
+        body = prepared.body
+        assert isinstance(body, bytes)
+        headers = {"Authorization": f"Bearer {env[credential]}", "Content-Type": prepared.headers["Content-Type"]}
+        monkeypatch.setenv("MAX_CONTENT_LENGTH", "1")
+        monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", str(len(body) - 1))
+        bucket, key = env["storage_adapter"]._resolve_bucket_and_path(folder, name)
+        for payload in (body, iter([body[:-3], body[-3:]])):
+            denied = requests.post(url, headers=headers, data=payload, timeout=30)
+            assert denied.status_code == 413, denied.text
+            with env["engine"].connect() as reader:
+                assert reader.scalar(sa.select(sa.func.count()).select_from(File).where(File.parent_id == folder)) == 1
+            assert not any(item.object_name == key for item in env["storage"].list_objects(bucket, recursive=True))
+        monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", str(len(body)))
+        response = requests.post(url, headers=headers, data=body, timeout=30)
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         data = response.json()["data"]
         assert len(data) == 1 and data[0]["id"] == file_id
@@ -529,7 +544,9 @@ def test_file_upload_persists_sql_and_object_bytes(runtime_upload_api: dict[str,
         listing = requests.get(f"{env['base']}/api/v1/files", headers={"Authorization": f"Bearer {env[credential]}"}, params={"parent_id": folder}, timeout=30)
         assert listing.status_code == 200 and listing.json()["code"] == 0, listing.text
         assert [item["id"] for item in listing.json()["data"]["files"]] == [file_id]
-        env["journal"].event("upload-readback", file_id=file_id, sql_committed=True, bytes_equal=True, listed=True)
+        download = requests.get(f"{url}/{file_id}", headers={"Authorization": f"Bearer {env[credential]}"}, timeout=30)
+        assert download.status_code == 200 and download.content == blob
+        env["journal"].event("upload-readback", file_id=file_id, sql_committed=True, bytes_equal=True, listed=True, actual_body_limit=len(body), chunked_rejected=True)
     finally:
         with Session(env["engine"]) as db:
             db.execute(sa.delete(File).where(File.id.in_([file_id, folder])))

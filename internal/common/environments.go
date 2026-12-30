@@ -36,6 +36,8 @@ const (
 	EnvMultiRAGTTSCacheTTLSeconds        = "MULTIRAG_TTS_CACHE_TTL_SECONDS"
 	EnvComponentExecTimeout              = "COMPONENT_EXEC_TIMEOUT"
 	EnvDocEngine                         = "DOC_ENGINE"
+	EnvMaxMultipartContentLength         = "MAX_MULTIPART_CONTENT_LENGTH"
+	EnvMaxContentLength                  = "MAX_CONTENT_LENGTH"
 	EnvMaxFileNumPerUser                 = "MAX_FILE_NUM_PER_USER"
 	EnvDefaultSuperuserEmail             = "DEFAULT_SUPERUSER_EMAIL"
 	EnvDefaultSuperuserNickname          = "DEFAULT_SUPERUSER_NICKNAME"

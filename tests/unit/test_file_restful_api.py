@@ -10,6 +10,7 @@ upload_info 已于 11.11 转换（tests 见 test_upload_info_routes.py）。
 link-to-datasets 使用独立的 ``restful_apis/file2document_api.py`` 网关。
 """
 
+import asyncio
 import sys
 import threading
 from collections.abc import Callable
@@ -133,6 +134,73 @@ def test_file_parent_and_ancestors(client, monkeypatch):
 # ---------------------------------------------------------------------------
 # 混轨形态（service *_async 包装：工作线程 + db_connection 自开短会话）
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "multipart,global_limit,expected",
+    [
+        ("", "", 1 << 30),
+        ("   ", "45", 45),
+        (" 78 ", "45", 78),
+        ("0", "4", 1 << 30),
+        ("-1", "10", 1 << 30),
+        ("1_000", "3", 1 << 30),
+        ("2MB", "", 1 << 30),
+        ("", str(1 << 63), 1 << 30),
+        (str((1 << 63) - 1), "", (1 << 63) - 1),
+    ],
+)
+def test_deployment_upload_limit(monkeypatch: pytest.MonkeyPatch, multipart: str, global_limit: str, expected: int) -> None:
+    monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", multipart)
+    monkeypatch.setenv("MAX_CONTENT_LENGTH", global_limit)
+    assert file_api_service.deployment_upload_max_bytes() == expected
+
+
+def test_upload_stream_and_service_enforce_batch_limit(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    request = httpx.Request("POST", "http://testserver/api/v1/files", files=[("file", ("a", b"hello")), ("file", ("b", b"world"))])
+    body = request.read()
+    monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", str(len(body) - 1))
+    response = client.post("/api/v1/files", headers={"Content-Type": request.headers["content-type"], "Content-Length": "1"}, content=body)
+    assert response.status_code == 413, response.text
+    monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", "9")
+    with Session() as db:
+        ok, error = file_api_service.upload_file(db, "owner", None, [(b"hello", "a"), (b"world", "b")])
+        assert not ok and "upload limit" in error
+
+
+@pytest.mark.parametrize("reason", ["cancel", "read", "overrun", "incomplete"])
+async def test_partial_upload_closes_spooled_file(client: TestClient, monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    from starlette import formparsers
+    from starlette.requests import Request
+
+    opened: list[Any] = []
+    original = formparsers.SpooledTemporaryFile
+
+    def track(*args: Any, **kwargs: Any) -> Any:
+        temp = original(*args, **kwargs)
+        opened.append(temp)
+        return temp
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", track)
+    chunk = b'--b\r\nContent-Disposition: form-data; name="file"; filename="test.txt"\r\n\r\n' + b"x" * (2 << 20)
+    messages = [{"type": "http.request", "body": chunk, "more_body": True}]
+
+    async def receive() -> dict[str, Any]:
+        if messages:
+            return messages.pop()
+        if reason == "cancel":
+            raise asyncio.CancelledError()
+        if reason == "read":
+            raise OSError("controlled read failure")
+        return {"type": "http.request", "body": b"" if reason == "incomplete" else b"!", "more_body": False}
+
+    request = Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=b")]}, receive)
+    error = {"cancel": asyncio.CancelledError, "read": OSError}.get(reason, formparsers.MultiPartException)
+    with pytest.raises(error):
+        await _route_module()._upload_form(request, len(chunk))
+    assert len(opened) == 1 and opened[0].closed
 
 
 def test_file_upload_multipart_runs_off_loop(client, monkeypatch):

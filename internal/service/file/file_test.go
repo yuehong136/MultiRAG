@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"mime/multipart"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -19,6 +22,40 @@ import (
 	"multirag/internal/testsupport/scratch"
 	"multirag/internal/tokenizer"
 )
+
+func TestDeploymentUploadMaxBytes(t *testing.T) {
+	for _, test := range []struct {
+		primary, fallback string
+		want              int64
+	}{
+		{"", "", 1 << 30}, {" \t", "105", 105}, {" 110 ", "2", 110},
+		{"0", "2", 1 << 30}, {"-1", "2", 1 << 30}, {"2M", "12", 1 << 30},
+		{"", "9223372036854775808", 1 << 30}, {"9223372036854775807", "", math.MaxInt64},
+	} {
+		t.Setenv("MAX_MULTIPART_CONTENT_LENGTH", test.primary)
+		t.Setenv("MAX_CONTENT_LENGTH", test.fallback)
+		if got := DeploymentUploadMaxBytes(); got != test.want {
+			t.Fatalf("multipart %q global %q got %d, want %d", test.primary, test.fallback, got, test.want)
+		}
+	}
+	for _, limit := range []int64{5, math.MaxInt64} {
+		data, err := readDeploymentUploadData(strings.NewReader("hello"), limit)
+		if err != nil || string(data) != "hello" {
+			t.Fatal(data, err)
+		}
+	}
+	if data, err := readDeploymentUploadData(strings.NewReader(""), 1); err != nil || len(data) != 0 {
+		t.Fatal(data, err)
+	}
+	for _, limit := range []int64{0, -1, 4} {
+		if data, err := readDeploymentUploadData(strings.NewReader("hello"), limit); err == nil || data != nil {
+			t.Fatal("bad limit accepted", limit)
+		}
+	}
+	if _, err := readDeploymentUploadData(iotest.ErrReader(context.Canceled), 12); !errors.Is(err, context.Canceled) {
+		t.Fatal("read error not preserved", err)
+	}
+}
 
 func TestMoveFilesRejectsInvalidTargetBeforeAnyWrite(t *testing.T) {
 	f := scratch.New(t)
@@ -274,8 +311,24 @@ func TestFileCancelAfterStorageWrite(t *testing.T) {
 	svc := NewFileService()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	factory.SetStorage(f.Store)
+	header := form.File["file"][0]
+	for _, size := range []int64{-1, 1, 8, math.MaxInt64} {
+		second := *header
+		second.Filename, second.Size = "unexpected/other.txt", size
+		if _, err := svc.UploadFile(ctx, f.Prefix, src, []*multipart.FileHeader{header, &second}, 14); err == nil {
+			t.Fatalf("invalid second header %d accepted", size)
+		}
+	}
+	if _, err := svc.UploadFile(ctx, f.Prefix, src, []*multipart.FileHeader{header, header}, 13); err == nil {
+		t.Fatal("aggregate excess accepted")
+	}
+	var changed int
+	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_files WHERE id NOT IN ($1, $2)", src, dst).Scan(&changed); err != nil || changed != 0 || len(f.ObjectKeys(t)) != 0 {
+		t.Fatal("upload preflight changed SQL or objects", changed, err)
+	}
 	factory.SetStorage(cancelAfterStorage{Storage: f.Store, cancel: cancel})
-	if rows, err := svc.UploadFile(ctx, f.Prefix, src, form.File["file"]); err != nil || len(rows) != 1 || ctx.Err() == nil {
+	if rows, err := svc.UploadFile(ctx, f.Prefix, src, form.File["file"], DeploymentUploadMaxBytes()); err != nil || len(rows) != 1 || ctx.Err() == nil {
 		t.Fatalf("upload during cancellation: rows=%d error=%v canceled=%v", len(rows), err, ctx.Err())
 	}
 	verify := func(parent string) string {

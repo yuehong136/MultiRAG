@@ -21,6 +21,7 @@ import (
 	filesvc "multirag/internal/service/file"
 
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -324,9 +325,31 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 
 	contentType := c.ContentType()
 
-	if strings.Contains(contentType, "multipart/form-data") {
-		if err := c.Request.ParseMultipartForm(32 << 20); err != nil {
-			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Failed to parse multipart form: "+err.Error())
+	if strings.EqualFold(contentType, "multipart/form-data") {
+		limit := filesvc.DeploymentUploadMaxBytes()
+		tooLarge := func() {
+			common.ResponseWithHttpCodeData(c, http.StatusRequestEntityTooLarge, common.CodeBadRequest, nil, "Request exceeds deployment upload limit.")
+		}
+		if c.Request.ContentLength > limit {
+			tooLarge()
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		err := c.Request.ParseMultipartForm(32 << 20)
+		if c.Request.MultipartForm != nil {
+			defer c.Request.MultipartForm.RemoveAll()
+		}
+		if err == nil {
+			// Multipart parsing may stop at the final boundary before an epilogue.
+			_, err = io.Copy(io.Discard, c.Request.Body)
+		}
+		if err != nil {
+			var overflow *http.MaxBytesError
+			if errors.As(err, &overflow) {
+				tooLarge()
+			} else {
+				common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Failed to parse multipart form.")
+			}
 			return
 		}
 
@@ -367,7 +390,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 			}
 		}
 
-		result, err := h.fileService.UploadFile(c.Request.Context(), userID, parentID, files)
+		result, err := h.fileService.UploadFile(c.Request.Context(), userID, parentID, files, limit)
 		if err != nil {
 			if errors.Is(err, dao.ErrSkillManagedFile) {
 				common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")

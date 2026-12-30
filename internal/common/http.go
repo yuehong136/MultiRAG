@@ -20,9 +20,25 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
+
+const DefaultMaxMultipartRequestBodyBytes int64 = 1 << 30
+
+// GetMaxMultipartRequestBodyBytes includes multipart boundaries and field data.
+func GetMaxMultipartRequestBodyBytes() int64 {
+	raw := strings.TrimSpace(GetEnv(EnvMaxMultipartContentLength))
+	if raw == "" {
+		raw = strings.TrimSpace(GetEnv(EnvMaxContentLength))
+	}
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || limit <= 0 {
+		return DefaultMaxMultipartRequestBodyBytes
+	}
+	return limit
+}
 
 type response struct {
 	Total   *int64      `json:"total,omitempty"`
