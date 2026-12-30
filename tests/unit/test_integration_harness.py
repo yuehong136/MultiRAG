@@ -725,6 +725,37 @@ def test_slow_case_summary_combines_phases_across_worker_reports(pytestconfig: p
     assert [call.args[0] for call in terminal.write_line.call_args_list] == ["**** [10.000s] slow", "***  [5.000s] medium", "**   [1.000s] combined"]
 
 
+@pytest.mark.parametrize(
+    ("suite", "files", "original", "expected", "exit_code"),
+    [
+        ("serenedb", [], None, "serenedb", 0),
+        ("all", ["test_serenedb_lifecycle.py"], "milvus", "serenedb", 1),
+        ("all", ["test_serenedb_lifecycle.py", "test_async_engine.py"], "milvus", "milvus", 0),
+    ],
+)
+def test_serenedb_runner_selects_the_engine_before_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suite: str, files: list[str], original: str | None, expected: str, exit_code: int
+) -> None:
+    if original is None:
+        monkeypatch.delenv("DOC_ENGINE", raising=False)
+    else:
+        monkeypatch.setenv("DOC_ENGINE", original)
+    monkeypatch.setenv("SERENEDB_DSN", "application")
+    monkeypatch.setenv("SERENEDB_TEST_DSN", "postgresql://127.0.0.1:7890/isolated")
+    monkeypatch.setattr(services, "probe", lambda *_: None)
+    collected: list[tuple[str | None, str]] = []
+
+    def collect(args: list[str]) -> int:
+        collected.append((os.environ.get("DOC_ENGINE"), os.environ["SERENEDB_DSN"]))
+        return exit_code
+
+    monkeypatch.setattr(pytest, "main", collect)
+    assert main(["--suite", suite, "--report-dir", str(tmp_path), "--", *(str(INTEGRATION / name) for name in files)]) == exit_code
+    assert collected == [(expected, os.environ["SERENEDB_TEST_DSN"])]
+    assert os.environ.get("DOC_ENGINE") == original
+    assert os.environ["SERENEDB_DSN"] == "application"
+
+
 def test_serenedb_selection_and_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     paths = suite_paths("serenedb")
     assert INTEGRATION / "test_serenedb_doc_store.py" in paths

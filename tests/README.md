@@ -92,6 +92,8 @@ exec，在 Windows 上登记任何内容前即拒绝；其单测与经它运行�
 按所选文件准备依赖。默认启动带随机密码的临时容器，退出时回收。也可提供独占且可销毁的
 `SERENEDB_TEST_DSN`。显式指定的服务不可用会直接失败。探针只读验证原生 JSON 提取，
 不会选择应用的 `SERENEDB_DSN` 或用关系库充当文档库。
+只选 SereneDB 文件时，运行器在收集测试前临时设置 `DOC_ENGINE=serenedb`，无需启动 Milvus。
+混合运行保留原引擎设置，SereneDB 用例自行切换。
 
 Go 使用同一测试变量，文档状态测试另需 `MULTIRAG_AFTERDCF_G_CONFIG` 指向隔离的
 PostgreSQL、Redis、MinIO 配置。运行 `REQUIRE_SERVICES=1 go test -race -tags integration -count=1 ./internal/engine ./internal/engine/serenedb ./internal/service/document -run '^TestSereneDB'`。
@@ -113,6 +115,8 @@ Go 的标签会增加可见文件，各层都包含同包的无标签用例。�
 
 - 指定分层时用 `MULTIRAG_GO_BUILD_TAGS` 添加原生标签，例如 `office_oxide`。不要额外传 `-tags` 覆盖所选层。
   端到端入口自动启用实际文档测试依赖的 `pdf_native`，缺少静态库会在运行前失败。
+- [原生 DOCX 对照测试](../scripts/test_go_docx.py) 由脚本生成临时 Word 文件和预期内容，使用 `office_oxide` 和 `integration` 标签。
+  准备好 `OFFICE_OXIDE_PREFIX` 后，运行 `uv run --no-project --python 3.13 --script scripts/test_go_docx.py`。
 - [MinIO 集成测试](../internal/storage/minio_integration_test.go) 只读取 `MULTIRAG_GO_TEST_MINIO_CONFIG`
   指向的私有 JSON 文件，须提供专属实例的 `Host`、`User` 和 `Password`，不得设置共享桶或路径前缀。
   CI 单独运行全部真库用例并将结果追加到 Go 报告，漏跑、失败和跳过都会被审计拒绝。

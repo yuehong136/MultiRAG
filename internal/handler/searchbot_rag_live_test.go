@@ -601,7 +601,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		return map[string]interface{}{"question": "manual question", "kb_ids": kbs, "search_id": search}
 	}
 	completionBody := func(id string, stream bool) map[string]interface{} {
-		return map[string]interface{}{"chat_id": "s-dialog", "session_id": id, "pass_all_history_messages": true, "stream": stream, "temperature": 0, "top_p": 0, "thinking": false, "messages": []map[string]interface{}{{"role": "user", "content": "previous question"}, {"role": "assistant", "content": "previous answer"}, {"role": "user", "content": "manual question", "id": "message"}}}
+		return map[string]interface{}{"chat_id": "s-dialog", "session_id": id, "pass_all_history_messages": true, "stream": stream, "temperature": 0, "top_p": 0, "thinking": "disabled", "messages": []map[string]interface{}{{"role": "user", "content": "previous question"}, {"role": "assistant", "content": "previous answer"}, {"role": "user", "content": "manual question", "id": "message"}}}
 	}
 	finalAnswer := func(t *testing.T, raw string) map[string]interface{} {
 		t.Helper()
@@ -853,6 +853,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			{"session_id": "s-original"}, {"conversation_id": "s-original"}, {"pass_all_history_messages": false},
 			{"store_history_messages": "false"}, {"store_history_messages": nil}, {"store_history_messages": 0}, {"store_history_messages": true},
 			{"pass_all_history_messages": true}, {"pass_all_history": true}, {"store_history": false},
+			{"thinking": false}, {"thinking": true},
 			{"messages": []any{}}, {"messages": []any{map[string]any{"role": "assistant", "content": "answer"}}},
 			{"question": "missing history"},
 			{"llm_id": fmt.Sprint(otherEmbedID)}, {"files": []any{map[string]any{"id": "unknown"}}},

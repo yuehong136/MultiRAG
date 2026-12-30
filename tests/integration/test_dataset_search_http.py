@@ -1220,6 +1220,7 @@ def test_http_document_scope_presence_survives_all_metadata_modes(search_api: di
     env["record_path"].with_suffix(".empty-scope-readback.json").write_text(json.dumps(evidence))
 
 
+@pytest.mark.usefixtures("owned_model_http")
 def test_http_embedding_provider_errors_cross_real_bundle_without_writes(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """Real HTTP/auth/SQL/model resolution/provider HTTP; only provider output is controlled."""
     import errno
@@ -1349,7 +1350,7 @@ def test_http_embedding_provider_errors_cross_real_bundle_without_writes(search_
                 provider_name="SILICONFLOW",
                 model_name=model_name,
                 model_types=("embedding",),
-                api_key="fixture-key" or "",
+                api_key="fixture-key",
                 base_url=f"http://127.0.0.1:{port}/v1/embeddings",
                 max_tokens=8192,
                 used_tokens=17,

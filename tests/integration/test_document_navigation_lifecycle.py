@@ -66,7 +66,10 @@ def test_document_change_retires_navigation_with_its_ancestors(ingest_api: Data,
         elif operation == "disable":
             assert request(env, "PATCH", f"/documents/{doc}", json={"enabled": False}).json()["code"] == 0
         else:
-            assert request(env, "DELETE", "/documents", json={"ids": [doc]}).json()["data"] == {"deleted": 1}
+            response = request(env, "DELETE", "/documents", json={"ids": [doc]})
+            assert response.status_code == 200 and response.json()["code"] == 0, response.text
+            assert response.json()["data"] == {"deleted": 1}
+            assert f"multirag:file-folder:{tenant}" in env["ingest_manifest"]["advisory_locks"]
         result = check(original[-1:])
         assert result["total"] == 0 and result["doc_count"] == 1 and [r["doc_id"] for r in result["items"]] == [survivor]
         assert "apple" not in str(result) and result["items"][0]["parent_kwd"] == "root"

@@ -34,7 +34,7 @@ def test_agent_catalog_and_session_windows(release_api: dict[str, Any], monkeypa
     assert len(catalog) == len(sessions) == 101
     member_header = {"Authorization": "Bearer " + env["jwts"][1]}
     base = env["base"] + "/api/v1/agents"
-    for endpoint, headers, filters, key, expected in [
+    for endpoint, headers, filters, resource, expected in [
         (base, member_header, {"owner_ids": owner, "tags": "visible"}, "canvas", catalog),
         (base, member_header, {"keywords": "Catalog"}, "canvas", catalog),
         (f"{base}/{agent}/sessions", {}, {"dsl": "false"}, "sessions", sessions),
@@ -42,10 +42,18 @@ def test_agent_catalog_and_session_windows(release_api: dict[str, Any], monkeypa
         params = {**filters, "orderby": "id", "desc": "false"}
         for window, ids in [({}, expected[:30]), ({"page": 2}, expected[30:60]), ({"page_size": 100}, expected[:100]), ({"page": 2, "page_size": 100}, expected[100:])]:
             response = env["client"].get(endpoint, params={**params, **window}, headers=headers, timeout=30)
-            assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
-            data = response.json()["data"]
-            assert data["total"] == len(expected)
-            assert [row["id"] for row in data[key]] == ids
+            assert response.status_code == 200, response.text
+            body = response.json()
+            if resource == "sessions":
+                assert set(body) == {"code", "message", "data", "total"}
+                assert body["code"] == 0 and body["message"] == "success"
+                assert body["total"] == len(expected)
+                rows = body["data"]
+            else:
+                assert body["retcode"] == 0, response.text
+                assert body["data"]["total"] == len(expected)
+                rows = body["data"]["canvas"]
+            assert [row["id"] for row in rows] == ids
         for query in ("page=", "page=0", "page=-1", "page=1.0", "page_size=0", "page_size=101", "page=1&page=2", "page_size=1&page_size=1", "page=9223372036854775807&page_size=2"):
             response = env["client"].get(f"{endpoint}?{query}", headers=headers, timeout=30)
             assert response.status_code == 422, (query, response.text)
