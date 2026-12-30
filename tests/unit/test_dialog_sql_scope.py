@@ -117,3 +117,13 @@ def test_document_scope_combines_request_with_current_turn() -> None:
     assert dialog_service._document_scope({"doc_ids": "a,a,b"}, {"doc_ids": ["b", "c"]}) == ["b"]
     assert dialog_service._document_scope({"doc_ids": ["a"]}, {"doc_ids": "b"}) == []
     assert dialog_service._document_scope({"doc_ids": []}, {"doc_ids": "b"}) == []
+
+
+async def test_disabled_citations_hide_source_columns_and_markers(sql_boundary: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dialog_service.settings, "DOC_ENGINE", "elasticsearch")
+    result = await dialog_service.use_sql("show values", {"value": "Value"}, "tenant", ["dataset"], sql_boundary.model, quote=False, kb_ids=[KB_ID])
+    assert result is not None
+    assert result["answer"].strip().splitlines() == ["|Value|", "|------|", "|7|"]
+    assert result["reference"] == {"chunks": [], "doc_aggs": []}
+    sql_boundary.retrieve.assert_called_once()
+    sql_boundary.model.async_chat.assert_awaited_once()

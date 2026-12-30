@@ -1065,7 +1065,7 @@ def chat(
     scoped_documents = attachments is not None or bool(filter_exp)
     if field_map and not depth and not filter_exp and attachments not in ([], ["-999"]):
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
-        ans = asyncio.run(use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids, doc_ids=attachments))
+        ans = asyncio.run(use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True) and kwargs.get("quote", True), dialog.kb_ids, doc_ids=attachments))
         if ans:
             enrich_reference_metadata(db, ans.get("reference", {}).get("chunks", []), metadata_preferences)
             ans["final"] = True
@@ -1490,7 +1490,7 @@ async def async_chat(
     scoped_documents = attachments is not None or bool(filter_exp)
     if field_map and not depth and not filter_exp and attachments not in ([], ["-999"]):
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
-        ans = await use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids, doc_ids=attachments)
+        ans = await use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True) and kwargs.get("quote", True), dialog.kb_ids, doc_ids=attachments)
         # For aggregate queries (COUNT, SUM, etc.), chunks may be empty but answer is still valid
         if ans and (ans.get("reference", {}).get("chunks") or ans.get("answer")):
             await enrich_reference_metadata_async(db, ans.get("reference", {}).get("chunks", []), metadata_preferences)
@@ -1822,7 +1822,7 @@ async def use_sql(
     tenant_id: str | list[str],
     kb_names: list[str],
     chat_mdl: Any,
-    quota: bool = True,
+    quote: bool = True,
     kb_ids: list[str] | None = None,
     *,
     doc_ids: list[str] | str | None = None,
@@ -2126,7 +2126,7 @@ Please correct the error and write SQL again using the exact field names above, 
         logging.warning("use_sql: No valid rows returned, returning None")
         return None
 
-    if not is_aggregate_sql(sql) and not has_source_columns(tbl.get("columns", [])):
+    if quote and not is_aggregate_sql(sql) and not has_source_columns(tbl.get("columns", [])):
         logging.warning("use_sql: requesting missing source columns")
         try:
             repaired_tbl, repaired_sql = await repair_table_for_missing_source_columns(sql)
@@ -2175,9 +2175,9 @@ Please correct the error and write SQL again using the exact field names above, 
         result = re.sub(r"(/.*|（[^（）]+）)", "", result)
         return result
 
-    # Compose Markdown table header
-    columns = "|" + "|".join([map_column_name(tbl["columns"][i]["name"]) for i in column_idx]) + ("|Source|" if docid_idx and doc_name_idx else "|")
-    line = "|" + "|".join(["------" for _ in range(len(column_idx))]) + ("|------|" if docid_idx and doc_name_idx else "|")
+    show_source = bool(quote and docid_idx and doc_name_idx)
+    columns = "|" + "|".join([map_column_name(tbl["columns"][i]["name"]) for i in column_idx]) + ("|Source|" if show_source else "|")
+    line = "|" + "|".join(["------" for _ in range(len(column_idx))]) + ("|------|" if show_source else "|")
 
     # Build rows using dict-based access (robust against column order)
     rows = []
@@ -2188,13 +2188,16 @@ Please correct the error and write SQL again using the exact field names above, 
             col_name = tbl["columns"][col_idx]["name"]
             value = row_dict.get(col_name, " ")
             row_values.append(remove_redundant_spaces(str(value)).replace("None", " "))
-        if docid_idx and doc_name_idx:
+        if show_source:
             row_values.append(f" ##{row_idx}$$")
         row_str = "|" + "|".join(row_values) + "|"
         if re.sub(r"[ |]+", "", row_str):
             rows.append(row_str)
     rows = "\n".join(rows)
     rows = re.sub(r"T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+Z)?\|", "|", rows)
+
+    if not quote:
+        return {"answer": "\n".join([columns, line, rows]), "reference": {"chunks": [], "doc_aggs": []}, "prompt": sys_prompt}
 
     if not docid_idx or not doc_name_idx:
         logging.debug("use_sql: source columns unavailable")

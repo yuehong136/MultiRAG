@@ -49,7 +49,7 @@ func TestBuildSQLReference_Scalar(t *testing.T) {
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "", "",
 		[]map[string]interface{}{{"count": 42.0}},
-		"", "", nil, nil,
+		"", "", nil, nil, true,
 	)
 	if ans != "42" {
 		t.Errorf("buildSQLReference scalar answer = %q, want %q", ans, "42")
@@ -76,7 +76,7 @@ func TestBuildSQLReference_MultiRowTable(t *testing.T) {
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "", "select id, name from t",
 		rows,
-		"sys", "elasticsearch", nil, nil,
+		"sys", "elasticsearch", nil, nil, true,
 	)
 	// No source columns → empty chunks/doc_aggs.
 	if chunks, _ := ref["chunks"].([]map[string]interface{}); len(chunks) != 0 {
@@ -694,7 +694,7 @@ func TestBuildSQLReference_EmptyRows(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "", "", nil,
-		"", "", nil, nil,
+		"", "", nil, nil, true,
 	)
 	if ans != "No results." {
 		t.Errorf("ans = %q, want %q", ans, "No results.")
@@ -716,8 +716,12 @@ func TestBuildSQLReference_NonAggregateWithSourceColumns(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "t", "select doc_id, docnm_kwd, title from t",
-		rows, "", "elasticsearch", kbs, nil,
+		rows, "", "elasticsearch", kbs, nil, true,
 	)
+	plain, empty := s.buildSQLReference(t.Context(), nil, "t", "select doc_id, docnm_kwd, title from t", rows, "", "elasticsearch", kbs, nil, false)
+	if plain != "|title|\n|------|\n|T1|\n|T2|" || len(empty) != 0 {
+		t.Fatal("unexpected source columns or markers", plain, empty)
+	}
 	if !strings.Contains(ans, "Source|") {
 		t.Errorf("expected Source column in answer, got:\n%s", ans)
 	}
@@ -764,7 +768,7 @@ func TestBuildSQLReference_AggregateMissingSourceColumnsSecondaryFetch(t *testin
 	ans, ref := s.buildSQLReference(
 		context.Background(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		rows, "", "elasticsearch", kbs, nil,
+		rows, "", "elasticsearch", kbs, nil, true,
 	)
 	// Multi-cell aggregate → renders as a table, not a scalar.
 	if !strings.Contains(ans, "|42|") {
@@ -789,7 +793,7 @@ func TestBuildSQLReference_NonAggregateMissingSourceEmptyRefs(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "t", "select title from t",
-		rows, "", "elasticsearch", nil, nil,
+		rows, "", "elasticsearch", nil, nil, true,
 	)
 	if !strings.Contains(ans, "T1") || !strings.Contains(ans, "T2") {
 		t.Errorf("expected table data in answer, got:\n%s", ans)
@@ -817,7 +821,7 @@ func TestBuildSQLReference_DisplayNameTranslation(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, _ := s.buildSQLReference(
 		context.Background(), nil, "t", "select doc_id, docnm_kwd, title from t",
-		rows, "", "elasticsearch", nil, fieldMap,
+		rows, "", "elasticsearch", nil, fieldMap, true,
 	)
 	if !strings.Contains(ans, "|My Title|") {
 		t.Errorf("expected translated column name, got:\n%s", ans)
@@ -836,7 +840,7 @@ func TestBuildSQLReference_ISOTimestampStripped(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, _ := s.buildSQLReference(
 		context.Background(), nil, "t", "select doc_id, docnm_kwd, created_at from t",
-		rows, "", "elasticsearch", nil, nil,
+		rows, "", "elasticsearch", nil, nil, true,
 	)
 	if strings.Contains(ans, "T13:24:55") {
 		t.Errorf("expected ISO timestamp stripped, got:\n%s", ans)
@@ -881,6 +885,70 @@ func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
 		})
 	}
 }
+
+func TestChatSQLRepairPreservesScopeAndCitationChoice(t *testing.T) {
+	kb := &entity.Knowledgebase{ID: strings.Repeat("1", 32), TenantID: strings.Repeat("2", 32)}
+	doc := strings.Repeat("3", 32)
+	table := "multirag_" + kb.TenantID
+	for _, quote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("quote=%t", quote), func(t *testing.T) {
+			var calls int
+			driver := &sqlFakeEngine{runSQL: func(_ context.Context, gotTable, query string, ids []string) ([]map[string]interface{}, error) {
+				calls++
+				scope := fmt.Sprintf("\"kb_id\" = '%s' and \"doc_id\" = '%s'", kb.ID, doc)
+				if gotTable != table || !reflect.DeepEqual(ids, []string{kb.ID}) || !strings.Contains(query, scope) {
+					t.Fatalf("unexpected retrieval scope: %s %s %v", gotTable, query, ids)
+				}
+				if calls == 1 {
+					return nil, fmt.Errorf("controlled first execution error")
+				}
+				if !strings.Contains(query, "where (\"available_int\" = 1 or \"available_int\" = 2) and "+scope) {
+					t.Fatalf("repaired predicate must be grouped and scoped: %s", query)
+				}
+				if calls == 2 {
+					return []map[string]any{{"count": 7, "maximum": 9}}, nil
+				}
+				if calls != 3 || !quote || !strings.HasPrefix(query, "select \"doc_id\", \"docnm_kwd\"") {
+					t.Fatalf("unexpected source query: %s", query)
+				}
+				return []map[string]any{{"doc_id": doc, "docnm_kwd": "allowed.csv"}}, nil
+			}}
+			pipeline := &ChatPipelineService{chunks: &ChunkService{docEngine: driver, engineType: "serenedb"}}
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				repaired := "SELECT COUNT(*) AS rows, MAX(available_int) AS maximum FROM " + table + " WHERE available_int = 1 OR available_int = 2"
+				json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": repaired}}}})
+			}))
+			defer peer.Close()
+			name, key := "sql-test", "test"
+			model := models.NewChatModel(models.NewOpenAIModel(map[string]string{"default": peer.URL}, models.URLSuffix{Chat: "chat"}), &name, &models.APIConfig{APIKey: &key, Context: t.Context()})
+			run := func(scope []string) (map[string]any, error) {
+				return pipeline.useSQL(t.Context(), &entity.Chat{TenantID: "dialog-owner"}, []*entity.Knowledgebase{kb}, "How many rows are in the table?", model, map[string]any{"cost": "cost"}, quote, scope)
+			}
+			if out, err := run([]string{}); err != nil || out != nil || calls != 0 {
+				t.Fatalf("empty scope attempted retrieval: %v, %v, %d", out, err, calls)
+			}
+			if out, err := run([]string{"invalid"}); err == nil || out != nil || calls != 0 {
+				t.Fatalf("invalid scope attempted retrieval: %v, %v, %d", out, err, calls)
+			}
+			out, err := run([]string{doc})
+			if err != nil || out == nil {
+				t.Fatal(out, err)
+			}
+			ref := out["reference"].(map[string]any)
+			if !quote {
+				if calls != 2 || len(ref) != 0 || strings.Contains(out["answer"].(string), "Source") {
+					t.Fatal("references disabled", calls, out)
+				}
+				return
+			}
+			chunks := ref["chunks"].([]map[string]any)
+			if calls != 3 || len(chunks) != 1 || chunks[0]["document_id"] != doc {
+				t.Fatal("missing scoped citations", calls, ref)
+			}
+		})
+	}
+}
+
 func TestChatCitationNamesActualSources(t *testing.T) {
 	chunks := []SourcedChunk{{ID: "manual"}, {ID: "12"}}
 	clean, refs := cleanAnswerCitations("See ##0$$ 【ID：۱۲】 [ID:91] (ID: ٤)", chunks, true)

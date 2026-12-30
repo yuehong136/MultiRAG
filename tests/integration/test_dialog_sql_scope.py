@@ -106,7 +106,8 @@ async def test_multiple_uuid_representations_exclude_foreign_scope(sql_scope: Si
 
 
 @pytest.mark.parametrize("aggregate", [False, True])
-async def test_document_grant_applies_to_repair_and_aggregate_sources(sql_scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, aggregate: bool) -> None:
+@pytest.mark.parametrize("quote", [False, True])
+async def test_document_grant_applies_to_repair_and_aggregate_sources(sql_scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, aggregate: bool, quote: bool) -> None:
     env = sql_scope
     doc_id = uuid4().hex
     with env.engine.begin() as connection:
@@ -115,9 +116,16 @@ async def test_document_grant_applies_to_repair_and_aggregate_sources(sql_scope:
     monkeypatch.setattr(dialog_service.settings, "DOC_ENGINE", "elasticsearch")
     where = f"FROM {env.table} WHERE value > 0 OR doc_id='doc-0'"
     model = SimpleNamespace(async_chat=AsyncMock(side_effect=[f"SELECT COUNT(*) AS total {where}"] if aggregate else [f"SELECT value {where}", f"SELECT doc_id,docnm_kwd,kb_id,value {where}"]))
-    answer = await dialog_service.use_sql("how many rows" if aggregate else "show values", {"value": "Value"}, "tenant", ["a", "b"], model, kb_ids=env.kb_ids[:2], doc_ids=doc_id)
+    answer = await dialog_service.use_sql("how many rows" if aggregate else "show values", {"value": "Value"}, "tenant", ["a", "b"], model, quote=quote, kb_ids=env.kb_ids[:2], doc_ids=doc_id)
     assert answer is not None
-    assert answer["reference"]["chunks"] == [{"doc_id": doc_id, "docnm_kwd": "granted", "kb_id": env.kb_ids[0]}]
-    assert len(env.statements) == 2
+    if quote:
+        assert answer["reference"]["chunks"] == [{"doc_id": doc_id, "docnm_kwd": "granted", "kb_id": env.kb_ids[0]}]
+        assert len(env.statements) == 2
+    else:
+        assert answer["reference"] == {"chunks": [], "doc_aggs": []}
+        assert "Source" not in answer["answer"] and "##" not in answer["answer"]
+        assert ("|1|" if aggregate else "|20|") in answer["answer"]
+        assert len(env.statements) == 1
+        model.async_chat.assert_awaited_once()
     assert all(f"doc_id = '{doc_id}'" in sql and "kb_id IN" in sql for sql in env.statements)
     assert read_rows(env) == before
