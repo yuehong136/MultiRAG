@@ -919,6 +919,7 @@ class Dealer:
         chunk_ids: list[str] | None = None,
         source_reader_id: str | None = None,
         dataset_map_fallback: bool = False,
+        must_not: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """
         Args:
@@ -962,6 +963,8 @@ class Dealer:
             "vector_similarity_weight": vector_similarity_weight,
         }
 
+        if must_not:
+            req["must_not"] = must_not
         fallback_scope = None
         if dataset_map_fallback:
             from sqlalchemy import select

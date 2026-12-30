@@ -65,7 +65,7 @@ class RAGTools:
         self.history = _recent_history(messages or [])
         self.user_question = str(messages[-1]["content"]) if messages else ""
         key = prompt_config.get("tavily_api_key")
-        self.web_key = key if internet_enabled and isinstance(key, str) else ""
+        self.web_key = key.strip() if internet_enabled and isinstance(key, str) else ""
         self.has_web = bool(self.web_key)
         self._web_result: Row | None = None
         self._web_lock = asyncio.Lock()
@@ -132,10 +132,13 @@ class RAGTools:
     async def progress(self, stage: Stage, *, count: int = 0, round_number: int = 0) -> None:
         await emit(self.callback, stage, count=count, round_number=round_number)
 
-    async def lookup(self, query: str, *, kb: str | None = None, docs: list[str] | None = None, mode: str | None = None, chunk_ids: list[str] | None = None, dataset_map: bool = False) -> Row:
+    async def lookup(
+        self, query: str, *, kb: str | None = None, docs: list[str] | None = None, mode: str | None = None, chunk_ids: list[str] | None = None, dataset_map: bool = False, refresh_sources: bool = False
+    ) -> Row:
         if self._kb_retrieve is None or self.doc_ids == []:
             return _empty()
-        options: Row = {}
+        # Compiler rows have their own publication and provenance checks.
+        options: Row = {"must_not": {"exists": "compile_kwd"}}
         if kb is not None:
             if kb not in self.bindings:
                 raise PermissionError("Dataset outside this chat")
@@ -163,31 +166,32 @@ class RAGTools:
             # Never reuse a mutable selection retained by a caller's partial.
             options["doc_ids"] = list(selected)
         datasets = options.get("kb_ids", self.kb_ids)
-        if dataset_map and self.reader_id is not None:
+        if (dataset_map or refresh_sources) and self.reader_id is not None:
             if kb is None:
                 raise ValueError("Dataset navigation requires a dataset binding")
-            # A map miss is still a reader-scoped source lookup. Do not
-            # serve a cached hit after membership changes within a turn.
-            if selected is None:
+            # A map miss and an exact reference both need fresh authorization.
+            # Never serve previously visible passages after membership changes.
+            if dataset_map and selected is None:
                 options.update(source_reader_id=self.reader_id, dataset_map_fallback=True)
-            return self._checked_result(await self._kb_retrieve(question=query, **options), datasets, selected)
+            result = await self._kb_retrieve(question=query, **options)
+            return self._checked_result(result, datasets, selected, chunk_ids)
         # Bindings, filters and limits come from the immutable per-turn retriever.
         # Exact source reads preserve publication order before pagination.
         key = (" ".join(query.split()).casefold(), tuple(datasets), mode, None if selected is None else tuple(sorted(selected)), None if chunk_ids is None else tuple(options["chunk_ids"]))
         async with self._search_locks.setdefault(key, asyncio.Lock()):
             if key not in self._search_cache:
                 result = await self._kb_retrieve(question=query, **options)
-                if chunk_ids is not None and any(chunk.get("chunk_id") not in chunk_ids for chunk in result.get("chunks", [])):
-                    raise PermissionError("Search result outside the published source references")
-                self._search_cache[key] = self._checked_result(result, datasets, selected)
+                self._search_cache[key] = self._checked_result(result, datasets, selected, chunk_ids)
             else:
                 await self.progress(Stage.REUSE)
             return deepcopy(self._search_cache[key])
 
     @staticmethod
-    def _checked_result(result: Row, datasets: list[str] | tuple[str, ...], selected: list[str] | None) -> Row:
+    def _checked_result(result: Row, datasets: list[str] | tuple[str, ...], selected: list[str] | None, chunk_ids: list[str] | None) -> Row:
         chunks = result.get("chunks", [])
         for chunk in chunks:
+            if chunk.get("compile_kwd") or (chunk_ids is not None and chunk.get("chunk_id") not in chunk_ids):
+                raise PermissionError("Search result outside the published source references")
             if (datasets and _kb_id(chunk) not in datasets) or (selected is not None and chunk.get("doc_id") not in selected):
                 raise PermissionError("Search result outside this chat")
         # Aggregations can cover more hits than the returned evidence.

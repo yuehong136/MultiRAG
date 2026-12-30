@@ -360,6 +360,10 @@ class MilvusConnection(MilvusConnectionBase):
                 field = value.get("exists") if name == "must_not" and isinstance(value, dict) else value
                 if not isinstance(field, str) or not re.fullmatch(r"[A-Za-z_]\w*", field):
                     raise ValueError(f"Invalid {name} filter field")
+                if name == "must_not" and field == "compile_kwd":
+                    # source_filter applies IS NULL only when the collection
+                    # has the nullable compiler column. Empty text is not null.
+                    continue
                 operator = "!=" if name == "exists" else "=="
                 filter_parts.append(f'{field} {operator} ""')
             elif value is not None:

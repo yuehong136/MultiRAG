@@ -203,6 +203,47 @@ def test_research_chat_recalls_published_sources_and_commits_only_final_answers(
             env["journal"].event("cleanup-agentic-search", sql_absent=True)
 
 
+def test_ordinary_search_excludes_even_enabled_compiler_rows_before_ranking(search_api: dict[str, Any]) -> None:
+    env = search_api
+    owner, dataset, reader = env["owners"][0], env["dataset"], env["reader"]
+    name, collection = "search_" + dataset, env["collections"]["dataset"]
+    dealer = Dealer(settings.docStoreConn)
+    source = env["rows"]["dataset"][1]
+
+    class Embedding:
+        def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
+            return np.array([0.2] * 768), 1
+
+    def recall(query: str, mode: str | None) -> set[str]:
+        lookup = partial(
+            dealer.retrieval,
+            tenant_id=[owner],
+            kb_ids=[dataset],
+            kb_names=[name],
+            doc_ids=[source["doc_id"]],
+            filter_exp="",
+            embd_mdl=Embedding(),
+            page=1,
+            page_size=8,
+            similarity_threshold=0.0,
+            search_mode={"hybrid": {}},
+        )
+        result = asyncio.run(RAGTools(None, {}, lookup, reader_id=owner).lookup(query, mode=mode))
+        return {c["chunk_id"] for c in result["chunks"]}
+
+    # No compiler column before the first publication.
+    assert recall("availability dataset regression", "sparse") == {source["id"]}
+    index = CompilationIndex(owner, dataset, name)
+    index._schema()
+    versions = [{**source, "id": uuid4().hex, "compile_kwd": kind} for kind in ("wiki_page", "wiki_page_draft", "tree")]
+    env["journal"].event("reserve-compiled-rows", collection=collection, ids=[row["id"] for row in versions])
+    assert settings.docStoreConn.insert(versions, collection, dataset) == []
+    reader.flush(collection, timeout=60)
+    assert len(reader.query(collection, filter="compile_kwd is not null", output_fields=["id"], consistency_level="Strong")) == len(versions)
+    for mode in ("dense", "sparse", None):
+        assert recall("availability dataset regression", mode) == {source["id"]}
+
+
 def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(search_api: dict[str, Any]) -> None:
     """Published native graphs, independent SQL authorization, real Milvus filters."""
     env = search_api

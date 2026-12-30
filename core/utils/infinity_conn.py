@@ -180,9 +180,9 @@ class InfinityConnection(InfinityConnectionBase):
 
             # Prepare expressions common to all tables
             filter_cond = None
-            list_chunks = bool(condition and condition.get("doc_id") and condition.get("must_not") == {"exists": "compile_kwd"})
+            source_chunks = bool(condition and condition.get("must_not") == {"exists": "compile_kwd"})
             scoped = "scope_kwd" in output or "scope_kwd" in (condition or {})
-            per_table = list_chunks or scoped or bool(COMPILATION_LIST_FIELDS.intersection(condition or {}))
+            per_table = source_chunks or scoped or bool(COMPILATION_LIST_FIELDS.intersection(condition or {}))
             if condition and not per_table:
                 # For metadata table (ragflow_doc_meta_), keep kb_id filter
                 # For chunk tables, remove kb_id filter as they use table separation per KB
@@ -299,7 +299,7 @@ class InfinityConnection(InfinityConnectionBase):
                             if "scope_kwd" in output:
                                 project_doc = True
                                 table_output = [k for k in output if k != "scope_kwd"]
-                        filter_cond = self.equivalent_condition_to_str(criteria, read_legacy_chunks=list_chunks, columns=columns)
+                        filter_cond = self.equivalent_condition_to_str(criteria, read_legacy_chunks=source_chunks, columns=columns)
                     builder = table_instance.output(table_output)
                     if len(match_expressions) > 0:
                         for matchExpr in match_expressions:

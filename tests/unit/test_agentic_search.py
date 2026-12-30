@@ -86,7 +86,17 @@ async def test_prose_route_uses_one_configured_search_with_no_extra_authority() 
     result = empty()
     await tools.research(result, "question", "query", 2)
     assert lookups == [
-        {"question": "query", "tenant_id": ["owner"], "kb_ids": ["dataset"], "kb_names": ["library"], "top": 55, "filter_exp": "country", "doc_ids": ["doc"], "search_mode": {"sparse": {}}}
+        {
+            "question": "query",
+            "tenant_id": ["owner"],
+            "kb_ids": ["dataset"],
+            "kb_names": ["library"],
+            "must_not": {"exists": "compile_kwd"},
+            "top": 55,
+            "filter_exp": "country",
+            "doc_ids": ["doc"],
+            "search_mode": {"sparse": {}},
+        }
     ]
     assert [row["chunk_id"] for row in result["chunks"]] == ["query"]
 
@@ -187,6 +197,16 @@ async def test_recent_history_excludes_stale_ids_progress_and_tool_output() -> N
     assert tools.outcome == "insufficient" and "unverified" in tools.report_prompt()
 
 
+@pytest.mark.parametrize(("key", "enabled"), [("configured", False), ("", True), ("  ", True), (None, True), (True, True)])
+async def test_web_search_requires_opt_in_and_a_real_key(key: object, enabled: bool) -> None:
+    tools = RAGTools(Model(), {"tavily_api_key": key}, internet_enabled=enabled, messages=[{"role": "user", "content": "original"}])
+    for level in (1, 2, 3, 4):
+        tools.mode = get_mode(level)
+        assert "web_search" not in get_gated_tools(tools, False)
+        assert "web_search" not in get_gated_tools(tools, True, has_claim=True)
+    assert not (await tools.web())["chunks"]
+
+
 async def test_web_only_receives_explicit_current_question_once(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[str] = []
 
@@ -199,10 +219,16 @@ async def test_web_only_receives_explicit_current_question_once(monkeypatch: pyt
             return evidence("public")
 
     monkeypatch.setattr(agentic_rag, "Tavily", Controlled)
-    tools = RAGTools(Model(), {"tavily_api_key": "configured"}, internet_enabled=True, messages=[{"role": "user", "content": "original"}])
+    tools = RAGTools(Model(), {"tavily_api_key": " configured "}, internet_enabled=True, messages=[{"role": "user", "content": "original"}])
     await asyncio.gather(tools.web(), tools.web())
     assert sent == ["original"]
     assert set(get_gated_tools(tools, False)) == {"web_search"}
+    for level in (3, 4):
+        tools.mode = get_mode(level)
+        session = ResearchToolSession(tools, ClaimTarget("Question", "original"))
+        assert "web_search" in session.names
+        assert "public" in await session.tool_call_async("web_search", {"query": "private document context"})
+        assert sent == ["original"]
 
 
 async def test_claim_failure_drains_sibling_and_never_publishes_failed_results() -> None:
