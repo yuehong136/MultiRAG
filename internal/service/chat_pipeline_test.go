@@ -163,6 +163,10 @@ func TestNormalizeInternetFlag_PythonParity(t *testing.T) {
 // normalize to explicit true.
 func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 	svc := &ChatPipelineService{}
+	padded := &entity.Chat{PromptConfig: entity.JSONMap{"tavily_api_key": " \ttvly-xxx\n "}}
+	if !svc.shouldUseWebSearch(padded, true) || webSearchKey(padded) != "tvly-xxx" || padded.PromptConfig["tavily_api_key"] == "tvly-xxx" {
+		t.Fatal("the provider must receive the trimmed key without changing saved settings")
+	}
 	withTavily := &entity.Chat{
 		PromptConfig: entity.JSONMap{"tavily_api_key": "tvly-xxx"},
 	}
@@ -180,6 +184,8 @@ func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 		// disqualifying gates
 		{"nil prompt_config", nilPromptConfig, true, false},
 		{"empty tavily key", withoutTavily, true, false},
+		{"whitespace only", &entity.Chat{PromptConfig: entity.JSONMap{"tavily_api_key": " \t\n "}}, true, false},
+		{"non-string key", &entity.Chat{PromptConfig: entity.JSONMap{"tavily_api_key": true}}, true, false},
 		{"tavily key + nil flag", withTavily, nil, false},
 		{"tavily key + false bool", withTavily, false, false},
 		{"tavily key + 'false' string", withTavily, "false", false},

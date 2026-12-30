@@ -663,7 +663,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			},
 		}
 		if web {
-			key, _ := dialog.PromptConfig["tavily_api_key"].(string)
+			key := webSearchKey(dialog)
 			request.Web = researchWeb(tavilyEndpoint, key)
 		}
 		result, knowledge.researchStatus, knowledge.recheck, err = s.agenticSearch(ctx, actor, req, request)
@@ -694,7 +694,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			result.Chunks = chunksFromKBInfos(info)
 		}
 		if web {
-			key, _ := dialog.PromptConfig["tavily_api_key"].(string)
+			key := webSearchKey(dialog)
 			info, err := tavilyRetrieve(ctx, tavilyEndpoint, key, question)
 			if err != nil {
 				return nil, err
@@ -2038,6 +2038,11 @@ func normalizeInternetFlag(v interface{}) *bool {
 	return nil
 }
 
+func webSearchKey(chat *entity.Chat) string {
+	key, _ := chat.PromptConfig["tavily_api_key"].(string)
+	return strings.TrimSpace(key)
+}
+
 // shouldUseWebSearch returns true if web search should be enabled.
 // Mirrors Python's _should_use_web_search (dialog_service.py:122-126):
 // Tavily key must be present on chat.PromptConfig AND the internet
@@ -2047,11 +2052,7 @@ func normalizeInternetFlag(v interface{}) *bool {
 // kwargs["internet"] at the call site) — same shape as Python's
 // `_should_use_web_search(chat.prompt_config, kwargs.get("internet"))`.
 func (s *ChatPipelineService) shouldUseWebSearch(chat *entity.Chat, internet interface{}) bool {
-	if chat.PromptConfig == nil {
-		return false
-	}
-	tavilyKey, _ := chat.PromptConfig["tavily_api_key"].(string)
-	if tavilyKey == "" {
+	if webSearchKey(chat) == "" {
 		return false
 	}
 	normalized := normalizeInternetFlag(internet)
