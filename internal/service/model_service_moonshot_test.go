@@ -20,7 +20,7 @@ func TestMoonshotConfiguredDriverAndThinkingDefaults(t *testing.T) {
 	if provider == nil || provider.ModelDriver.Name() != "moonshot" || provider.URL["default"] != "https://api.moonshot.cn/v1" || provider.URLSuffix.Chat != "chat/completions" {
 		t.Fatal("Moonshot configuration or registration is missing")
 	}
-	for name, limit := range map[string]int{"kimi-k3": 1048576, "kimi-k2.7-code": 262144, "kimi-k2.6": 262144} {
+	for name, limit := range map[string]int{"kimi-k3": 1000000, "kimi-k2.7-code": 262144, "kimi-k2.6": 262144} {
 		model, err := manager.GetModelByName(provider.Name, name)
 		if err != nil || model.Name != name || model.MaxTokens != limit || !model.ModelTypeMap["chat"] || model.Tools == nil || !model.Tools.Support {
 			t.Fatalf("invalid Moonshot model %q: %#v, %v", name, model, err)

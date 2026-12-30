@@ -138,14 +138,14 @@ func TestZhipuCatalogTools(t *testing.T) {
 		if row["tools"] == "supported" {
 			count++
 		}
-		if row["name"] == "glm-5" && (row["tools"] != "supported" || row["thinking"] != "supported") {
+		if (row["name"] == "glm-5" || row["name"] == "glm-5.1" || row["name"] == "glm-5.2") && (row["tools"] != "supported" || row["thinking"] != "supported") {
 			t.Fatal(row)
 		}
 		if row["name"] == "embedding-2" && row["tools"] != nil {
 			t.Fatal(row)
 		}
 	}
-	if count != 22 {
+	if count != 24 {
 		t.Fatalf("tool-capable GLM models: %d", count)
 	}
 	for _, name := range []string{"glm-4-flash", "glm-4-flash-250414", "glm-4.5-flash", "glm-4.7-flashx", "glm-5.2", "glm-5.1"} {

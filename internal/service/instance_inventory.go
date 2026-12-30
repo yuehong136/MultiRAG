@@ -21,6 +21,7 @@ type InstanceModelInfo struct {
 	Types     []string             `json:"model_type"`
 	MaxTokens *int                 `json:"max_tokens"`
 	Extra     instanceModelOptions `json:"extra"`
+	maxOutput *int                 // Catalog metadata, never accepted as a registration argument.
 }
 
 type InstanceChange struct {
@@ -257,7 +258,11 @@ func (m *ModelProviderService) ProviderPresets(ctx context.Context, userID, sele
 		if len(types) == 0 {
 			continue
 		}
-		rows = append(rows, map[string]any{"model_name": entry.Name, "max_tokens": *entry.MaxTokens, "model_types": types, "is_tools": entry.Extra.Tools != nil && *entry.Extra.Tools})
+		row := map[string]any{"model_name": entry.Name, "context_length": *entry.MaxTokens, "model_types": types, "is_tools": entry.Extra.Tools != nil && *entry.Extra.Tools}
+		if entry.maxOutput != nil {
+			row["max_output"] = *entry.maxOutput
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -287,7 +292,7 @@ func (m *ModelProviderService) catalogInventory(providerName, region string) ([]
 		if err != nil {
 			return nil, err
 		}
-		entry := InstanceModelInfo{Name: preset.Name, Types: types, MaxTokens: &preset.MaxTokens}
+		entry := InstanceModelInfo{Name: preset.Name, Types: types, MaxTokens: &preset.MaxTokens, maxOutput: preset.MaxOutput}
 		if preset.Tools != nil {
 			entry.Extra.Tools = &preset.Tools.Support
 		}

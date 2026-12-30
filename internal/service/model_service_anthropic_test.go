@@ -39,6 +39,13 @@ func TestAnthropicCatalogBoundChatHTTP(t *testing.T) {
 				if r.URL.Path != "/instance/v1/messages" || r.Header.Get("x-api-key") != "credential-"+instance || body["system"] != "rules" {
 					t.Error("native instance binding lost", body)
 				}
+				limit := float64(64000)
+				if instance == "two" && body["stream"] == true {
+					limit = 128
+				}
+				if body["max_tokens"] != limit {
+					t.Errorf("wrong generated limit: %v", body["max_tokens"])
+				}
 				if body["stream"] == true {
 					if r.Header.Get("Accept") != "text/event-stream" {
 						t.Error("wrong accept")
@@ -68,6 +75,14 @@ data: {"type":"message_stop"}
 			}
 			name := "claude-sonnet-4-5-20250929"
 			bound := models.NewChatModel(driver, &name, api)
+			preset, err := manager.GetModelByName(provider.Name, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyModelChatDefaults(preset, &bound.ModelConfig)
+			if bound.ModelConfig.ContextLength != 200000 || bound.ModelConfig.MaxOutput != 64000 {
+				t.Fatal(bound.ModelConfig)
+			}
 			messages := []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}
 			answer, err := bound.ChatWithMessages(t.Context(), messages, nil, nil)
 			if err != nil || answer == nil || *answer.Answer != instance || *answer.ReasoningContent != "reason" {
@@ -75,7 +90,12 @@ data: {"type":"message_stop"}
 			}
 			var frames []string
 			usage := new(common.ModelUsage)
-			err = bound.ChatStreamlyWithSender(t.Context(), messages, nil, usage, func(a, _ *string) error {
+			requested := 100000
+			if instance == "two" {
+				requested = 128
+			}
+			conf := map[string]any{"max_tokens": requested, "thinking": false}
+			err = bound.ChatStreamlyWithSender(t.Context(), messages, conf, usage, func(a, _ *string) error {
 				if a != nil {
 					frames = append(frames, *a)
 				}
@@ -83,6 +103,9 @@ data: {"type":"message_stop"}
 			})
 			if err != nil || calls.Load() != 2 || len(frames) != 2 || frames[0] != instance || frames[1] != "[DONE]" || usage.TotalTokens != 7 || usage.RequestID != "request-"+instance {
 				t.Fatal("stream lost bound instance", err, calls.Load(), frames, usage)
+			}
+			if conf["max_tokens"] != requested || *bound.ModelConfig.MaxTokens != 64000 || *preset.MaxOutput != 64000 {
+				t.Fatal("shared output settings mutated")
 			}
 			if provider.URL["default"] != original {
 				t.Fatal("catalog mutated")

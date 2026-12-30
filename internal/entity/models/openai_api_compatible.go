@@ -180,7 +180,7 @@ func readCompatibleRows(ctx context.Context, body io.Reader, normalizeIDs bool) 
 			continue
 		}
 		limit := 8192
-		for _, value := range []*int{entry.MaxTokens, entry.Completion, entry.Context, entry.ModelLen} {
+		for _, value := range []*int{entry.Context, entry.ModelLen, entry.MaxTokens} {
 			if value != nil {
 				if *value < 0 || *value > 2147483647 {
 					return nil, errors.New("invalid compatible context length")
@@ -189,7 +189,14 @@ func readCompatibleRows(ctx context.Context, body io.Reader, normalizeIDs bool) 
 				break
 			}
 		}
-		rows = append(rows, ListModelResponse{Name: name, ModelTypes: types, MaxTokens: &limit})
+		output := entry.Completion
+		if types[0] != "chat" && types[0] != "image2text" && types[0] != "vision" {
+			output = nil
+		}
+		if output != nil && (*output < 0 || *output > 2147483647) {
+			return nil, errors.New("invalid compatible output limit")
+		}
+		rows = append(rows, ListModelResponse{Name: name, ModelTypes: types, MaxTokens: &limit, MaxOutput: output})
 	}
 	if normalizeIDs && len(result.Models) > 0 && len(rows) == 0 {
 		return nil, errors.New("empty compatible model inventory")

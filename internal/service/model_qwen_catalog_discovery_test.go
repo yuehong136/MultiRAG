@@ -59,7 +59,8 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	var catalog []struct {
 		modelModule.SupportedModel
-		Alias []string `json:"alias"`
+		Output *int     `json:"max_completion_tokens"`
+		Alias  []string `json:"alias"`
 	}
 	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
@@ -67,6 +68,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if len(catalog) != testsupport.ShippedModelCount {
 		t.Fatalf("catalog entries = %d, want %d", len(catalog), testsupport.ShippedModelCount)
 	}
+	presets := giteeDiscoveryLimits(t)
 	var ids []string
 	var expected []modelModule.SupportedModel
 	seen := map[string]bool{}
@@ -80,6 +82,15 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				ids = append(ids, rawID)
 				row := model.SupportedModel
 				row.Name = rawID
+				row.MaxOutput = model.Output
+				if preset, ok := presets[rawID]; ok {
+					if preset.Window != nil {
+						row.MaxTokens = preset.Window
+					}
+					if preset.Output != nil {
+						row.MaxOutput = preset.Output
+					}
+				}
 				expected = append(expected, row)
 			}
 		}
@@ -214,7 +225,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			{"QWEN/QWEN3.6-27B", "qwen/qwen3.6-27b", 262144},
 			{"DEEPSEEK-CHAT", "deepseek-ai/deepseek-v4-flash", 1048576},
 			{"qwen-plus", "qwen/qwen-plus", 1000000},
-			{"z-ai/glm-4.5v", "zai-org/GLM-4.5V", 128000},
+			{"z-ai/glm-4.5v", "zai-org/GLM-4.5V", 65536},
 			{"embedding-3", "zai-org/embedding-3", 8192},
 			{"jina-embeddings-v3", "jinaai/jina-embeddings-v3", 8192},
 			{"BAAI-Bge-Base-1.5", "BAAI/bge-base-en-v1.5", 512},
@@ -230,7 +241,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				t.Fatal(err)
 			}
 			detail, ok := shown.(*cli.CommonDataResponse)
-			if !ok || detail.Data["name"] != tc.name || detail.Data["max_tokens"] != tc.tokens {
+			if !ok || detail.Data["name"] != tc.name || detail.Data["context_length"] != tc.tokens {
 				t.Fatalf("%s SHOW MODEL %q lost metadata", mode, tc.alias)
 			}
 		}
@@ -265,9 +276,13 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		cmd.Dir = t.TempDir()
 		cmd.Env = append(os.Environ(), "MULTIRAG_CLI_HISTORY="+filepath.Join(cmd.Dir, "history"))
 		output, err := cmd.CombinedOutput()
-		var shown []modelModule.Model
+		var shown []struct {
+			Name          string `json:"name"`
+			ContextLength int    `json:"context_length"`
+			MaxDimension  *int   `json:"max_dimension"`
+		}
 		if err != nil || json.Unmarshal(output, &shown) != nil || len(shown) != 1 ||
-			shown[0].Name != "BAAI/bge-m3" || shown[0].MaxTokens != 8192 ||
+			shown[0].Name != "BAAI/bge-m3" || shown[0].ContextLength != 8192 ||
 			shown[0].MaxDimension == nil || *shown[0].MaxDimension != 1024 {
 			t.Fatalf("compiled CLI did not follow the merged catalog alias: %v %s", err, output)
 		}

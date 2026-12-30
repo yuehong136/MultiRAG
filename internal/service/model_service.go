@@ -338,7 +338,7 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 	}
 	result := make([]map[string]interface{}, 0, len(modelList))
 	for _, model := range modelList {
-		result = append(result, map[string]interface{}{
+		row := map[string]any{
 			"name":          model.Name,
 			"max_dimension": model.MaxDimension,
 			"dimensions":    model.Dimensions,
@@ -346,7 +346,11 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 			"model_types":   model.ModelTypes,
 			"thinking":      model.Thinking,
 			"tools":         model.Tools,
-		})
+		}
+		if model.MaxOutput != nil {
+			row["max_output"] = model.MaxOutput
+		}
+		result = append(result, row)
 	}
 	return result, nil
 }
@@ -1488,10 +1492,12 @@ func (m *ModelProviderService) ChatToModelWithMessages(ctx context.Context, prov
 // applyModelChatDefaults respects explicit false and uses the selected model's defaults.
 func applyModelChatDefaults(model *modelModule.Model, config *modelModule.ChatConfig) {
 	config.ModelClass = model.Class
-	if config.MaxTokens == nil && model.MaxTokens > 0 {
-		tokens := model.MaxTokens
-		config.MaxTokens = &tokens
+	config.ContextLength = model.MaxTokens
+	config.MaxOutput = 0
+	if model.MaxOutput != nil {
+		config.MaxOutput = *model.MaxOutput
 	}
+	config.LimitOutput()
 	if config.Thinking == nil && model.Thinking != nil {
 		value := model.Thinking.DefaultValue
 		config.Thinking = &value
@@ -2288,6 +2294,10 @@ func modelInfoWithTenantExtra(definition *modelModule.Model, stored *entity.Tena
 		}
 	}
 	model := *definition
+	if definition.MaxOutput != nil {
+		value := *definition.MaxOutput
+		model.MaxOutput = &value
+	}
 	model.ModelTypes = slices.Clone(definition.ModelTypes)
 	model.Dimensions = slices.Clone(definition.Dimensions)
 	model.Alias = slices.Clone(definition.Alias)
@@ -2350,21 +2360,9 @@ func (m *ModelProviderService) ListAllModels(page, size int) ([]map[string]any, 
 	models := m.providerManager.ListAllModels()
 	all := make([]map[string]any, 0, len(models))
 	for _, model := range models {
-		row := map[string]any{"name": model.Name, "model_types": model.ModelTypes, "max_tokens": model.MaxTokens}
+		row := model.CatalogSummary()
 		if len(model.Alias) > 0 {
 			row["alias"] = model.Alias
-		}
-		if model.MaxDimension != nil {
-			row["max_dimension"] = *model.MaxDimension
-		}
-		if model.Dimensions != nil {
-			row["dimensions"] = model.Dimensions
-		}
-		if model.Thinking != nil {
-			row["thinking"] = "supported"
-		}
-		if model.Tools != nil && model.Tools.Support {
-			row["tools"] = "supported"
 		}
 		all = append(all, row)
 	}
