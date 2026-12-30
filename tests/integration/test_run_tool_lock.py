@@ -33,6 +33,7 @@ from tests.compat.mcp.loopback_transport import fixture_destinations
 from tests.support.agent_turns import AGENT, agent_dsl, configured_agent
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.agent_update_release import update
+from tests.support.model_http import admit_model
 from tests.support.registered_model import register_model
 from tests.support.run_bench import working
 from tests.support.run_lab import lab, pay
@@ -137,6 +138,7 @@ def env(release_api: Env, world: Outside, monkeypatch: pytest.MonkeyPatch) -> It
         env |= {"server": server, "beta": beta, "model": model.id}
         db.commit()
     configured_agent(monkeypatch.setattr, world.model, lambda key: MCPServer(tenant_id=owner, **row))
+    admit_model(monkeypatch.setattr, world.model)
     # A webhook does not hand its text to the Agent, so this one always asks for the same payment.
     hook = agent_dsl({server: ("pay",)}, prompts=[{"role": "user", "content": _ask("A-hook")}])
     for name, dsl in (("agent", agent_dsl({server: ("pay",)})), ("hook", hook)):

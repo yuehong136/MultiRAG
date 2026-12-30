@@ -67,6 +67,7 @@ def test_extractor_reresolves_only_one_active_instance(owned_engine: Engine, mon
         assert db.get(TenantModel, first).status == "inactive"
 
 
+@pytest.mark.usefixtures("owned_model_http")
 async def test_extractor_instance_endpoint_and_revocation(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     owner, key = uuid4().hex, uuid4().hex
     calls: list[tuple[str, str, bool]] = []
@@ -150,6 +151,7 @@ async def test_extractor_instance_endpoint_and_revocation(owned_engine: Engine, 
             await usage_engine.dispose()
 
 
+@pytest.mark.usefixtures("owned_model_http")
 async def test_extractor_file_registry_match_and_model_cache(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """Recheck the file and model before cache hits; use real SQL, object storage and Redis."""
     import copy
