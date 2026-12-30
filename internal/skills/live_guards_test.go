@@ -94,7 +94,7 @@ func checkLiveFileGuards(t *testing.T, s *Service) {
 	if ok, _ := fs.MoveFiles(t.Context(), tenant, []string{root}, managed, ""); ok {
 		t.Fatal("managed destination bypass")
 	}
-	if _, e = fs.UploadFile(t.Context(), tenant, managed, nil); !errors.Is(e, dao.ErrSkillManagedFile) {
+	if _, e = fs.UploadFile(t.Context(), tenant, managed, nil, filesvc.DeploymentUploadMaxBytes()); !errors.Is(e, dao.ErrSkillManagedFile) {
 		t.Fatal("upload bypass")
 	}
 	if _, e = fs.CreateFolder(t.Context(), tenant, "bad", managed, "folder"); !errors.Is(e, dao.ErrSkillManagedFile) {

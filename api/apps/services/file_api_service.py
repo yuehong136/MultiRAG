@@ -19,6 +19,7 @@ import asyncio
 import logging
 import os
 import pathlib
+import re
 from contextlib import ExitStack
 from typing import Any
 
@@ -48,6 +49,19 @@ class ManagedFileHiddenError(Exception):
     """Managed assets are only visible through their state-aware Skills API."""
 
 
+def deployment_upload_max_bytes() -> int:
+    """Read the multipart limit in bytes. Blank values inherit the deployment-wide limit."""
+    raw = os.getenv("MAX_MULTIPART_CONTENT_LENGTH", "").strip() or os.getenv("MAX_CONTENT_LENGTH", "").strip()
+    if re.fullmatch(r"[+-]?[0-9]+", raw):
+        try:
+            limit = int(raw, 10)
+        except ValueError:
+            return 1 << 30
+        if 0 < limit <= (1 << 63) - 1:
+            return limit
+    return 1 << 30
+
+
 def upload_file(db: Session, tenant_id: str, pf_id: str | None, file_contents: list[tuple[bytes, str]]) -> tuple[bool, Any]:
     """上传文件到指定文件夹。
 
@@ -57,6 +71,8 @@ def upload_file(db: Session, tenant_id: str, pf_id: str | None, file_contents: l
     :param file_contents: [(blob, filename), ...]，blob 由网关层异步读出
     :return: (True, [file_dict, ...]) 或 (False, error_message)
     """
+    if sum(len(blob) for blob, _ in file_contents) > deployment_upload_max_bytes():
+        return False, "Request exceeds deployment upload limit."
     if not pf_id:
         root_folder = FileService.get_root_folder(db, tenant_id)
         pf_id = root_folder["id"]
