@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"multirag/internal/cli"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -81,9 +82,9 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 		if r.Method == "GET" {
 			listRequests.Add(1)
 			if r.URL.Query().Get("pageToken") == "" {
-				fmt.Fprint(w, `{"models":[{"name":"models/page-one"}],"nextPageToken":"second"}`)
+				fmt.Fprint(w, `{"models":[{"name":"models/page-one","supportedGenerationMethods":["generateContent"]},{"name":"models/unavailable","supportedGenerationMethods":["predict"]}],"nextPageToken":"second"}`)
 			} else {
-				fmt.Fprint(w, `{"models":[{"name":"models/page-two"}]}`)
+				fmt.Fprint(w, `{"models":[{"name":"models/page-two","supportedGenerationMethods":["embedContent"]}]}`)
 			}
 			return
 		}
@@ -277,8 +278,37 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	}
 	_, body = request("GET", path+"/models?supported=true", nil)
 	assertSuccess(body)
-	if !strings.Contains(body, "models/page-one") || !strings.Contains(body, "models/page-two") || listRequests.Load() != 4 {
-		t.Fatal("HTTP list did not read both pages")
+	var inventory struct {
+		Data []struct {
+			Name  string   `json:"name"`
+			Types []string `json:"model_types"`
+		} `json:"data"`
+	}
+	if json.Unmarshal([]byte(body), &inventory) != nil || len(inventory.Data) != 2 ||
+		inventory.Data[0].Name != "page-one" || !reflect.DeepEqual(inventory.Data[0].Types, []string{"chat"}) ||
+		inventory.Data[1].Name != "page-two" || !reflect.DeepEqual(inventory.Data[1].Types, []string{"embedding"}) ||
+		listRequests.Load() != 4 {
+		t.Fatalf("HTTP supported list did not expose both callable IDs: %s", body)
+	}
+	userCLI := cli.NewMultiRAGClient("user")
+	userCLI.HTTPClient.Host = "127.0.0.1"
+	userCLI.HTTPClient.Port = listener.Addr().(*net.TCPAddr).Port
+	userCLI.HTTPClient.APIKey = token
+	command, err := cli.NewParser(`LIST PROVIDER 'Gemini' INSTANCE 'controlled' MODELS SYNC;`).Parse(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synced, err := userCLI.ExecuteUserCommand(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncedRows, ok := synced.(*cli.CommonResponse)
+	if !ok || len(syncedRows.Data) != 2 || syncedRows.Data[0]["name"] != "page-one" || syncedRows.Data[1]["name"] != "page-two" || listRequests.Load() != 6 || chatRequests.Load() != 1 {
+		t.Fatal("CLI did not read the callable inventory without invoking the model")
+	}
+	var imported int
+	if err := readback.QueryRow(`SELECT count(*) FROM tenant_model WHERE model_name IN ('page-one','page-two','unavailable')`).Scan(&imported); err != nil || imported != 0 {
+		t.Fatal("listing supported models changed the stored inventory", err)
 	}
 	_, body = request("GET", path+"/models", nil)
 	assertSuccess(body)
