@@ -407,6 +407,14 @@ def test_go_sql_regressions_run_once_with_their_required_fixtures() -> None:
             assert f"multirag/internal/{package}::{name}" in GO_REQUIRED_TESTS
             assert [pattern for pattern in (sql, ingestion) if pattern.fullmatch(name)] == [group]
 
+    # Without the group's configuration these skip, and the audit rejects the skip.
+    sources = [path.read_text(encoding="utf-8") for path in (ROOT / "internal/handler").glob("*_test.go")]
+    scratch = [name for source in sources for name in re.findall(r"^func (Test\w+)\(t \*testing\.T\) \{\n[^\n]*:= modelIDScratchDB\(t\)", source, re.MULTILINE)]
+    assert len(scratch) == sum(source.count(":= modelIDScratchDB(t)") for source in sources) > 0
+    for name in scratch:
+        assert sql.fullmatch(name)
+        assert f"multirag/internal/handler::{name}" in GO_REQUIRED_TESTS
+
 
 def test_go_minio_integration_group_is_complete() -> None:
     from scripts.ci_checks import GO_REQUIRED_TESTS
