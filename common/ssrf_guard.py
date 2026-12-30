@@ -19,7 +19,7 @@ import ipaddress
 import logging
 import socket
 import threading
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
 from urllib.parse import urlparse
@@ -208,8 +208,13 @@ def assert_url_is_safe(
         logger.warning("SSRF guard blocked URL with missing host: url=%s", _safe_url_label(url))
         raise ValueError("URL is missing a host.")
 
+    return public_url_pin(hostname, resolve_url_addresses(hostname))
+
+
+def public_url_pin(hostname: str, addresses: Iterable[ipaddress.IPv4Address | ipaddress.IPv6Address]) -> tuple[str, str]:
+    """Check every answer from one lookup and pin the first public address."""
     resolved_ip: str | None = None
-    for raw_ip in resolve_url_addresses(hostname):
+    for raw_ip in addresses:
         effective = _effective_ip(raw_ip)
         if not effective.is_global or effective.is_multicast or str(effective) == "168.63.129.16":
             logger.warning(

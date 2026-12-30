@@ -115,7 +115,8 @@ class HTTPBasedTTS(Base):
         Send HTTP request to TTS service.
         """
         url = append_path_segment(self.base_url, endpoint)
-        response = model_http.post(url, allow_private=model_http.local_driver(getattr(self, "_FACTORY_NAME", "")), headers=self.headers, json=payload, stream=stream, timeout=60)
+        provider = getattr(self, "_FACTORY_NAME", "")
+        response = model_http.post(url, allow_private=model_http.local_driver(provider), provider=provider, base_url=self.base_url, headers=self.headers, json=payload, stream=stream, timeout=60)
 
         if response.status_code != 200:
             try:

@@ -5,6 +5,20 @@
 [`chat_model/base.py`](./chat_model/base.py) 与 `chat_model/models/` 仍提供同步入口。
 排查模型行为时先确认实际注册和调用方，不只按模型文件名定位。
 
+## 本机代理与模型地址
+
+Python 的模型 HTTP 客户端在发送请求前校验全部 DNS 结果，并固定本次连接地址。
+当本机代理通过 TUN 分配 Fake-IP 时，使用内置厂商默认 HTTPS 地址的模型无需调整代理的 DNS 过滤列表。
+例如，OpenAI 聊天可继续使用 `https://api.openai.com/v1`。
+
+兼容处理只适用于向公共模型传输层登记了厂商的调用。端点必须与
+[`configs/llm_factories.json`](../../configs/llm_factories.json) 中该厂商的 HTTPS 根地址匹配，
+最终请求也必须使用同一域名、443 端口和 API 路径前缀。全部记录须为 `198.18.0.0/15` 内的 IPv4 地址，
+系统为每个地址选出的源 IP 须位于该网段，并属于已启用的点对点接口。连接保留原 Host、TLS 主机名和证书校验。
+
+自定义代理域名、混合公私地址、宿主机 TUN 在容器内不可见、系统无法确认点对点接口等情况仍按公网规则校验。
+排查时在运行 API 或 Worker 的环境检查解析结果与路由。网页抓取、MCP 和数据库连接不使用这项兼容处理。
+
 ## Perplexity 连接
 
 同一连接可以选择 Sonar 对话和 `pplx-embed` 向量模型。自定义地址可以保留反向代理前缀，
