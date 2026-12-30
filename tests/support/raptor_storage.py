@@ -12,10 +12,9 @@ import pytest
 import sqlalchemy as sa
 from pymilvus import DataType, MilvusClient, connections
 
-from api.db.db_models import Base
 from common.config_utils import CONFIGS
 from core.utils.milvus_conn import MilvusConnection
-from tests.support.database import _pg_url
+from tests.support.database import _pg_url, create_model_database
 
 
 @pytest.fixture(scope="module")
@@ -53,13 +52,9 @@ def raptor_storage(request: pytest.FixtureRequest, tmp_path_factory: pytest.Temp
             save()
 
         cleanup.callback(drop_database)
-        with admin.connect() as conn:
-            conn.execute(sa.text(f'CREATE DATABASE "{database}"'))
+        create_model_database(admin, database)
         engine = sa.create_engine(_pg_url(database))
         cleanup.callback(engine.dispose)
-        with engine.begin() as conn:
-            conn.execute(sa.text("CREATE SCHEMA usr_ai"))
-        Base.metadata.create_all(engine)
         reader = MilvusClient(**options)
         cleanup.callback(reader.close)
 

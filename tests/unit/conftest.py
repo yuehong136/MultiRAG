@@ -4,12 +4,16 @@
 因此这里的 `db` 只是一个未绑定引擎的 Session（仅满足 beartype 的类型校验）。
 """
 
+import os
 import types
 from datetime import UTC, datetime
 from typing import NoReturn
 
 import pytest
 from sqlalchemy.orm import Session
+
+# litellm 导入时默认从 GitHub 下载价格表；断网或限流会拖慢收集。集成入口也这样设。
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 
 class _StubResource:

@@ -23,8 +23,6 @@ def test_http_parent_fallback_and_second_dataset_parent(search_api: dict[str, An
         assert store.insert([row], env["collections"][key], env[key]) == []
     parent = {**env["rows"]["second"][1], "id": parent_id, "mom_id": "", "content_with_weight": "second dataset complete parent", "available_int": 0}
     assert store.insert([parent], env["collections"]["second"], env["second"]) == []
-    for key in ("dataset", "second"):
-        env["reader"].flush(env["collections"][key], timeout=60)
     raw = env["reader"].query(env["collections"]["second"], filter="pk == " + json.dumps(parent_id), output_fields=["pk", "available_int", "content_with_weight"], consistency_level="Strong")
     assert raw[0]["available_int"] == 0 and raw[0]["content_with_weight"] == "second dataset complete parent"
     payload = {"question": "availability", "dataset_ids": [env["dataset"], env["second"]], "search_mode": {"type": "dense"}, "similarity_threshold": 0}

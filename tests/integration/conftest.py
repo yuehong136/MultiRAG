@@ -22,7 +22,9 @@ from tests.support import services
 from tests.support.database import _alembic_config as _alembic_config
 from tests.support.database import _pg_role_can_create_db as _pg_role_can_create_db
 from tests.support.database import _pg_url as _pg_url
+from tests.support.database import database_templates
 from tests.support.integration_suites import required_services
+from tests.support.milvus_polling import quick_index_polling
 from tests.support.resource_journal import ResourceJournal
 
 
@@ -109,6 +111,13 @@ def _ensure_service(manager: services.ServiceManager, name: str) -> None:
         if os.environ.get("REQUIRE_SERVICES"):
             pytest.fail(str(exc), pytrace=False)
         pytest.skip(str(exc))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _quick_preparation(service_manager: services.ServiceManager) -> Iterator[None]:
+    """Prepare databases and indexes without repeated work; templates go before their server."""
+    with database_templates(), quick_index_polling():
+        yield
 
 
 @pytest.fixture(scope="session")

@@ -16,7 +16,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       PYTEST_ADDOPTS: ''
       GOTOOLCHAIN: local
@@ -55,8 +55,20 @@ jobs:
         with:
           assets: 'true'
           eval: ${{ inputs.lane == 'quality' }}
-      - if: inputs.lane == 'core'
+      - name: Look up the toolchains this partition needs
+        if: inputs.lane == 'core'
+        id: toolchains
+        env:
+          SHARD: ${{ inputs.shard }}
+        run: uv run --no-sync python scripts/ci_checks.py toolchains --lane core --index "$SHARD"
+      - if: steps.toolchains.outputs.go == 'true'
         uses: ./.github/actions/setup-go-native
+        with:
+          cache: build
+      # The test that builds the CLI allows it three minutes, too short without a build cache.
+      - name: Build the Go CLI once
+        if: steps.toolchains.outputs.go == 'true'
+        run: go build -o "$RUNNER_TEMP/multirag-cli" ./cmd/multirag-cli.go
       # 核心分片用 ffmpeg/ffprobe 处理创作台媒体，用 Noto CJK 渲染标题和字幕，用 Pandoc 实际生成 Agent 共享文档。
       - name: Provision media and document tools
         if: inputs.lane == 'core'
@@ -123,7 +135,7 @@ jobs:
         if: inputs.lane == 'core'
         env:
           SHARD: ${{ inputs.shard }}
-        run: uv run --no-sync python scripts/ci_checks.py core --index "$SHARD"
+        run: uv run --no-sync python scripts/ci_checks.py shard --lane core --index "$SHARD"
       - name: MCP real-process protocol and Agent binding contracts
         if: inputs.lane == 'core' && inputs.shard == 0
         run: |
@@ -135,12 +147,13 @@ jobs:
       - name: Real independent consumers
         if: inputs.lane == 'consumer'
         env:
+          SHARD: ${{ inputs.shard }}
           WEB_DATASET_CHECKOUT: ${{ github.workspace }}/consumer-web
           WEB_COMPLETION_CHECKOUT: ${{ github.workspace }}/consumer-web
           WEB_SANDBOX_CHECKOUT: ${{ github.workspace }}/consumer-web
           WEB_SESSION_CLEANUP_CHECKOUT: ${{ github.workspace }}/consumer-web
           SALESFORCE_WEB_CONSUMER: ${{ github.workspace }}/tests/support/salesforce_web_consumer.mts
-        run: make integration-consumer
+        run: uv run --no-sync python scripts/ci_checks.py shard --lane consumer --index "$SHARD"
       - name: API startup and health
         if: inputs.lane == 'smoke'
         run: |

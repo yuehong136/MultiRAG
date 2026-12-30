@@ -298,7 +298,6 @@ def test_dataset_raptor_requires_live_dataset_but_file_summary_requires_document
     for doc_id, marker in (("graph_raptor_x", "raptor"), (env["doc"], "raptor"), ("graph_raptor_x", "")):
         summaries.append({**env["rows"]["dataset"][1], "id": uuid4().hex, "doc_id": doc_id, "raptor_kwd": marker, "content_with_weight": "availability summary"})
     assert settings.docStoreConn.insert(summaries, collection, env["dataset"]) == []
-    env["reader"].flush(collection)
     with Session(env["engine"]) as db:
         db.execute(sa.delete(Document).where(Document.id == env["doc"]))
         db.commit()
@@ -411,6 +410,7 @@ def test_http_modes_have_distinct_candidates_weights_and_pages(search_api: dict[
     store = settings.docStoreConn
     assert store.delete({"id": lexical["id"]}, env["collections"]["dataset"], env["dataset"]) == 1
     assert store.insert([lexical, semantic], env["collections"]["dataset"], env["dataset"]) == []
+    # The one search over flushed rows and their built indexes, as in production.
     env["reader"].flush(env["collections"]["dataset"], timeout=60)
     raw = env["reader"].query(
         env["collections"]["dataset"], filter="pk in " + json.dumps([lexical["id"], semantic["id"]]), output_fields=["pk", "doc_id", "content_with_weight", "q_768_vec"], consistency_level="Strong"
@@ -471,7 +471,6 @@ def test_http_rerank_threshold_survives_document_and_metadata_scope(search_api: 
     store = settings.docStoreConn
     assert store.delete({"id": low["id"]}, env["collections"]["dataset"], env["dataset"]) == 1
     assert store.insert([low, high], env["collections"]["dataset"], env["dataset"]) == []
-    env["reader"].flush(env["collections"]["dataset"], timeout=60)
 
     def snapshot() -> list[dict[str, Any]]:
         return sorted(
@@ -527,7 +526,6 @@ def test_http_search_reports_only_computed_score_components(search_api: dict[str
     store = settings.docStoreConn
     assert store.delete({"id": lexical["id"]}, env["collections"]["dataset"], env["dataset"]) == 1
     assert store.insert([lexical, semantic], env["collections"]["dataset"], env["dataset"]) == []
-    env["reader"].flush(env["collections"]["dataset"], timeout=60)
     raw = env["reader"].query(env["collections"]["dataset"], filter="pk in " + json.dumps([lexical["id"], semantic["id"]]), output_fields=["pk", "q_768_vec"], consistency_level="Strong")
     assert {row["pk"]: [float(value) for value in row["q_768_vec"][:2]] for row in raw} == {lexical["id"]: [0.0, 1.0], semantic["id"]: [1.0, 0.0]}
 
@@ -921,7 +919,6 @@ def test_http_and_sdk_joint_search_keep_only_selected_index_bindings(search_api:
                     collection,
                     [{"pk": chunk_id, "kb_id": kb_id, "doc_id": doc_id, "docnm_kwd": "unselected.txt", "content_with_weight": "availability", "available_int": 1, "q_768_vec": [0.2] * 768}],
                 )
-                reader.flush(collection, timeout=60)
                 assert reader.query(collection, filter="pk != ''", output_fields=["pk", "kb_id", "doc_id"], consistency_level="Strong") == [{"pk": chunk_id, "kb_id": kb_id, "doc_id": doc_id}]
         # Existing cross-pairs used to return live, unselected datasets.
         check("dense")
@@ -1035,7 +1032,6 @@ def test_saved_search_weight_persistence_reaches_real_single_multi_ranking(searc
         "q_768_vec": [-0.2] * 768,
     }
     assert settings.docStoreConn.insert([lexical], env["collections"]["dataset"], env["dataset"]) == []
-    env["reader"].flush(env["collections"]["dataset"], timeout=60)
     from api.db.services import dialog_service
     from api.db.services.llm_service import LLMBundle
 

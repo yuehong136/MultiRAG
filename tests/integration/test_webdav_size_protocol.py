@@ -1,6 +1,5 @@
 """Real DAV size filtering and failed-prune PostgreSQL commit readback."""
 
-import os
 import socket
 import threading
 from collections.abc import Iterator
@@ -64,10 +63,11 @@ def size_dav(request: pytest.FixtureRequest) -> Iterator[dict[str, Any]]:
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
-    port = int(os.environ["WEBDAV_SIZE_TEST_PORT"]) if os.environ.get("WEBDAV_SIZE_TEST_PORT") else 30000 + int(uuid4().hex[:4], 16) % 20000
+    # Port 0: a guessed port may be the local end of another connection.
+    journal.event("reserve-listener", address=["127.0.0.1", 0], purpose="controlled-webdav-size-protocol")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_port
     address = ("127.0.0.1", port)
-    journal.event("reserve-listener", address=list(address), purpose="controlled-webdav-size-protocol")
-    server = ThreadingHTTPServer(address, Handler)
     name = "webdav-size-" + journal.run_id[:12]
     journal.event("reserve-thread", name=name, address=list(address))
     thread = threading.Thread(target=server.serve_forever, name=name, daemon=True)

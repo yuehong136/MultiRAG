@@ -222,8 +222,8 @@ def search_api(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPat
             "reserve-search-artifacts", collection=collections["dataset"], ids=[row["id"] for row in artifacts], input_sha256=hashlib.sha256(json.dumps(artifacts, sort_keys=True).encode()).hexdigest()
         )
         assert store.insert(artifacts, collections["dataset"], ids["dataset"]) == []
-        for collection in collections.values():
-            reader.flush(collection, timeout=60)
+        # No flush: the collections read with Strong consistency, so searches see these
+        # rows at once. Milvus allows one flush of a collection every ten seconds.
         yield {**env, **ids, "collections": collections, "rows": rows, "reader": reader}
 
 

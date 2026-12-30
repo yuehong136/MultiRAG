@@ -1,0 +1,6 @@
+# torch's CPU build for hosted CI, installed by scripts/ci_python_env.py.
+# The version must be the one in uv.lock. Hashes: https://download.pytorch.org/whl/cpu/torch/
+torch @ https://download.pytorch.org/whl/cpu/torch-2.6.0%2Bcpu-cp312-cp312-linux_x86_64.whl ; python_version == "3.12" \
+    --hash=sha256:59e78aa0c690f70734e42670036d6b541930b8eabbaa18d94e090abf14cc4d91
+torch @ https://download.pytorch.org/whl/cpu/torch-2.6.0%2Bcpu-cp313-cp313-linux_x86_64.whl ; python_version == "3.13" \
+    --hash=sha256:e70ee2e37ad27a90201d101a41c2e10df7cf15a9ebd17c084f54cf2518c57bdf

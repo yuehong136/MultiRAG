@@ -1,4 +1,4 @@
-"""CI scope, complete core partitions, and the final required check."""
+"""CI scope, complete test partitions, and the final required check."""
 
 import argparse
 import json
@@ -14,10 +14,9 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-CORE_SHARDS = 4
-# Seconds each core file takes in CI; `audit` prints the current ones after a green run.
-CORE_DURATIONS = ROOT / "tests/support/core_durations.json"
-RUNTIME_JOBS = frozenset({"typecheck", "unit", "integration", "integration-infinity", "integration-elasticsearch", "consumer", "go", "smoke"})
+# Jobs per lane. The matrices in the workflow list the same shards.
+SHARDS = {"core": 8, "consumer": 2, "unit": 3}
+RUNTIME_JOBS = frozenset({"typecheck", "unit", "unit-coverage", "integration", "integration-infinity", "integration-elasticsearch", "consumer", "go-build", "go", "smoke"})
 # These tests require separate owned HTTP/SQL harnesses; ordinary skips are errors.
 GO_LIVE_OPT_INS = {
     "admin": {
@@ -301,18 +300,31 @@ def changed_scope(event: str, payload: dict[str, Any]) -> bool:
     return requires_runtime(paths)
 
 
-def core_partition(index: int, count: int = CORE_SHARDS) -> list[Path]:
+def lane_paths(lane: str) -> list[Path]:
+    if lane == "unit":
+        return sorted((ROOT / "tests/unit").rglob("test_*.py"))
+    from tests.support.integration_suites import suite_paths
+
+    return suite_paths(lane)
+
+
+def recorded_seconds(lane: str) -> dict[str, float]:
+    """Seconds each file of a lane takes in CI; `audit` prints the current ones after a green run."""
+    seconds: dict[str, float] = json.loads((ROOT / f"tests/support/{lane}_durations.json").read_text(encoding="utf-8"))
+    return seconds
+
+
+def partition(lane: str, index: int) -> list[Path]:
     """Give the slowest remaining file to the lightest shard, by recorded CI time.
 
     Files without a record count as an average one and go last, so adding a test
     never moves a measured file to another shard.
     """
-    from tests.support.integration_suites import suite_paths
-
-    if count != CORE_SHARDS or not 0 <= index < count:
-        raise ValueError("Core CI requires four disjoint shards indexed 0..3")
-    paths = suite_paths("core")
-    seconds: dict[str, float] = json.loads(CORE_DURATIONS.read_text(encoding="utf-8"))
+    count = SHARDS[lane]
+    if not 0 <= index < count:
+        raise ValueError(f"The {lane} lane has the disjoint shards 0..{count - 1}")
+    paths = lane_paths(lane)
+    seconds = recorded_seconds(lane)
     average = fmean(seconds.values())
     loads = [0.0] * count
     shards: list[set[Path]] = [set() for _ in range(count)]
@@ -323,11 +335,11 @@ def core_partition(index: int, count: int = CORE_SHARDS) -> list[Path]:
     return [path for path in paths if path in shards[index]]
 
 
-def core_durations(directory: Path) -> dict[str, float]:
-    """Sum setup, call and teardown per file over the four shard reports of one run."""
+def durations(lane: str, directory: Path) -> dict[str, float]:
+    """Sum setup, call and teardown per file over the shard reports of one run."""
     seconds: dict[str, float] = {}
-    for index in range(CORE_SHARDS):
-        root = directory / f"core-{index}"
+    for index in range(SHARDS[lane]):
+        root = directory / f"{lane}-{index}"
         # A file whose tests all belong to another lane has no test case here.
         names = {Path(path).stem: Path(path).name for path in json.loads((root / "run.json").read_text())["paths"]}
         seconds.update(dict.fromkeys(names.values(), 0.0))
@@ -337,18 +349,17 @@ def core_durations(directory: Path) -> dict[str, float]:
     return {name: round(seconds[name], 1) for name in sorted(seconds)}
 
 
-def audit_core(directory: Path, sha: str) -> None:
-    """Every core file must occur exactly once in successful same-SHA reports."""
-    from tests.support.integration_suites import suite_paths
-
+def audit(lane: str, directory: Path, sha: str) -> None:
+    """Every file of a lane must occur exactly once in successful same-SHA reports."""
+    count = SHARDS[lane]
     seen: Counter[str] = Counter()
-    for index in range(CORE_SHARDS):
-        root = directory / f"core-{index}"
+    for index in range(count):
+        root = directory / f"{lane}-{index}"
         identity = json.loads((root / "partition.json").read_text())
         run = json.loads((root / "run.json").read_text())
-        expected = [str(path.relative_to(ROOT)) for path in core_partition(index)]
-        if identity != {"sha": sha, "index": index, "count": CORE_SHARDS, "paths": expected} or run.get("paths") != expected or run.get("suite") != "core" or run.get("exit_code") != 0:
-            raise ValueError(f"Incomplete or mismatched core shard {index}")
+        expected = [path.relative_to(ROOT).as_posix() for path in partition(lane, index)]
+        if identity != {"sha": sha, "index": index, "count": count, "paths": expected} or run.get("paths") != expected or run.get("suite") != lane or run.get("exit_code") != 0:
+            raise ValueError(f"Incomplete or mismatched {lane} shard {index}")
         document = ET.parse(root / "junit.xml").getroot()
         suites = document.iter("testsuite")
         totals = dict.fromkeys(("tests", "failures", "errors", "skipped"), 0)
@@ -356,11 +367,37 @@ def audit_core(directory: Path, sha: str) -> None:
             for key in totals:
                 totals[key] += int(suite.attrib.get(key, 0))
         xfails = sum(element.attrib.get("type") == "pytest.xfail" for element in document.iter("skipped"))
-        if totals["tests"] <= xfails or totals["failures"] or totals["errors"] or totals["skipped"] != xfails:
-            raise ValueError(f"Unsuccessful core shard {index}")
+        # Unit tests may skip by platform; an integration skip means a missing service.
+        unexpected = 0 if lane == "unit" else totals["skipped"] - xfails
+        if totals["tests"] <= xfails or totals["failures"] or totals["errors"] or unexpected:
+            raise ValueError(f"Unsuccessful {lane} shard {index}")
         seen.update(expected)
-    if seen != Counter(str(path.relative_to(ROOT)) for path in suite_paths("core")):
-        raise ValueError("Core partition omitted or duplicated files")
+    if seen != Counter(path.relative_to(ROOT).as_posix() for path in lane_paths(lane)):
+        raise ValueError(f"The {lane} partition omitted or duplicated files")
+
+
+def needs_go(lane: str, index: int) -> bool:
+    """Whether a file of this shard builds the Go CLI."""
+    from tests.support.integration_suites import GO_TOOLCHAIN_TESTS
+
+    return any(path.name in GO_TOOLCHAIN_TESTS for path in partition(lane, index))
+
+
+def run_shard(lane: str, index: int, reports: Path, extra: list[str]) -> int:
+    paths = [path.relative_to(ROOT).as_posix() for path in partition(lane, index)]
+    report = (reports / f"{lane}-{index}").resolve()
+    report.mkdir(parents=True, exist_ok=True)
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    (report / "partition.json").write_text(json.dumps({"sha": sha, "index": index, "count": SHARDS[lane], "paths": paths}, indent=2))
+    if lane != "unit":
+        from scripts.run_integration import main as run
+
+        return run(["--suite", lane, "--workers", "0", "--report-dir", str(report), "--", *paths, "-q", *extra])
+    environment = {**os.environ, "COVERAGE_FILE": str(report / "coverage.data")}
+    command = [sys.executable, "-m", "pytest", *paths, "-q", "--durations=25", f"--junitxml={report / 'junit.xml'}", *extra]
+    code = subprocess.run(command, cwd=ROOT, env=environment, check=False).returncode
+    (report / "run.json").write_text(json.dumps({"suite": lane, "exit_code": code, "paths": paths}, indent=2))
+    return code
 
 
 def required_gate(needs: dict[str, Any]) -> None:
@@ -410,26 +447,28 @@ def audit_go(path: Path, *, require_ci_tests: bool = False) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("scope", "core", "audit", "go-audit", "required"))
+    parser.add_argument("command", choices=("scope", "toolchains", "shard", "audit", "go-audit", "required"))
+    parser.add_argument("--lane", choices=sorted(SHARDS), action="append", default=[])
     parser.add_argument("--index", type=int, default=0)
     parser.add_argument("--reports", type=Path, default=ROOT / ".test-results")
-    args = parser.parse_args()
+    args, extra = parser.parse_known_args()
+    if extra and args.command != "shard":
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    if (args.command in {"toolchains", "shard"} and len(args.lane) != 1) or (args.command == "audit" and not args.lane):
+        parser.error("--lane is required")
     if args.command == "scope":
         runtime = changed_scope(os.environ["GITHUB_EVENT_NAME"], json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()))
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
             stream.write(f"runtime={str(runtime).lower()}\n")
-    elif args.command == "core":
-        from scripts.run_integration import main as run
-
-        paths = [str(path.relative_to(ROOT)) for path in core_partition(args.index)]
-        report = args.reports / f"core-{args.index}"
-        report.mkdir(parents=True, exist_ok=True)
-        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        (report / "partition.json").write_text(json.dumps({"sha": sha, "index": args.index, "count": CORE_SHARDS, "paths": paths}, indent=2))
-        return run(["--suite", "core", "--workers", "0", "--report-dir", str(report), "--", *paths, "-q"])
+    elif args.command == "toolchains":
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+            stream.write(f"go={str(needs_go(args.lane[0], args.index)).lower()}\n")
+    elif args.command == "shard":
+        return run_shard(args.lane[0], args.index, args.reports, extra)
     elif args.command == "audit":
-        audit_core(args.reports, os.environ["GITHUB_SHA"])
-        print(json.dumps(core_durations(args.reports)))
+        for lane in args.lane:
+            audit(lane, args.reports, os.environ["GITHUB_SHA"])
+            print(lane, json.dumps(durations(lane, args.reports)))
     elif args.command == "go-audit":
         summary = audit_go(args.reports / "tests.jsonl", require_ci_tests=True)
         (args.reports / "summary.json").write_text(json.dumps(summary, indent=2))
