@@ -65,10 +65,23 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 	}
 	mode := query.Get("mode")
 	if len(query) == 0 {
-		mode = "add"
+		mode = "replace"
 	}
-	var req service.LinkToDatasetsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	// Use exact wire keys. encoding/json struct matching would accept KB_IDS
+	// alongside kb_ids and could silently override a nonempty target set.
+	var fields map[string][]string
+	if err := bindObjectJSON(c, &fields); err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid conversion request.")
+		return
+	}
+	for key := range fields {
+		if key != "file_ids" && key != "kb_ids" && key != "remove_kb_ids" {
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid conversion request.")
+			return
+		}
+	}
+	req := service.LinkToDatasetsRequest{FileIDs: fields["file_ids"], KBIDs: fields["kb_ids"], RemoveKBIDs: fields["remove_kb_ids"]}
+	if req.FileIDs == nil || req.KBIDs == nil {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid conversion request.")
 		return
 	}

@@ -251,7 +251,22 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal("unconfirmed copy compensation")
 	}
 	assertCount(b, 0)
-	if err := link([]string{sourceFile}, []string{b}, "replace"); err != nil {
+	// An empty or stale explicit removal scope cannot affect an existing link.
+	updateSource := func(targets, removed []string) error {
+		return s.LinkToDatasets(t.Context(), owner, coresvc.LinkToDatasetsRequest{FileIDs: []string{sourceFile}, KBIDs: targets, RemoveKBIDs: removed}, "replace")
+	}
+	if err := updateSource([]string{}, []string{b}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(keys, f.ObjectKeys(t)) {
+		t.Fatal("stale removal rewrote source")
+	}
+	if err := updateSource([]string{b}, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(a, 1)
+	assertCount(b, 1)
+	if err := updateSource([]string{}, []string{a, a}); err != nil {
 		t.Fatal(err)
 	}
 	assertCount(a, 0)
@@ -264,7 +279,11 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ReadObject(t, b, copiedLocation, []byte("xyz"))
-	if err := link([]string{sourceFile}, []string{}, "replace"); err != nil {
+	var kept string
+	if err := f.Read.QueryRow("SELECT source_type FROM t_ai_files WHERE id=$1", sourceFile).Scan(&kept); err != nil || kept != "knowledgebase" {
+		t.Fatal("partial unlink changed KB file", kept, err)
+	}
+	if err := updateSource([]string{}, []string{b}); err != nil {
 		t.Fatal(err)
 	}
 	assertCount(b, 0)

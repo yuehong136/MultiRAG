@@ -5,19 +5,25 @@ import (
 
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service"
+	docsvc "multirag/internal/service/document"
 	"multirag/internal/storage"
+	"multirag/internal/testsupport/docindex"
 	"multirag/internal/testsupport/scratch"
 )
 
-func TestFileLinkDefaultAddsWithoutReplacing(t *testing.T) {
+func TestFileLinkAddAndDefaultReplace(t *testing.T) {
 	f := scratch.New(t)
 	previous := dao.DB
 	dao.DB = f.DB
@@ -25,7 +31,7 @@ func TestFileLinkDefaultAddsWithoutReplacing(t *testing.T) {
 	original := factory.GetStorage()
 	factory.SetStorage(f.Store)
 	t.Cleanup(func() { dao.DB = previous; factory.SetStorage(original) })
-	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}, &entity.UserTenant{}, &entity.Task{}); err != nil {
 		t.Fatal(err)
 	}
 	owner, root, id, a, b := f.Prefix+"o", f.Prefix+"r", f.Prefix+"f", f.Prefix+"a", f.Prefix+"b"
@@ -40,6 +46,8 @@ func TestFileLinkDefaultAddsWithoutReplacing(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := NewFileHandler(filesvc.NewFileService(), nil)
+	index := &docindex.Index{Datasets: map[string]bool{}}
+	handler.file2DocumentService.SetDocumentRetirer(docsvc.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, serverconfig.EngineElasticsearch))
 	router := gin.New()
 	router.POST("/api/v1/files/link-to-datasets", func(c *gin.Context) { c.Set("user", actor) }, handler.LinkToDatasets)
 	var initial string
@@ -52,7 +60,7 @@ func TestFileLinkDefaultAddsWithoutReplacing(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp := httptest.NewRecorder()
-		router.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/v1/files/link-to-datasets", bytes.NewReader(payload)))
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/v1/files/link-to-datasets?mode=add", bytes.NewReader(payload)))
 		var result struct{ Data bool }
 		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &result) != nil || !result.Data {
 			t.Fatalf("conversion: %s", resp.Body.String())
@@ -70,4 +78,56 @@ func TestFileLinkDefaultAddsWithoutReplacing(t *testing.T) {
 	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_file2documents WHERE file_id=$1", id).Scan(&links); err != nil || links != 2 {
 		t.Fatalf("links %d: %v", links, err)
 	}
+	request := func(query, body string, want common.ErrorCode) {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/v1/files/link-to-datasets"+query, strings.NewReader(body)))
+		var result struct {
+			Code *common.ErrorCode
+			Data bool
+		}
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &result) != nil || result.Code == nil || *result.Code != want || result.Data != (want == common.CodeSuccess) {
+			t.Fatalf("query %s body %s: %s", query, body, resp.Body.String())
+		}
+	}
+	read := func(want int) {
+		t.Helper()
+		if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_file2documents WHERE file_id=$1", id).Scan(&links); err != nil || links != want {
+			t.Fatalf("links %d, expected %d: %v", links, want, err)
+		}
+		f.ReadObject(t, root, location, []byte("xyz"))
+	}
+	body := func(fields string) string {
+		return fmt.Sprintf(`{"file_ids":[%q],%s}`, id, fields)
+	}
+	for _, invalid := range []string{
+		`{}`, `{"kb_ids":[]}`, `{"file_ids":[],"kb_ids":[]}`, `{"file_ids":[null],"kb_ids":[]}`,
+		fmt.Sprintf(`{"file_ids":[%q]}`, id), body(`"kb_ids":null`), body(`"kb_ids":[],"remove_kb_ids":null`),
+		body(`"kb_ids":[" "]`), body(`"kb_ids":[false]`), body(`"KB_IDS":[]`), body(`"kb_ids":[],"extra":true`),
+		body(`"kb_ids":["a"],"kb_ids":[]`), body(`"kb_ids":["a"],"remove_kb_ids":["a"]`),
+		body(`"kb_ids":[],"remove_kb_ids":[""]`), body(`"kb_ids":[]`) + "{}",
+	} {
+		request("", invalid, common.CodeArgumentError)
+	}
+	for _, query := range []string{"?mode=", "?mode=add&mode=replace", "?mode=other", "?bad=1"} {
+		request(query, body(`"kb_ids":[]`), common.CodeArgumentError)
+	}
+	remove := body(fmt.Sprintf(`"kb_ids":[],"remove_kb_ids":[%q]`, a))
+	request("?mode=add", remove, common.CodeArgumentError)
+	request("", body(`"kb_ids":[],"remove_kb_ids":["unavailable"]`), common.CodeDataError)
+	read(2)
+	request("", body(`"kb_ids":[],"remove_kb_ids":[]`), common.CodeSuccess)
+	read(2)
+	request("?mode=replace", remove, common.CodeSuccess)
+	read(1)
+	request("", remove, common.CodeSuccess)
+	read(1)
+	request("", body(fmt.Sprintf(`"kb_ids":[%q]`, a)), common.CodeSuccess)
+	read(1)
+	var current string
+	if err := f.Read.QueryRow("SELECT kb_id FROM t_ai_documents").Scan(&current); err != nil || current != a {
+		t.Fatal("omitted mode did not replace", current, err)
+	}
+	request("", body(`"kb_ids":[]`), common.CodeSuccess)
+	read(0)
 }

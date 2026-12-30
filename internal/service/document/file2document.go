@@ -191,22 +191,8 @@ func copyLinkSource(ctx context.Context, store storage.Storage, bucket, key stri
 	return ctx.Err()
 }
 
-func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string, req coresvc.LinkToDatasetsRequest, mode string, expectedLeaves []string) (resultErr error) {
-	fileIDs, err := linkIDs(req.FileIDs)
-	if err != nil || len(fileIDs) == 0 {
-		return coresvc.ErrLinkArgument
-	}
-	targets, err := linkIDs(req.KBIDs)
-	if err != nil || (mode != "replace" && mode != "add") {
-		return coresvc.ErrLinkArgument
-	}
-	if actor == "" {
-		return coresvc.ErrLinkUnavailable
-	}
-	if s == nil || s.db == nil {
-		return errors.New("file conversion SQL unavailable")
-	}
-	if err = ctx.Err(); err != nil {
+func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string, fileIDs, expectedLeaves, targets []string, removed map[string]bool, replaceAll bool) (resultErr error) {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	store := s.objects
@@ -230,7 +216,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		}
 	}()
 	var removals []entity.Document
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		files, leaves, err := collectLinkFiles(tx, actor, fileIDs)
 		if err != nil {
 			return err
@@ -254,6 +240,9 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		sort.Strings(docIDs)
 		docs := map[string]entity.Document{}
 		kbIDs := append([]string(nil), targets...)
+		for id := range removed {
+			kbIDs = append(kbIDs, id)
+		}
 		for _, id := range docIDs {
 			var doc entity.Document
 			if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", id).Take(&doc).Error; err != nil {
@@ -330,8 +319,11 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		for _, id := range targets {
 			selected[id] = true
 		}
+		retiring := func(kbID string) bool {
+			return removed[kbID] || (replaceAll && !selected[kbID])
+		}
 		for _, doc := range docs {
-			if mode == "replace" && !selected[doc.KbID] {
+			if retiring(doc.KbID) {
 				if _, err = AuthorizeDocumentDelete(tx, doc.KbID, actor, false); err != nil {
 					return err
 				}
@@ -344,11 +336,13 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		for _, id := range leaves {
 			file := files[id]
 			existing := map[string]bool{}
+			keepLinked := len(targets) != 0
 			var origin *entity.Document
 			for _, link := range links {
 				if *link.FileID == id {
 					doc := docs[*link.DocumentID]
 					existing[doc.KbID] = true
+					keepLinked = keepLinked || !retiring(doc.KbID)
 					if origin == nil {
 						copy := doc
 						origin = &copy
@@ -358,10 +352,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 			// Clearing all links must leave a readable source file. Materialize
 			// dataset-sourced bytes in the already-authorized parent namespace
 			// before retiring the last document that names the original bucket.
-			if len(targets) == 0 && mode == "replace" && file.SourceType == "knowledgebase" {
-				if origin == nil {
-					return coresvc.ErrLinkUnavailable
-				}
+			if !keepLinked && origin != nil && file.SourceType == "knowledgebase" {
 				source, err := (&DocumentFileService{db: tx, store: store}).readDocument(ctx, origin)
 				if err != nil {
 					return err
