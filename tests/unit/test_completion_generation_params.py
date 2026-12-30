@@ -46,7 +46,8 @@ def completion_route(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
         yield {"answer": "ok", "reference": {}, "final": True}
 
     monkeypatch.setattr(route, "async_chat", provider)
-    return {"client": client, "url": url, "body": body, "calls": calls, "saved": saved, "dialog": dialog, "protocol": protocol, "state": state}
+    defaults = {**saved, "thinking": "disabled"} if protocol == "rest" else saved
+    return {"client": client, "url": url, "body": body, "calls": calls, "saved": saved, "defaults": defaults, "dialog": dialog, "protocol": protocol, "state": state}
 
 
 def _send(ctx: dict[str, Any], stream: bool, **extra: Any) -> Any:
@@ -71,7 +72,7 @@ def test_zero_generation_merge_and_model_identity(completion_route: dict[str, An
         extra["llm_id" if ctx["protocol"] == "rest" else "model"] = "override"
     _send(ctx, stream, **extra)
     call = ctx["calls"][-1]
-    assert call["config"] == {**ctx["saved"], "temperature": 0, "top_p": 0, "frequency_penalty": 0, "presence_penalty": 0, "max_tokens": 0}
+    assert call["config"] == {**ctx["defaults"], "temperature": 0, "top_p": 0, "frequency_penalty": 0, "presence_penalty": 0, "max_tokens": 0}
     assert (call["model"], call["model_id"]) == (("override", 22) if override_model else ("saved-model", 11))
     assert not set(extra).intersection(call["kwargs"])
 
@@ -91,7 +92,7 @@ def test_zero_generation_merge_and_model_identity(completion_route: dict[str, An
 def test_inherited_defaults_and_disabled_overrides(completion_route: dict[str, Any], stream: bool, extra: dict[str, Any]) -> None:
     ctx = completion_route
     _send(ctx, stream, **extra)
-    assert ctx["calls"][-1]["config"] == ctx["saved"]
+    assert ctx["calls"][-1]["config"] == ctx["defaults"]
     assert not set(extra).intersection(ctx["calls"][-1]["kwargs"])
 
 
@@ -99,7 +100,7 @@ def test_inherited_defaults_and_disabled_overrides(completion_route: dict[str, A
 def test_enabled_bounds_and_negative_penalties(completion_route: dict[str, Any], stream: bool) -> None:
     ctx = completion_route
     _send(ctx, stream, temperature=2, temperature_enabled=True, top_p=1, frequency_penalty=-2, presence_penalty=2, max_tokens=1)
-    assert ctx["calls"][-1]["config"] == {**ctx["saved"], "temperature": 2, "top_p": 1, "frequency_penalty": -2, "presence_penalty": 2, "max_tokens": 1}
+    assert ctx["calls"][-1]["config"] == {**ctx["defaults"], "temperature": 2, "top_p": 1, "frequency_penalty": -2, "presence_penalty": 2, "max_tokens": 1}
 
 
 @pytest.mark.parametrize(
@@ -154,6 +155,6 @@ def test_nonfinite_generation_is_rejected(completion_route: dict[str, Any], fiel
 def test_all_enable_flags_resolve_conflicting_aliases(completion_route: dict[str, Any], field: str, camel: str, camel_disabled: bool) -> None:
     ctx = completion_route
     _send(ctx, False, **{field: 0, camel: not camel_disabled, field + "_enabled": camel_disabled})
-    assert ctx["calls"][-1]["config"] == ctx["saved"]
+    assert ctx["calls"][-1]["config"] == ctx["defaults"]
     assert camel not in ctx["calls"][-1]["kwargs"]
     assert field + "_enabled" not in ctx["calls"][-1]["kwargs"]
