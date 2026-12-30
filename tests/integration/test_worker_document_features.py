@@ -138,7 +138,8 @@ def test_pageindex_http_configuration_worker_and_search(ingest_api: dict[str, An
     response = requests.patch(
         f"{env['base']}/api/v1/datasets/{dataset}/documents/{doc_id}",
         headers=headers,
-        json={"parser_config": {"toc_extraction": True, "chunk_token_num": 1, "delimiter": "|"}},
+        # The model below indexes two records. A plain pipe only guides token-budget splitting.
+        json={"parser_config": {"toc_extraction": True, "chunk_token_num": 1, "delimiter": "`|`"}},
         timeout=30,
     )
     assert response.status_code == 200 and response.json()["code"] == 0, response.text
@@ -178,6 +179,7 @@ def test_pageindex_http_configuration_worker_and_search(ingest_api: dict[str, An
     asyncio.run(consume())
     rows = index_snapshot(env)
     [toc] = [row for row in rows if row.get("toc_kwd") == "toc"]
+    assert sorted(row["content_with_weight"].strip() for row in rows if row.get("toc_kwd") != "toc") == ["Evidence", "Intro passage"]
     [target] = [row for row in rows if row["content_with_weight"].strip() == "Evidence"]
     assert toc["available_int"] == 0 and json.loads(toc["content_with_weight"])[0]["ids"] == [target["pk"]]
     payload = {"dataset_ids": [dataset], "question": "Evidence", "search_mode": {"type": "dense"}, "similarity_threshold": 0.5}
