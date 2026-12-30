@@ -31,6 +31,7 @@ from common.constants import MCPServerType
 from core.utils.redis_conn import REDIS_CONN
 from tests.compat.mcp.loopback_transport import fixture_destinations
 from tests.support.agent_turns import AGENT, configured_agent
+from tests.support.model_http import admit_model
 from tests.support.run_bench import BANK, Bench, bench, working
 from tests.support.run_outside import Outside, outside, question
 from tests.support.run_wire import Wire, wire
@@ -118,6 +119,7 @@ class Lab:
         patch.setattr(sending, "RECONCILE", 4.0)
         urls = self.world.servers | {"bank": self.wire.url}
         configured_agent(patch.setattr, self.world.model, lambda key: SimpleNamespace(id=key, name=key, url=urls[key], server_type=MCPServerType.STREAMABLE_HTTP, headers={}, variables={}))
+        admit_model(patch.setattr, self.world.model)
         with fixture_destinations([*urls.values()]):
             yield
         self.b.tools = tools
