@@ -327,13 +327,41 @@ def test_file_link_to_datasets_schedules_background_work(client: TestClient, mon
     scheduled: list[tuple] = []
     monkeypatch.setattr(route_module, "convert_files_with_new_session", lambda *args: scheduled.append(args))
 
-    resp = client.post("/api/v1/files/link-to-datasets", json={"kb_ids": ["kb-1"], "file_ids": ["folder-1"]})
+    resp = client.post("/api/v1/files/link-to-datasets?mode=add", json={"kb_ids": ["kb-1"], "file_ids": ["folder-1"]})
 
     body = resp.json()
     assert body["retcode"] == 0
     assert body["data"] is True
     assert scheduled == [(["inner-1"], ["kb-1"], "tenant-unit", "add")]  # TestClient 同步执行 background task
     _assert_sync_facade(records)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{}",
+        '{"file_ids":["f"]}',
+        '{"kb_ids":[]}',
+        '{"file_ids":[],"kb_ids":[]}',
+        '{"file_ids":["f"],"kb_ids":null}',
+        '{"file_ids":["f"],"kb_ids":[" "]}',
+        '{"file_ids":["f"],"kb_ids":[],"remove_kb_ids":null}',
+        '{"file_ids":["f"],"kb_ids":[1]}',
+        '{"file_ids":["f"],"kb_ids":[],"extra":false}',
+        '{"file_ids":["f"],"kb_ids":["k"],"remove_kb_ids":["k"]}',
+        '{"file_ids":["f"],"kb_ids":["k"],"kb_ids":[]}',
+        '{"file_ids":["f"],"kb_ids":[]}{}',
+    ],
+)
+def test_link_invalid_body_cannot_clear_links(client: TestClient, body: str) -> None:
+    response = client.post("/api/v1/files/link-to-datasets", content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("query", ["?mode=add", "?mode=add&mode=replace", "?mode=", "?other=1"])
+def test_link_invalid_mode_cannot_clear_links(client: TestClient, query: str) -> None:
+    response = client.post("/api/v1/files/link-to-datasets" + query, json={"kb_ids": [], "file_ids": ["f"], "remove_kb_ids": ["k"]})
+    assert response.status_code == 422, response.text
 
 
 def test_file_link_to_datasets_rejects_missing_file(client, monkeypatch):

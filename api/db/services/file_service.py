@@ -103,12 +103,12 @@ class FileService(CommonService):
 
                 file["has_child_folder"] = any(child.to_dict()["type"] == FileType.FOLDER.value for child in children)
             else:
-                file["kbs_info"] = cls.get_kb_id_by_file_id(db, file["id"])
+                file["kbs_info"] = cls.get_kb_id_by_file_id(db, file["id"], viewer_id=tenant_id)
 
         return res_files, count
 
     @classmethod
-    def get_kb_id_by_file_id(cls, db: Session, file_id: str) -> list[dict]:
+    def get_kb_id_by_file_id(cls, db: Session, file_id: str, *, viewer_id: str | None = None) -> list[dict[str, Any]]:
         """
         根据文件ID获取关联的知识库信息
 
@@ -127,7 +127,12 @@ class FileService(CommonService):
             .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
             .where(cls.model.id == file_id)
         )
-        result = db.execute(stmt).all()
+        # Internal permission and cleanup checks need all links, even hidden ones.
+        if viewer_id is not None:
+            from api.db.services.knowledgebase_service import KnowledgebaseService
+
+            stmt = stmt.where(KnowledgebaseService._visibility_and_status_filter(viewer_id))
+        result = db.execute(stmt.order_by(Knowledgebase.id, File2Document.document_id)).all()
         if not result:
             return []
         return [{"kb_id": row.id, "kb_name": row.name, "document_id": row.document_id} for row in result]
