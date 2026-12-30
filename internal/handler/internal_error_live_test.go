@@ -68,13 +68,13 @@ type failingHandlerStorage struct {
 	storage.Storage
 }
 
-func (s *failingHandlerStorage) Get(string, string, ...string) ([]byte, error) {
+func (s *failingHandlerStorage) Get(context.Context, string, string, ...string) ([]byte, error) {
 	return nil, controlledHandlerFailure
 }
 
 func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	f := scratch.New(t)
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -119,7 +119,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []byte("unchanged controlled object")
-	if err := f.Store.Put(fileID, location, want); err != nil {
+	if err := f.Store.Put(t.Context(), fileID, location, want); err != nil {
 		t.Fatal(err)
 	}
 	f.ReadObject(t, fileID, location, want)
@@ -128,7 +128,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	storeFactory.SetStorage(&failingHandlerStorage{Storage: f.Store})
 	t.Cleanup(func() { storeFactory.SetStorage(previousStore) })
 	previousSecret := server.GetSecretKey()
-	if err := server.InitVariables(statusSigningStore{secret: f.Prefix + "controlled-signing-key"}); err != nil {
+	if err := server.InitVariables(t.Context(), statusSigningStore{secret: f.Prefix + "controlled-signing-key"}); err != nil {
 		t.Fatal(err)
 	}
 	server.SetSecretKey(f.Prefix + "controlled-signing-key")
@@ -197,7 +197,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	request(http.MethodPost, "/api/v1/files", "", 401, common.CodeUnauthorized, "Missing Authorization header", `{"name":"unauthorized folder"}`, "application/json")
 	request(http.MethodGet, "/api/v1/files/"+fileID+"/ancestors", outsider, 200, common.CodeDataError, service.ErrFileNoAuthorization.Error())
 	request(http.MethodGet, "/api/v1/files/"+fileID, outsider, 200, common.CodeUnauthorized, "no authorization")
-	request(http.MethodGet, "/api/v1/files/missing", owner, 200, common.CodeUnauthorized, "Document not found!")
+	request(http.MethodGet, "/api/v1/files/missing", owner, 200, common.CodeUnauthorized, "document not found")
 	for _, path := range []string{"/api/v1/files/" + managedID, "/api/v1/files/" + managedID + "/ancestors", "/api/v1/files?parent_id=" + managedID} {
 		request(http.MethodGet, path, owner, 404, common.ErrorCode(404), "Not found")
 	}

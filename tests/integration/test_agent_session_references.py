@@ -216,9 +216,9 @@ def test_legacy_chunk_ids_survive_authenticated_history_reads(history_api: dict[
         headers = {"Authorization": "Bearer " + env["tokens"][credential]}
         route = f"{env['base']}/api/v1/agents/{canvas_id}/sessions"
         listing = requests.get(route, params={"dsl": "false"}, headers=headers, timeout=30)
-        assert listing.status_code == 200 and listing.json()["retcode"] == 0, listing.text
-        assert listing.json()["data"]["total"] == 2
-        listed = {session["id"]: session for session in listing.json()["data"]["sessions"]}
+        assert listing.status_code == 200 and listing.json()["code"] == 0, listing.text
+        assert listing.json()["total"] == 2
+        listed = {session["id"]: session for session in listing.json()["data"]}
         for shape, session_id in sessions.items():
             response = requests.get(route + "/" + session_id, headers=headers, timeout=30)
             assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
@@ -360,13 +360,13 @@ def test_saved_history_types_and_authenticated_images_are_read_only(history_api:
                         decoded.load()
                         assert decoded.size == (3, 3)
             listed = call("GET", route, role, params={"dsl": "false", "page": 1, "page_size": 30}).json()
-            assert listed["retcode"] == 0 and listed["data"]["total"] == 5
-            returned = next(item for item in listed["data"]["sessions"] if item["id"] == session_id)
+            assert listed["code"] == 0 and listed["total"] == 5
+            returned = next(item for item in listed["data"] if item["id"] == session_id)
             assert "dsl" not in returned and returned["messages"][-1]["reference"] == actual
         names = call("GET", route, params={"exp_user_id": ids["owner"]}).json()
-        assert names["retcode"] == 0 and names["data"]["total"] == 5 and all(set(item) == {"id", "name"} for item in names["data"]["sessions"])
+        assert names["retcode"] != 0 and not names.get("data")
         page = call("GET", route, params={"page": 2, "page_size": 1}).json()
-        assert page["retcode"] == 0 and page["data"]["total"] == 5 and len(page["data"]["sessions"]) == 1
+        assert page["code"] == 0 and page["total"] == 5 and len(page["data"]) == 1
         for shape, identifier in seeded.items():
             fixture = call("GET", route + "/" + identifier).json()
             assert fixture["retcode"] == 0

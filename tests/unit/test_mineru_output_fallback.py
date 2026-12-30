@@ -162,7 +162,7 @@ def test_api_zip_to_real_output_directory(
             if path.is_file():
                 zipped.write(path, path.relative_to(source))
     archive.seek(0)
-    response = MagicMock()
+    response = MagicMock(status_code=200)
     response.__enter__.return_value = response
     response.headers = {"Content-Type": "application/zip"}
     response.raw = archive
@@ -173,7 +173,7 @@ def test_api_zip_to_real_output_directory(
         assert (kwargs["data"]["start_page_id"], kwargs["data"]["end_page_id"]) == expected
         return response
 
-    monkeypatch.setattr("deepdoc.parser.mineru_parser.requests.post", post)
+    monkeypatch.setattr("deepdoc.parser.mineru_parser.model_http.post", post)
     parser = MinerUParser(mineru_api="http://mineru.invalid")
     pdf = tmp_path / f"{stem}.pdf"
     pdf.write_bytes(b"%PDF-1.4")

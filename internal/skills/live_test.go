@@ -2,6 +2,7 @@ package skills
 
 import (
 	modelModule "multirag/internal/entity/models"
+	serverconfig "multirag/internal/server/config"
 
 	"context"
 	"encoding/json"
@@ -18,8 +19,6 @@ import (
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 	"multirag/internal/dao"
-
-	"multirag/internal/server"
 )
 
 // TestSkillsLiveServer is driven by a private Python scratch fixture; no business database is accepted.
@@ -33,10 +32,10 @@ func TestSkillsLiveServer(t *testing.T) {
 		t.Fatal(e)
 	}
 	var cfg struct {
-		Database  server.DatabaseConfig
+		Database  serverconfig.DatabaseConfig
 		SecretKey string
 		Milvus    mc.ClientConfig
-		Minio     server.MinioConfig
+		Minio     serverconfig.MinioConfig
 	}
 	if e = json.Unmarshal(raw, &cfg); e != nil {
 		t.Fatal(e)

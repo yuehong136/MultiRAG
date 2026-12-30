@@ -92,14 +92,16 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
     values: dict[str, Any] = {}
     for public, stored in [("chunk_count", "chunk_num"), ("token_count", "token_num"), ("progress", "progress")]:
         if public in provided and (not math.isclose(provided[public], getattr(doc, stored)) if public == "progress" else provided[public] != getattr(doc, stored)):
-            raise DocumentUpdateError(f"Cannot change {public}.")
+            raise DocumentUpdateError(f"can't change `{public}`")
     if "name" in provided:
         name = provided["name"]
-        if len(name.encode("utf-8")) > FILE_NAME_LEN_LIMIT or PurePath(name.lower()).suffix != PurePath((doc.name or "").lower()).suffix:
-            raise DocumentUpdateError("Document name or extension is invalid.")
+        if len(name.encode("utf-8")) > FILE_NAME_LEN_LIMIT:
+            raise DocumentUpdateError("exceed the maximum length of file name")
+        if PurePath(name.lower()).suffix != PurePath((doc.name or "").lower()).suffix:
+            raise DocumentUpdateError("the extension of file can't be changed")
         duplicate = db.scalar(select(Document.id).where(Document.kb_id == kb.id, Document.id != doc.id, Document.name == name).limit(1))
         if duplicate is not None:
-            raise DocumentUpdateError("Document name already exists in this dataset.")
+            raise DocumentUpdateError("duplicated document name in the same dataset")
         if name != doc.name:
             values["name"] = name
     # Presentation and metadata changes do not consume source bytes. An orphan

@@ -7,7 +7,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
+
+	"multirag/internal/utility"
 )
 
 const (
@@ -15,13 +18,21 @@ const (
 	maxPDFResponseBytes = 64 << 20
 )
 
-// Keep credentials and document contents on the configured endpoint.
-var pdfHTTPClient = &http.Client{
-	Timeout:       pdfHTTPTimeout,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+// An operator-configured deployment may be local. A different tenant
+// endpoint must still use the public-only pool, including polling calls.
+func pdfHTTPClient(baseURL, deploymentURL string) *http.Client {
+	transport := utility.GetSSRFHTTPClient().Transport
+	if deployed := strings.TrimRight(strings.TrimSpace(deploymentURL), "/"); deployed != "" && deployed == strings.TrimRight(strings.TrimSpace(baseURL), "/") {
+		transport = utility.GetSchemeSafeHTTPClient().Transport
+	}
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       pdfHTTPTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
-func postPDFJSON(ctx context.Context, endpoint, auth string, payload any) (*http.Response, error) {
+func postPDFJSON(ctx context.Context, client *http.Client, endpoint, auth string, payload any) (*http.Response, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -34,7 +45,7 @@ func postPDFJSON(ctx context.Context, endpoint, auth string, payload any) (*http
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
-	return doPDFRequest(pdfHTTPClient, req)
+	return doPDFRequest(client, req)
 }
 
 func doPDFRequest(client *http.Client, req *http.Request) (*http.Response, error) {

@@ -65,11 +65,15 @@ def test_keyword_question_tag_types_and_update_roundtrip(rest_chunk_contract: Re
             # Native keyword/question reads normalize empty search terms.
             persisted = [] if field in {"important_keywords", "questions"} and values == [""] else expected
             assert response.json()["data"]["chunks"][0][field] == persisted
-        for invalid in ([1], "alpha", 123):
+        for invalid in ([1], ["ok", None], ["ok", False], "alpha", 123):
             before = ctx.snapshot()
             for method, path, payload in (("POST", ctx.path, {"content": "invalid", field: invalid}), ("PATCH", ctx.path + "/" + chunk["id"], {field: invalid})):
                 response = ctx.request(method, path, json=payload)
-                assert response.status_code == 422, (field, invalid, response.text)
+                if method == "POST":
+                    message = "must be a list of strings" if isinstance(invalid, list) else "is required to be a list"
+                    assert response.status_code == 200 and response.json() == {"code": 102, "message": f"`{field}` {message}"}
+                else:
+                    assert response.status_code == 422, (field, invalid, response.text)
                 assert ctx.snapshot() == before
         patch = {field: ["updated", "updated"]}
         assert ctx.request("PATCH", ctx.path + "/" + chunk["id"], json=patch).json()["code"] == 0
@@ -182,10 +186,12 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     ctx.wait_for_count(5)
     ids = {row["id"] for row in chunks}
     assert all(row["dataset_id"] == ctx.env["dataset"] and row["document_id"] == ctx.env["doc"] for row in chunks)
+    assert all(row["doc_type_kwd"] == "text" for row in chunks)
     paged = [ctx.request("GET", params={"page": page, "page_size": 2}).json()["data"] for page in (1, 2, 3, 4)]
     assert all(page["total"] == 5 for page in paged), paged
     assert [len(page["chunks"]) for page in paged] == [2, 2, 1, 0]
     assert {chunk["id"] for page in paged for chunk in page["chunks"]} == ids
+    assert all(chunk["doc_type_kwd"] == "text" for page in paged for chunk in page["chunks"])
     # A source reference addresses one exact chunk, even if it is not on
     # the first page or would have been excluded from a normal search.
     selected = paged[1]["chunks"][0]
@@ -314,6 +320,8 @@ def test_retrieval_parameters_paging_concurrency_and_deleted_document(rest_chunk
     pages = [ctx.retrieve(page=page, page_size=1).json()["data"]["chunks"] for page in (1, 2, 3, 4)]
     assert [len(page) for page in pages] == [1, 1, 1, 0]
     assert {row["id"] for page in pages for row in page} == set(chunks)
+    for page in pages[:3]:
+        assert page[0]["dataset_id"] == ctx.env["dataset"] and "kb_id" not in page[0]
     missing_model = ctx.retrieve(rerank_id="missing-model").json()
     assert missing_model.get("retcode", missing_model.get("code")) == 100, missing_model
 

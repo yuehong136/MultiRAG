@@ -21,7 +21,7 @@ type PaddleOCRLocalModel struct {
 }
 
 func NewPaddleOCRLocalModel(urls map[string]string, suffix URLSuffix) *PaddleOCRLocalModel {
-	return &PaddleOCRLocalModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}}
+	return &PaddleOCRLocalModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: localModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 func (p *PaddleOCRLocalModel) Name() string { return "paddleocr_local" }
 

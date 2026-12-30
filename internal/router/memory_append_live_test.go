@@ -21,12 +21,20 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
 
-func TestMemoryAppendScratch(t *testing.T) {
+func memoryHTTPFixture(t *testing.T) (*chatRESTFixture, memoryESStore, func(string, string) (int, []byte)) {
+	t.Helper()
+	if !tokenizer.IsInitialized() {
+		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tokenizer.Close)
+	}
 	f := newChatRESTFixture(t)
-	if err := f.DB.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.TenantLLM{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.Memory{}, &entity.MemoryTask{}, &entity.Task{}, &entity.TenantLLM{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := f.owner
@@ -71,11 +79,22 @@ func TestMemoryAppendScratch(t *testing.T) {
 			t.Error("index survived")
 		}
 	})
-	engine, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	engine, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal("ES engine")
 	}
-	defer engine.Close()
+	t.Cleanup(func() {
+		if err := engine.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return f, engine, es
+}
+
+func TestMemoryAppendScratch(t *testing.T) {
+	f, engine, es := memoryHTTPFixture(t)
+	owner := f.owner
+	index := "memory_" + owner
 	var calls atomic.Int64
 	tei := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -134,7 +153,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("expected private Redis client")
 	}
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -299,7 +318,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 		}
 		dec := json.NewDecoder(strings.NewReader(string(data)))
 		dec.UseNumber()
-		if status != 200 || dec.Decode(&doc) != nil || doc.Source["user_id"] != user || doc.Source["memory_id"] != mid || fmt.Sprint(doc.Source["message_id"]) != id || doc.Source["q_4_vec"] == nil || doc.Source["kb_id"] != nil || doc.Source["_memory_embd_id"] != nil {
+		if status != 200 || dec.Decode(&doc) != nil || doc.Source["user_id"] != user || doc.Source["memory_id"] != mid || fmt.Sprint(doc.Source["message_id"]) != id || doc.Source["q_4_vec"] == nil || doc.Source["kb_id"] != nil || doc.Source["_memory_embd_id"] != nil || doc.Source["message_type_kwd"] != "raw" || doc.Source["content_ltks"] == nil || doc.Source["tokenized_content_ltks"] == nil || fmt.Sprint(doc.Source["status_int"]) != "1" || doc.Source["content"] != nil {
 			t.Fatal("ES source readback", status)
 		}
 		if i >= 2 && (doc.Source["agent_id"] != canvasID || doc.Source["session_id"] != expectedSessions[i]) {

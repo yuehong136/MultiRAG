@@ -57,6 +57,14 @@ func (h *DocumentHandler) DeleteDocuments(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "should either provide doc ids or set delete_all(true)")
 		return
 	}
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if _, duplicate := seen[id]; duplicate {
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Duplicate document ids.")
+			return
+		}
+		seen[id] = struct{}{}
+	}
 	deleted, err := h.documentService.DeleteDocuments(c.Request.Context(), datasetID, user.ID, ids, deleteAll)
 	if err != nil {
 		code = common.CodeServerError

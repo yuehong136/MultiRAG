@@ -97,6 +97,10 @@ else { ctx._source.available_int = target; }
 
 
 def complete_availability_update(response: Any) -> bool:
+    return complete_update_by_query(response, allow_empty=False)
+
+
+def complete_update_by_query(response: Any, *, allow_empty: bool) -> bool:
     raw = response.to_dict() if hasattr(response, "to_dict") else response
     raw = getattr(raw, "body", raw)
     if not isinstance(raw, Mapping) or raw.get("timed_out") is not False or raw.get("failures") != []:
@@ -108,7 +112,7 @@ def complete_availability_update(response: Any) -> bool:
             return False
         counts.append(value)
     total, updated, noops, conflicts = counts
-    return total > 0 and total == updated + noops and conflicts == 0 and raw.get("deleted", 0) == 0
+    return (allow_empty or total > 0) and total == updated + noops and conflicts == 0 and raw.get("deleted", 0) == 0
 
 
 def scoped_chunk_script(dataset_id: str, document_id: str, patch: dict[str, Any]) -> dict[str, Any]:

@@ -120,7 +120,7 @@ async def login_options(db: AsyncSession = Depends(get_async_db)) -> Response:
     sso = [{"channel": channel, "display_name": config.get("display_name", channel.title()), "icon": config.get("icon", "sso")} for channel, config in settings.OAUTH_CONFIG.items()]
     return get_json_result(
         data={
-            "password": {"enabled": not settings.DISABLE_PASSWORD_LOGIN, "registration": bool(settings.REGISTER_ENABLED)},
+            "password": {"enabled": not settings.DISABLE_PASSWORD_LOGIN, "registration": settings.ENABLE_REGISTER},
             "feishu": {"enabled": feishu.ready, "domain": feishu.domain.value, "registration": feishu.registration.value},
             "sso": sso,
         }

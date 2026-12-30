@@ -14,7 +14,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, CompilationVersion, Knowledgebase, Task, UserTenant
+from api.db.db_models import CompilationRow, CompilationTemplateGroup, CompilationVersion, Knowledgebase, Task, UserTenant
 from api.db.joint_services import tenant_model_service
 from core.utils.compilation_index import CompilationIndex
 from tests.support.compiled_skills import compiled_skills as compiled_skills
@@ -30,7 +30,7 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
     kb, owner = env["dataset"], env["owners"][0]
     added: list[str] = []
 
-    def add(topic: str | None, page_type: str, *, kind: str = "artifact_page", tenant: str = owner, domain: str = "artifact", title: str = "") -> None:
+    def add(topic: str | None, page_type: str, *, kind: str = "wiki_page", tenant: str = owner, domain: str = "wiki", title: str = "") -> None:
         row_id = uuid4().hex
         added.append(row_id)
         db.add(
@@ -46,13 +46,13 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
         )
 
     def topics(page: int) -> dict[str, Any]:
-        response = request(env, "GET", "/artifacts_topics", params={"page": page, "page_size": 1})
+        response = request(env, "GET", "/artifacts/topics", params={"page": page, "page_size": 1})
         assert response.status_code == 200, response.text
         return response.json()["data"]
 
     with Session(env["engine"]) as db:
         try:
-            add("empty", "topic", kind="artifact_page_topic", title="legacy")
+            add("empty", "topic", kind="wiki_page_topic", title="legacy")
             add("empty", "topic", title="Landing")
             add("empty", "entity", tenant=env["owners"][1])
             add("empty", "entity", domain="structure")
@@ -68,11 +68,11 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
             add("zebra", "concept")
             add("zebra", "topic", title="Apple")
             db.commit()
-            assert topics(1) == {"total": 3, "items": [{"topic": "Orchard", "title": "Fruit", "slug": "topic/Fruit", "page_count": 2}]}
-            assert topics(2) == {"total": 3, "items": [{"topic": "zebra", "title": "Apple", "slug": "topic/Apple", "page_count": 1}]}
+            assert topics(1) == {"total": 3, "items": [{"topic": "Orchard", "title": "Fruit", "slug": "Fruit", "page_count": 2}]}
+            assert topics(2) == {"total": 3, "items": [{"topic": "zebra", "title": "Apple", "slug": "Apple", "page_count": 1}]}
             assert topics(3) == {"total": 3, "items": [{"topic": "boats", "title": "boats", "slug": "boats", "page_count": 1}]}
             assert topics(4) == {"total": 3, "items": []}
-            assert request({**env, "dataset": env["foreign"]}, "GET", "/artifacts_topics").status_code in (403, 404)
+            assert request({**env, "dataset": env["foreign"]}, "GET", "/artifacts/topics").status_code in (403, 404)
         finally:
             db.rollback()
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb, CompilationRow.id.in_(added)))
@@ -91,7 +91,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
     inputs = [
         {
             "id": page,
-            "compile_kwd": "artifact_page",
+            "compile_kwd": "wiki_page",
             "title_kwd": "Apple",
             "page_type_kwd": "topic",
             "slug_kwd": "topic/apple",
@@ -122,7 +122,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         },
         {"id": uuid4().hex, "compile_kwd": "skill", "skill_kwd": label, "md_with_weight": "## Apple", "children_kwd": [], "depth_int": 0, "source_doc_ids": [env["doc"]]},
         {"id": uuid4().hex, "compile_kwd": "skill_all", "skill_with_weight": json.dumps(tree)},
-        {"id": uuid4().hex, "compile_kwd": "artifact_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
+        {"id": uuid4().hex, "compile_kwd": "wiki_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
     ]
 
     for page_type in ("concept", "entity"):
@@ -130,7 +130,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         inputs.append(
             {
                 "id": uuid4().hex,
-                "compile_kwd": "artifact_page",
+                "compile_kwd": "wiki_page",
                 "title_kwd": page_type.title(),
                 "page_type_kwd": page_type,
                 "slug_kwd": page_type + "/earth",
@@ -164,15 +164,18 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
             "q_768_vec": [1.0] * 384 + [0.0] * 384,
         }
     )
+    group_ids = [uuid4().hex for _ in range(101)]
     manifests = index.write([{"kb_id": kb, "doc_id": kb, **r} for r in inputs])
     try:
         with Session(env["engine"]) as db:
+            for key in group_ids:
+                db.add(CompilationTemplateGroup(id=key, tenant_id=owner, name=key, scope="file", templates=[]))
             for m in manifests:
-                domain = "structure" if m["compile_kwd"] in {"essence", "dataset_nav"} else "skill" if m["compile_kwd"].startswith("skill") else "artifact"
+                domain = "structure" if m["compile_kwd"] in {"essence", "dataset_nav"} else "skill" if m["compile_kwd"].startswith("skill") else "wiki"
                 db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=m["doc_id"], kind=m["compile_kwd"], domain=domain, payload=m))
             db.commit()
         with Session(env["engine"]) as reader:
-            pages = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb, CompilationRow.kind == "artifact_page")))
+            pages = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb, CompilationRow.kind == "wiki_page")))
         stored = {row["slug_kwd"]: row for row in index.read(pages)}
         assert set(stored) == {"topic/apple", "concept/earth", "entity/earth"}
         assert stored["concept/earth"]["content_with_weight"] == "Earth [[entity/earth]]"
@@ -182,8 +185,8 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         assert response.status_code == 200, response.text
         graph = response.json()["data"]
         # Only endpoints of a real published edge appear. The isolated topic is still editable.
-        assert sorted(entity["slug"] for entity in graph["entities"]) == ["concept/earth", "entity/earth"]
-        assert graph["relations"] == [{"from": "concept/earth", "to": "entity/earth"}]
+        assert sorted((entity["type"], entity["slug"]) for entity in graph["entities"]) == [("concept", "earth"), ("entity", "earth")]
+        assert graph["relations"] == [{"from_type": "concept", "from": "earth", "to_type": "entity", "to": "earth"}]
         result = subprocess.run(
             [str(tsx_runner(root)), "--tsconfig", str(root / "tsconfig.app.json"), str(root / "scripts/verify-knowledge-compilation.ts")],
             cwd=root,
@@ -197,6 +200,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
                 "DATASET_ACCEPTANCE_IDS": json.dumps([kb, env["foreign"]]),
                 "DATASET_ACCEPTANCE_DOC": env["doc"],
                 "DATASET_ACCEPTANCE_TOPIC": "Solar System",
+                "COMPILATION_ACCEPTANCE_GROUPS": json.dumps(group_ids),
             },
         )
         assert result.returncode == 0, (result.stdout + result.stderr).replace(env["jwt"], "[redacted]")
@@ -210,12 +214,15 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         assert index.rank(manifests, [1.0] * 768, 1)[0]["id"] == inputs[-1]["id"]
         assert index.rank([updated], [-1.0] * 768, 1, 0.9)[0]["id"] == page
         physical = env["reader"].query(index.collection, filter=index_filter(updated["parts"]), output_fields=["compile_kwd", "q_768_vec"], consistency_level="Strong")
-        assert physical[0]["compile_kwd"] == "artifact_page" and list(physical[0]["q_768_vec"]) == [-1.0] * 768
+        assert physical[0]["compile_kwd"] == "wiki_page" and list(physical[0]["q_768_vec"]) == [-1.0] * 768
     finally:
         with Session(env["engine"]) as db:
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb))
             db.execute(delete(CompilationVersion).where(CompilationVersion.file_id == page))
+            db.execute(delete(CompilationTemplateGroup).where(CompilationTemplateGroup.id.in_(group_ids)))
             db.commit()
+        with Session(env["engine"]) as reader:
+            assert reader.scalar(select(CompilationTemplateGroup.id).where(CompilationTemplateGroup.id.in_(group_ids))) is None
 
 
 def index_filter(parts: list[str]) -> str:
@@ -267,7 +274,35 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
     kb, tenant = env["dataset"], env["owners"][0]
     original = {part for page in env["published"] for part in page["parts"]}
     assert skill_parts(env) == original
-    assert request(env, "GET", "/skills").json()["data"]["can_delete"] is True
+    assert request(env, "GET", "/any_skill").status_code == 404
+    for method in ("GET", "HEAD"):
+        unauthorized = request(env, method, "/skills", token="invalid")
+        assert unauthorized.status_code in (401, 403) and unauthorized.headers["Cache-Control"] == "private, no-store"
+    invalid = request(env, "GET", "/artifacts", params={"page": 0})
+    assert invalid.status_code == 422 and invalid.headers["Cache-Control"] == "private, no-store"
+    denied = request({**env, "dataset": env["foreign"]}, "HEAD", "/skills")
+    assert denied.status_code == 404 and denied.content == b"" and denied.headers["Cache-Control"] == "private, no-store"
+    opened = request(env, "GET", "/skills")
+    assert opened.status_code == 200 and opened.headers["Cache-Control"] == "private, no-store"
+    directory = opened.json()["data"]
+    assert directory["can_delete"] is True and directory["total"] == 5 and "skill_with_weight" not in directory
+    # An old exact-key query on DELETE must never clear the whole tree.
+    for target in ("/skills", env["branch"]):
+        for key in ("kwd", "skill_kwd"):
+            assert request(env, "DELETE", target, params={key: "alternate"}).status_code == 422
+        assert request(env, "DELETE", target, json={"kwd": "alternate"}).status_code == 422
+    for suffix in ("/", "/%20", "/%09", "/%00", "/%FF", "/a%5Cb", "/a//b", "/%2F", "/a/%20"):
+        assert request(env, "DELETE", "/skills" + suffix, allow_redirects=False).status_code == 422
+    assert request(env, "GET", "/skills").json()["data"] == directory
+    filtered = request(env, "GET", "/skills", params={"kwd": "root/北 #1"}).json()["data"]
+    assert filtered["total"] == 1 and [r["kwd"] for r in filtered["tree"]] == ["root/北 #1"]
+    assert filtered["tree"][0]["inlinks"] == filtered["tree"][0]["outlinks"] == 1
+    assert request(env, "GET", "/skills", params={"kwd": "root/北"}).json()["data"]["tree"] == []
+    selected = request(env, "GET", env["branch"])
+    assert selected.status_code == 200 and selected.headers["Cache-Control"] == "private, no-store"
+    detail = selected.json()["data"]
+    assert detail["kwd"] == "root/北 #1" and detail["inlinks"] == ["root"] and detail["outlinks"] == ["unrelated-name"]
+    assert detail["source_doc_ids"] == [env["doc"]] and not ({"skill_kwd", "md_with_weight", "children_kwd"} & detail.keys())
     assert request({**env, "dataset": env["foreign"]}, "DELETE", "/skills").status_code == 404
     assert request(env, "DELETE", env["branch"], token="invalid").status_code in (401, 403)
     with Session(env["engine"]) as db:
@@ -306,15 +341,16 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
         finally:
             resume.set()
         stale = fetch.result(timeout=10)
-        assert stale.status_code == 200 and stale.json()["data"] is None
+        assert stale.status_code == 404 and stale.json()["data"] is None
     assert request(env, "DELETE", env["branch"]).json()["data"] == {"deleted": 0}
-    assert request(env, "GET", env["branch"]).json()["data"] is None
-    tree = request(env, "GET", "/skills").json()["data"]["skill_with_weight"]
-    assert [r["skill_kwd"] for r in tree] == ["root", "alternate"]
-    assert [r["skill_kwd"] for r in tree[0]["children_kwd"]] == ["root/北 #1-more"]
+    missing = request(env, "GET", env["branch"])
+    assert missing.status_code == 404 and missing.headers["Cache-Control"] == "private, no-store"
+    tree = request(env, "GET", "/skills").json()["data"]["tree"]
+    assert [r["kwd"] for r in tree] == ["root", "alternate"]
+    assert [r["kwd"] for r in tree[0]["children"]] == ["root/北 #1-more"]
     page = request(env, "GET", "/skills/root").json()["data"]
-    assert page["children_kwd"] == ["root/北 #1-more"]
-    assert "- **root/北 #1/**" not in page["md_with_weight"] and "- **root/北 #1-more/**" in page["md_with_weight"]
+    assert page["outlinks"] == ["root/北 #1-more"]
+    assert "- **root/北 #1/**" not in page["content_md"] and "- **root/北 #1-more/**" in page["content_md"]
     current = published_skills(env)
     receipt = next(row for row in current if row["compile_kwd"] == "skill_all")
     assert receipt["input_document_ids"] == [env["doc"]]
@@ -324,10 +360,12 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
         dataset = db.get(Knowledgebase, kb)
         assert dataset and dataset.skill_task_id == env["task"] and dataset.skill_task_finish_at
     assert request(env, "DELETE", "/skills/root").json()["data"] == {"deleted": 2}
-    assert request(env, "GET", "/any_skill").json()["data"] == {"has": True}
+    probe = request(env, "HEAD", "/skills")
+    assert probe.status_code == 200 and probe.content == b"" and probe.headers["Cache-Control"] == "private, no-store"
     assert request(env, "DELETE", "/skills/alternate").json()["data"] == {"deleted": 2}
-    assert request(env, "GET", "/any_skill").json()["data"] == {"has": False}
-    assert request(env, "GET", "/skills").json()["data"] is None
+    probe = request(env, "HEAD", "/skills")
+    assert probe.status_code == 404 and probe.content == b"" and probe.headers["Cache-Control"] == "private, no-store"
+    assert request(env, "GET", "/skills").json()["data"] == {"kb_id": env["dataset"], "total": 0, "tree": [], "can_delete": False}
     assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)
     with Session(env["engine"]) as db:
         dataset = db.get(Knowledgebase, kb)
@@ -354,7 +392,7 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
         assert skill_parts(env) == original
         assert {row["id"] for row in published_skills(env)} == original_ids
         assert not published_skills(env, "skill_retired")
-        assert request(env, "GET", env["branch"]).json()["data"]["md_with_weight"].endswith("長" * 18000)
+        assert request(env, "GET", env["branch"]).json()["data"]["content_md"].endswith("長" * 18000)
 
     # If COMMIT reached SQL before its acknowledgement was lost, the new
     # immutable keys are now active. Compensation must not delete them.
@@ -369,7 +407,7 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
         assert request(env, "DELETE", env["branch"]).status_code == 503
     published = published_skills(env)
     assert len(published) == 4 and len(published_skills(env, "skill_retired")) == 1
-    assert request(env, "GET", "/skills/root").json()["data"]["children_kwd"] == ["root/北 #1-more"]
+    assert request(env, "GET", "/skills/root").json()["data"]["outlinks"] == ["root/北 #1-more"]
     assert request(env, "DELETE", env["branch"]).json()["data"] == {"deleted": 0}
     original = {key for row in published for key in row["parts"]}
     assert skill_parts(env) == original
@@ -382,7 +420,7 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
     assert not published_skills(env) and skill_parts(env) == original
     (receipt,) = published_skills(env, "skill_retired")
     assert set(receipt) == {"parts"} and set(receipt["parts"]) == original
-    assert request(env, "GET", "/skills").json()["data"] is None
+    assert request(env, "GET", "/skills").json()["data"] == {"kb_id": env["dataset"], "total": 0, "tree": [], "can_delete": False}
     # A new compilation can publish the same logical names before a retry.
     # Drain precisely the old immutable keys and leave the new tree intact.
     index = env["index"]
@@ -394,6 +432,6 @@ def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skill
     assert request(env, "DELETE", "/skills").json()["data"] == {"deleted": 0}
     assert not published_skills(env, "skill_retired")
     assert skill_parts(env) == {key for entry in restored for key in entry["parts"]}
-    assert request(env, "GET", "/skills").json()["data"]["skill_with_weight"]
+    assert request(env, "GET", "/skills").json()["data"]["tree"]
     assert request(env, "DELETE", "/skills").json()["data"] == {"deleted": 4}
     assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)

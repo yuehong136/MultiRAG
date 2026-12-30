@@ -325,13 +325,13 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"max_tokens":128,"stop":["END","DONE"]}`), &config); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("ephemeral-chat-requires-full-history", func(t *testing.T) {
+	t.Run("ephemeral-chat-requires-isolated-messages", func(t *testing.T) {
 		before := requests.Load()
 		for _, input := range []struct {
-			id   string
-			full bool
-		}{{"", false}, {"sync-session", true}} {
-			_, err := svc.ChatCompletions(context.Background(), "session-tenant", "session-dialog", input.id, messages, "", nil, "", config, input.full, false, false, nil)
+			id       string
+			messages []map[string]any
+		}{{"", nil}, {"sync-session", messages}} {
+			_, err := svc.ChatCompletions(context.Background(), "session-tenant", "session-dialog", input.id, input.messages, "", nil, "", config, false, false, false, nil)
 			if err != ErrRetrievalArgument || requests.Load() != before {
 				t.Fatalf("invalid comparison reached provider: %v", err)
 			}
@@ -451,7 +451,10 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		if err := db.Create(&entity.UserTenant{ID: "session-owner", UserID: "session-tenant", TenantID: "session-tenant", Role: "owner", Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "", messages, "", nil, modelID, config, true, false, false, nil); err != ErrChatSessionAccessDenied || calls.Load() != 2 {
+		if _, err := svc.ChatCompletions(t.Context(), "session-tenant", "session-dialog", "", nil, "question only", nil, modelID, config, false, false, false, nil); err != ErrRetrievalArgument || calls.Load() != 2 || sessionCount() != originalCount {
+			t.Fatal("temporary comparison without explicit messages reached the model or created a session")
+		}
+		if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "", messages, "", nil, modelID, config, false, false, false, nil); err != ErrChatSessionAccessDenied || calls.Load() != 2 {
 			t.Fatal("temporary comparison bypassed dialog ownership")
 		}
 		for _, stream := range []bool{false, true} {
@@ -460,7 +463,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 			if stream {
 				sender = func(frame string) error { frames = append(frames, frame); return nil }
 			}
-			answer, err := svc.ChatCompletions(t.Context(), "session-tenant", "session-dialog", "", messages, "", nil, modelID, map[string]any{"stream": stream}, true, false, false, sender)
+			answer, err := svc.ChatCompletions(t.Context(), "session-tenant", "session-dialog", "", messages, "", nil, modelID, map[string]any{"stream": stream}, false, false, false, sender)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -483,7 +486,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 			if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, config, true, true, false, nil); err == nil {
 				t.Fatal("invalid binding accepted", change)
 			}
-			if _, err := svc.ChatCompletions(t.Context(), "session-tenant", "session-dialog", "", messages, "", nil, modelID, config, true, false, false, nil); err == nil {
+			if _, err := svc.ChatCompletions(t.Context(), "session-tenant", "session-dialog", "", messages, "", nil, modelID, config, false, false, false, nil); err == nil {
 				t.Fatal("comparison accepted an invalid model binding", change)
 			}
 		}

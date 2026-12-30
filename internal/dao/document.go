@@ -26,6 +26,7 @@ import (
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"multirag/internal/common"
 	"multirag/internal/entity"
 )
 
@@ -159,6 +160,7 @@ type DocumentListOptions struct {
 	Types              []string
 	Suffixes           []string
 	Name               string
+	ExplicitDocID      string
 	DocIDs             []string
 	DocIDFilterApplied bool
 	CreateTimeFrom     int64
@@ -168,8 +170,22 @@ type DocumentListOptions struct {
 	Offset             int
 	Limit              int
 	Metadata           map[string][]string
+	MetadataCondition  *common.MetaFilterInput
 	EmptyMetadata      bool
 	ForFilter          bool
+}
+
+// HasListedDocument checks an explicit ID or name before applying other list filters.
+func (dao *DocumentDAO) HasListedDocument(ctx context.Context, db *gorm.DB, datasetID, id, name string) (bool, error) {
+	query := db.WithContext(ctx).Model(&entity.Document{}).Where("kb_id = ? AND status = ?", datasetID, string(entity.StatusValid))
+	if id != "" {
+		query = query.Where("id = ?", id)
+	} else {
+		query = query.Where("name = ?", name)
+	}
+	var exists bool
+	err := db.WithContext(ctx).Raw("SELECT EXISTS (?)", query.Select("1")).Scan(&exists).Error
+	return exists, err
 }
 
 // ListByKBIDWithOptions applies the same active-document selection to both

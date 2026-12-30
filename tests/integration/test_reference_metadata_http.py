@@ -48,7 +48,7 @@ def test_metadata_saved_config_http_and_real_openai_sdk(metadata_http: dict[str,
     result = call(env, "POST", search_path, json=payload)
     assert [c["document_metadata"] for c in result["chunks"]] == [{"author": "author-1"}, {"author": "author-2"}]
     embedded = requests.post(
-        env["base"] + "/api/v1/searchbots/retrieval_test",
+        env["base"] + "/api/v1/searchbots/retrieval",
         headers={"Authorization": "Bearer " + env["beta"]},
         json={"question": "source", "kb_id": payload["dataset_ids"], "search_id": ids["search"], "reference_metadata": {"fields": ["author"]}},
         timeout=30,
@@ -138,11 +138,14 @@ def test_sql_references_through_openai_sdk(metadata_http: dict[str, Any], monkey
         return "select count(*) from source" if aggregate else "select doc_id, docnm_kwd, kb_id, value from source"
 
     def sql_retrieval(sql: str, **kwargs: Any) -> dict[str, Any]:
-        if "count(*)" in sql:
+        assert "FROM source" in sql and ("kb_id IN" in sql or ("kb_id = " in sql and " OR kb_id = " in sql))
+        assert ids["kb1"] in sql and ids["kb2"] in sql
+        if "count(*)" in sql.lower():
             return {"columns": [{"name": "count(*)"}], "rows": [[2]]}
         return {"columns": [{"name": name} for name in ("doc_id", "docnm_kwd", "kb_id", "value")], "rows": [[ids[f"doc{i}"], f"{i}.txt", ids[f"kb{i}"], i] for i in (1, 2)]}
 
     monkeypatch.setattr(env["model"], "async_chat", generate_sql)
+    monkeypatch.setattr(dialog_service, "index_name", lambda *args: ["source"])
     monkeypatch.setattr(dialog_service.KnowledgebaseService, "get_field_map", lambda *args: {"value": "Value"})
     monkeypatch.setattr(resources._state["retriever"], "sql_retrieval", sql_retrieval, raising=False)
     with OpenAI(api_key=env["api_key"], base_url=env["base"] + f"/api/v1/openai/{ids['chat']}") as sdk:

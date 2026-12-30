@@ -1,7 +1,9 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
+	"time"
 
 	"bytes"
 	"context"
@@ -31,7 +33,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/router"
-	"multirag/internal/server"
+
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -156,12 +158,12 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir("../..")
-	index, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")})
+	index, err := elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")})
 	if err != nil {
 		t.Fatal("scratch Elasticsearch unavailable")
 	}
 	ctx := t.Context()
-	objects, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
+	objects, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
 	if err != nil {
 		t.Fatal("scratch MinIO unavailable")
 	}
@@ -172,7 +174,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	svc := docsvc.NewDocumentService(index)
 	runtime := redis.NewClient(&redis.Options{Addr: os.Getenv("MULTIRAG_GO_PATCH_TEST_REDIS")})
 	t.Cleanup(func() { runtime.Close() })
-	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, serverconfig.EngineElasticsearch))
 	f.serve(t, svc)
 	kb, doc, file, sibling := patchTestID(), patchTestID(), patchTestID(), patchTestID()
 	foreignKB := patchTestID()
@@ -223,17 +225,19 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"page-image", "chunk-two", name} {
-		if err := objects.Put(kb, key, []byte("image or source")); err != nil {
+		if err := objects.Put(t.Context(), kb, key, []byte("image or source")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
 		for _, key := range []string{"page-image", "chunk-two", name} {
-			if err := objects.Remove(kb, key); err != nil {
+			if err := objects.Remove(cleanup, kb, key); err != nil {
 				t.Error(err)
 			}
 		}
-		if err := objects.RemoveBucket(kb); err != nil {
+		if err := objects.RemoveBucket(cleanup, kb); err != nil {
 			t.Error(err)
 		}
 	})
@@ -267,7 +271,18 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if got := patch(`{"progress":1.05}`, common.CodeDataError)["message"]; got != "Field: <progress> - Message: <Input should be less than or equal to 1> - Value: <1.05>" {
 		t.Fatalf("unexpected progress boundary error: %v", got)
 	}
-	for _, body := range []string{`{"name":"used.pdf"}`, `{"name":"bad.txt"}`, `{"enabled":null}`, `{"chunk_count":0}`, `{"token_count":11}`, `{"progress":0}`, `{"chunk_method":""}`, `{"meta_fields":{"bad":{"nested":true}}}`, "null", "[]"} {
+	for _, body := range []string{`{"name":"bad.txt"}`, `{"name":"` + strings.Repeat("文", 84) + `.pdf"}`} {
+		patch(body, common.CodeArgumentError)
+	}
+	if got := patch(`{"name":13}`, common.CodeDataError)["message"]; got != "Field: <name> - Message: <Input should be a valid string>" {
+		t.Fatal("invalid name type not reported", got)
+	}
+	for _, body := range []string{
+		`{"name":"used.pdf"}`, `{"name":null}`, `{"Name":"ignored.pdf"}`, `{"unknown":"ignored"}`,
+		`{"chunk_method":null}`, `{"chunk_method":"missing"}`, `{"chunk_method":"book","pipeline_id":""}`,
+		`{"enabled":null}`, `{"chunk_count":0}`, `{"token_count":11}`, `{"progress":0}`, `{"chunk_method":""}`,
+		`{"meta_fields":null}`, `{"meta_fields":{"bad":{"nested":true}}}`, "null", "[]",
+	} {
 		patch(body, common.CodeDataError)
 	}
 	for _, body := range []string{
@@ -372,8 +387,8 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	before = snapshot()
 	patch(`{"parse_type":2,"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	blockIndex(false)
-	bytes, readErr := objects.Get(kb, "page-image")
-	fallback, fallbackErr := objects.Get(kb, "chunk-two")
+	bytes, readErr := objects.Get(t.Context(), kb, "page-image")
+	fallback, fallbackErr := objects.Get(t.Context(), kb, "chunk-two")
 	sqlPreserved := before == snapshot()
 	remaining := len(chunks(doc))
 	imagePreserved := readErr == nil && string(bytes) == "image or source"
@@ -384,20 +399,20 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	// Reject object deletes at the real store after ES has removed the chunks.
 	// A fresh service instance must recover the image addresses on retry.
-	rejected, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: "unregistered", Password: patchTestID()})
+	rejected, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: "unregistered", Password: patchTestID()})
 	if err != nil {
 		t.Fatal("object fault fixture unavailable")
 	}
-	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, rejected, server.EngineElasticsearch))
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, rejected, serverconfig.EngineElasticsearch))
 	patch(`{"parse_type":2,"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	receipt := fmt.Sprintf("document-reparse-images:%q:%q:%q", f.owner, kb, doc)
 	remainingKeys, err := runtime.SCard(ctx, receipt).Result()
-	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(kb, "page-image") || !objects.ObjExist(kb, "chunk-two") {
+	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(t.Context(), kb, "page-image") || !objects.ObjExist(t.Context(), kb, "chunk-two") {
 		t.Fatal("object rejection lost retry addresses or changed SQL")
 	}
 	f.journal.Event("object-rejection-readback", map[string]any{"remaining_chunks": 0, "remaining_owned_images": 2, "pending_addresses": remainingKeys, "sql_preserved": true})
 	svc = docsvc.NewDocumentService(index)
-	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, serverconfig.EngineElasticsearch))
 	f.serve(t, svc)
 	reply = patch(`{"parse_type":2,"pipeline_id":"pipeline-one","parser_id":"paper","parser_config":{"read":{"pdf":{"remove_toc":false,"pages":[[4,4],[2,2],[1,2]]}},"split":{"chunk_token_size":128}}}`, 0)["data"].(map[string]any)
 	if reply["pipeline_id"] != "pipeline-one" || reply["parser_id"] != "" || reply["chunk_method"] != nil {
@@ -408,7 +423,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if err := f.read.QueryRow("SELECT d.parser_id,d.pipeline_id,d.run,d.token_num,d.chunk_num,k.token_num,k.chunk_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&method, &pipeline, &state, &tokens, &count, &kbTokens, &kbCount); err != nil || method != "" || pipeline != "pipeline-one" || state != "0" || tokens != 0 || count != 0 || kbTokens != 10 || kbCount != 6 {
 		t.Fatal("reparse SQL counter/pipeline readback failed", err)
 	}
-	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(kb, "page-image") || objects.ObjExist(kb, "chunk-two") || !objects.ObjExist(kb, name) {
+	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(t.Context(), kb, "page-image") || objects.ObjExist(t.Context(), kb, "chunk-two") || !objects.ObjExist(t.Context(), kb, name) {
 		t.Fatal("index/object cleanup scope mismatch")
 	}
 	if remaining, err := runtime.Exists(ctx, receipt).Result(); err != nil || remaining != 0 {
@@ -436,7 +451,11 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	checkPipeline(64)
 	// Editing presentation and metadata must not implicitly select a parser.
-	metadataOnly := patch(`{"meta_fields":{"stage":"review"}}`, 0)["data"].(map[string]any)
+	metadataOnly := patch(`{"meta_fields":{"stage":"review,final","tags":["one,two"," two|three "]}}`, 0)["data"].(map[string]any)
+	fields := metadataOnly["meta_fields"].(map[string]any)
+	if fields["stage"] != "review,final" || fmt.Sprint(fields["tags"]) != "[one two three]" {
+		t.Fatal("patch must split and de-duplicate lists only", fields)
+	}
 	if metadataOnly["pipeline_id"] != "pipeline-one" ||
 		f.read.QueryRow("SELECT pipeline_id FROM t_ai_documents WHERE id=$1", doc).Scan(&pipeline) != nil || pipeline != "pipeline-one" {
 		t.Fatal("metadata update lost the selected pipeline")
@@ -449,7 +468,11 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if reply["parser_id"] != "qa" || reply["pipeline_id"] != "" {
 		t.Fatal("builtin selection did not override the custom pipeline")
 	}
-	reply = patch(`{"parse_type":1,"parser_id":"book"}`, 0)["data"].(map[string]any)
+	reply = patch(`{"chunk_method":"book"}`, 0)["data"].(map[string]any)
+	var aliasReadback bool
+	if err := f.read.QueryRow("SELECT parser_id='book' AND pipeline_id='' AND chunk_num=0 AND token_num=0 FROM t_ai_documents WHERE id=$1", doc).Scan(&aliasReadback); err != nil || !aliasReadback {
+		t.Fatal("document parser selection not stored", err)
+	}
 	if reply["parser_id"] != "book" || reply["pipeline_id"] != "" {
 		t.Fatal("parser_id selection did not preserve the builtin override")
 	}
@@ -497,7 +520,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	// SQL counters may be zero even when the document index contains a row.
 	f.request(t, "PATCH", "/api/v1/datasets/"+kb+"/documents/"+sibling, f.ownerKey, `{"parse_type":1,"parser_id":"qa"}`, 200, 0)
-	if len(chunks(sibling)) != 0 || !objects.ObjExist(kb, name) {
+	if len(chunks(sibling)) != 0 || !objects.ObjExist(t.Context(), kb, name) {
 		t.Fatal("zero-counter reparse left chunks or deleted the sibling source")
 	}
 	if err := f.read.QueryRow("SELECT token_num,chunk_num FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&kbTokens, &kbCount); err != nil || kbTokens != 10 || kbCount != 6 {
@@ -512,12 +535,12 @@ type documentRoutes struct {
 	docs  []string
 }
 
-func (r *documentRoutes) BatchUpdateDocumentMetadatas(_ context.Context, actor, dataset string, selector *docsvc.DocumentMetadataSelector, updates []docsvc.DocumentMetadataUpdate, deletes []docsvc.DocumentMetadataDelete) (*docsvc.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error) {
+func (r *documentRoutes) BatchUpdateDocumentMetadatas(_ context.Context, actor, dataset string, selector *docsvc.MetadataSelector, updates []docsvc.MetadataUpdate, deletes []docsvc.MetadataDelete) (*docsvc.BatchUpdateMetadatasResponse, common.ErrorCode, error) {
 	if dataset != "dataset" || len(updates) != 1 || updates[0].ValueType != "number" || len(deletes) != 1 {
 		return nil, common.CodeDataError, fmt.Errorf("invalid route")
 	}
 	r.actor, r.docs = actor, selector.DocumentIDs
-	return &docsvc.BatchUpdateDocumentMetadatasResponse{Updated: 1, MatchedDocs: 2}, 0, nil
+	return &docsvc.BatchUpdateMetadatasResponse{Updated: 1, MatchedDocs: 2}, 0, nil
 }
 func (r *documentRoutes) UploadDocumentInfos(_ context.Context, actor string, files []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error) {
 	r.actor = actor
@@ -880,7 +903,7 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 	if err != nil || endpoint.Hostname() != "127.0.0.1" || endpoint.Scheme != "http" {
 		t.Fatal("scratch elasticsearch required")
 	}
-	store, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	store, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +924,11 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 			t.Error("metadata cleanup", err)
 		}
 	}()
+	if err := store.CreateMetadataStore(t.Context(), actor); err != nil {
+		t.Fatal(err)
+	}
 	pdf, txt, empty := patchTestID(), patchTestID(), patchTestID()
+	foreignID, hiddenID := patchTestID(), patchTestID()
 	for i, doc := range []struct {
 		id, dataset, name, kind, suffix, status, run string
 		fields                                       entity.JSONMap
@@ -909,8 +936,8 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 		{pdf, kb, "Report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": []any{"Ada", "Ada"}, "score": 0, "flag": false}},
 		{txt, kb, "report.txt", "doc", "txt", active, "0", entity.JSONMap{"author": "Bob"}},
 		{empty, kb, "plain.md", "doc", "md", active, "0", nil},
-		{patchTestID(), kb, "report.pdf", "pdf", "pdf", "0", "3", entity.JSONMap{"author": "Ada"}},
-		{patchTestID(), patchTestID(), "report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": "Ada"}},
+		{hiddenID, kb, "report.pdf", "pdf", "pdf", "0", "3", entity.JSONMap{"author": "Ada"}},
+		{foreignID, patchTestID(), "report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": "Ada"}},
 	} {
 		row := &entity.Document{ID: doc.id, KbID: doc.dataset, Name: &doc.name, CreatedBy: actor, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: doc.kind, Suffix: doc.suffix, Run: &doc.run, Status: &doc.status}
 		if doc.fields != nil {
@@ -961,6 +988,32 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 				return envelope.Data
 			}
 			request("other", "type=filter", common.CodeAuthenticationError)
+			for _, query := range []string{"orderby=size", "orderby=id", "orderby=unknown", "page=1&page=2", "page_size=30&page_size=2", "page_size=0", "page_size=101"} {
+				request(actor, query, common.CodeArgumentError)
+			}
+			for _, query := range []string{"page=-2&page_size=-1", "page=invalid&page_size=nan", "page=0", "page_size=30&page=9223372036854775807"} {
+				request(actor, query, common.CodeArgumentError)
+			}
+			data := request(actor, "", common.CodeSuccess)
+			if data["page"] != float64(1) || data["page_size"] != float64(30) || data["total"] != float64(3) {
+				t.Fatal("unexpected default page", data)
+			}
+			for _, query := range []string{"id=" + foreignID, "id=" + hiddenID, "id=missing", "name=report.pdf", "id=" + pdf + "&name=missing", "name=plain.md&id=missing"} {
+				data := request(actor, query, common.CodeDataError)
+				docs, ok := data["docs"].([]any)
+				if data["total"] != float64(0) || !ok || len(docs) != 0 {
+					t.Fatalf("missing document selection %s: %#v", query, data)
+				}
+			}
+			for _, query := range []string{
+				"id=" + pdf + "&id=" + txt, "ids=" + txt + "&ids=", "metadata_condition=%7B", "metadata_condition=null", "metadata_condition=[]",
+				"metadata_condition=" + url.QueryEscape(`{"conditions":true}`),
+				"metadata_condition=" + url.QueryEscape(`{"conditions":[{},{"name":"author","comparison_operator":"is","value":"Ada"}]}`),
+				"metadata_condition=" + url.QueryEscape(`{"logic":"xor","conditions":[]}`),
+			} {
+				request(actor, query, common.CodeDataError)
+			}
+			condition := "metadata_condition=" + url.QueryEscape(`{"conditions":[{"name":"author","comparison_operator":"is","value":"Ada"}]}`)
 			for _, query := range []string{"id=" + pdf + "&ids[]=" + txt, "ids=", "create_time_from=x", "run=done&run=unknown", "metadata=bad", "metadata=" + url.QueryEscape(`{"key":[{}]}`), "metadata[author][x]=Ada", "types=unknown"} {
 				request(actor, query, common.CodeDataError)
 			}
@@ -970,6 +1023,13 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 				want  []string
 			}{
 				{"page_size=1", 3, []string{empty}},
+				{"id=" + pdf + "&name=report.txt", 0, nil},
+				{"id=" + pdf + "&run_status=UNSTART", 0, nil},
+				{"ids=" + foreignID + "&ids=" + txt, 1, []string{txt}},
+				{"ids=" + foreignID, 0, nil},
+				{condition + "&ids=" + txt, 0, nil},
+				{condition + "&run=DONE&metadata[score]=0", 1, []string{pdf}},
+				{"orderby=name&desc=false&page_size=1", 3, []string{pdf}},
 				{"keywords=RepOrt&desc=false&run[]=Done&run_status=0&suffix[]=txt&suffix=pdf&types[]=doc&types=pdf", 2, []string{pdf, txt}},
 				{"ids[]=" + pdf + "&ids=" + txt + "&name=report.txt", 1, []string{txt}},
 				{"create_time_from=100&create_time_to=200&page_size=1&page=2", 2, []string{pdf}},

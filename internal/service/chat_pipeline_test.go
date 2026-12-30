@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestNormalizeSQL_StripsThinkBlocks(t *testing.T) {
@@ -48,7 +49,7 @@ func TestBuildSQLReference_Scalar(t *testing.T) {
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "", "",
 		[]map[string]interface{}{{"count": 42.0}},
-		"", "", nil, nil,
+		"", "", nil, nil, true,
 	)
 	if ans != "42" {
 		t.Errorf("buildSQLReference scalar answer = %q, want %q", ans, "42")
@@ -75,7 +76,7 @@ func TestBuildSQLReference_MultiRowTable(t *testing.T) {
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "", "select id, name from t",
 		rows,
-		"sys", "elasticsearch", nil, nil,
+		"sys", "elasticsearch", nil, nil, true,
 	)
 	// No source columns → empty chunks/doc_aggs.
 	if chunks, _ := ref["chunks"].([]map[string]interface{}); len(chunks) != 0 {
@@ -162,6 +163,10 @@ func TestNormalizeInternetFlag_PythonParity(t *testing.T) {
 // normalize to explicit true.
 func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 	svc := &ChatPipelineService{}
+	padded := &entity.Chat{PromptConfig: entity.JSONMap{"tavily_api_key": " \ttvly-xxx\n "}}
+	if !svc.shouldUseWebSearch(padded, true) || webSearchKey(padded) != "tvly-xxx" || padded.PromptConfig["tavily_api_key"] == "tvly-xxx" {
+		t.Fatal("the provider must receive the trimmed key without changing saved settings")
+	}
 	withTavily := &entity.Chat{
 		PromptConfig: entity.JSONMap{"tavily_api_key": "tvly-xxx"},
 	}
@@ -179,6 +184,8 @@ func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 		// disqualifying gates
 		{"nil prompt_config", nilPromptConfig, true, false},
 		{"empty tavily key", withoutTavily, true, false},
+		{"whitespace only", &entity.Chat{PromptConfig: entity.JSONMap{"tavily_api_key": " \t\n "}}, true, false},
+		{"non-string key", &entity.Chat{PromptConfig: entity.JSONMap{"tavily_api_key": true}}, true, false},
 		{"tavily key + nil flag", withTavily, nil, false},
 		{"tavily key + false bool", withTavily, false, false},
 		{"tavily key + 'false' string", withTavily, "false", false},
@@ -426,8 +433,7 @@ func TestExtractSourceColumnIndexes(t *testing.T) {
 	}
 }
 
-// TestBuildChunkFetchSQL verifies the WHERE-clause extraction and SQL
-// construction at dialog_service.py:1321-1331.
+// TestBuildChunkFetchSQL checks that only predicates survive the citation projection.
 func TestBuildChunkFetchSQL(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -440,33 +446,28 @@ func TestBuildChunkFetchSQL(t *testing.T) {
 			name:      "WHERE + GROUP BY (extracts up to GROUP BY)",
 			sql:       "select count(*) from t where x = 1 group by y",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
 			name:      "WHERE only, single KB, no limit",
 			sql:       "select * from t where x = 1",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
 			name:      "WHERE only, multi KB adds kb_id column",
 			sql:       "select * from t where x = 1",
 			multiKB:   true,
-			wantSQL:   "select doc_id, docnm_kwd, kb_id from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd", "kb_id" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
-			// Python's regex is non-greedy, so WHERE-clause extraction
-			// stops at the first occurrence of ORDER BY / LIMIT / GROUP BY.
-			// Python's subsequent SQL string is then
-			// "select doc_id, ... from t where {where}", which DROPS
-			// the order by / limit suffixes. Go matches this behavior.
 			name:      "WHERE + ORDER BY + LIMIT 5 (suffixes dropped, no extra limit)",
 			sql:       "select * from t where x = 1 order by y limit 5",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
@@ -477,19 +478,17 @@ func TestBuildChunkFetchSQL(t *testing.T) {
 			wantFound: false,
 		},
 		{
-			// Python's f-string emits a literal lowercase "where";
-			// the original case from the input is NOT preserved.
 			name:      "case-insensitive where (output uses lowercase where)",
 			sql:       "select * from t WHERE x = 1",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm_kwd from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 		{
 			name:      "Infinity expectedCol is docnm (not _kwd)",
 			sql:       "select * from t where x = 1",
 			multiKB:   false,
-			wantSQL:   "select doc_id, docnm from t where x = 1 limit 20",
+			wantSQL:   `select "doc_id", "docnm" from "t" where "x" = 1 limit 20`,
 			wantFound: true,
 		},
 	}
@@ -608,10 +607,10 @@ func (f *sqlFakeEngine) RunSQL(ctx context.Context, table, sqlText string, kbIDs
 // Infinity multi-KB short-circuit (mirrors Python's add_kb_filter
 // no-op for Infinity).
 func TestFetchAggregateChunks_SkipsInfinityMultiKB(t *testing.T) {
-	engine := &sqlFakeEngine{engineType: "infinity"}
+	sqlEngine := &sqlFakeEngine{engineType: "infinity"}
 	s := &ChatPipelineService{}
 	chunks, docAggs := s.fetchAggregateChunks(
-		context.Background(), engine, "t",
+		context.Background(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
 		"docnm", []string{"kb_a", "kb_b"},
 	)
@@ -623,8 +622,8 @@ func TestFetchAggregateChunks_SkipsInfinityMultiKB(t *testing.T) {
 // TestFetchAggregateChunks_SingleKBSuccess verifies the secondary fetch
 // path populates chunks and doc_aggs correctly.
 func TestFetchAggregateChunks_SingleKBSuccess(t *testing.T) {
-	chunksSQL := "select doc_id, docnm_kwd from t where x = 1 limit 20"
-	engine := &sqlFakeEngine{
+	chunksSQL := `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`
+	sqlEngine := &sqlFakeEngine{
 		engineType: "elasticsearch",
 		rowsBySQL: map[string][]map[string]interface{}{
 			chunksSQL: {
@@ -636,7 +635,7 @@ func TestFetchAggregateChunks_SingleKBSuccess(t *testing.T) {
 	}
 	s := &ChatPipelineService{}
 	chunks, docAggs := s.fetchAggregateChunks(
-		context.Background(), engine, "t",
+		context.Background(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
 		"docnm_kwd", []string{"kb_a"},
 	)
@@ -665,10 +664,10 @@ func TestFetchAggregateChunks_SingleKBSuccess(t *testing.T) {
 // TestFetchAggregateChunks_NoWhereClause verifies the no-WHERE early
 // return (matches Python's aggregate fallback at L1365).
 func TestFetchAggregateChunks_NoWhereClause(t *testing.T) {
-	engine := &sqlFakeEngine{engineType: "elasticsearch"}
+	sqlEngine := &sqlFakeEngine{engineType: "elasticsearch"}
 	s := &ChatPipelineService{}
 	chunks, docAggs := s.fetchAggregateChunks(
-		context.Background(), engine, "t",
+		context.Background(), sqlEngine, "t",
 		"select count(*) from t",
 		"docnm_kwd", []string{"kb_a"},
 	)
@@ -679,7 +678,7 @@ func TestFetchAggregateChunks_NoWhereClause(t *testing.T) {
 
 // TestFetchAggregateChunks_RunSQLError verifies graceful failure.
 func TestFetchAggregateChunks_RunSQLError(t *testing.T) {
-	engine := &sqlFakeEngine{
+	sqlEngine := &sqlFakeEngine{
 		engineType: "elasticsearch",
 		runSQL: func(ctx context.Context, table, sqlText string, kbIDs []string) ([]map[string]interface{}, error) {
 			return nil, fmt.Errorf("engine boom")
@@ -687,7 +686,7 @@ func TestFetchAggregateChunks_RunSQLError(t *testing.T) {
 	}
 	s := &ChatPipelineService{}
 	chunks, docAggs := s.fetchAggregateChunks(
-		context.Background(), engine, "t",
+		context.Background(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
 		"docnm_kwd", []string{"kb_a"},
 	)
@@ -701,7 +700,7 @@ func TestBuildSQLReference_EmptyRows(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "", "", nil,
-		"", "", nil, nil,
+		"", "", nil, nil, true,
 	)
 	if ans != "No results." {
 		t.Errorf("ans = %q, want %q", ans, "No results.")
@@ -723,8 +722,12 @@ func TestBuildSQLReference_NonAggregateWithSourceColumns(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "t", "select doc_id, docnm_kwd, title from t",
-		rows, "", "elasticsearch", kbs, nil,
+		rows, "", "elasticsearch", kbs, nil, true,
 	)
+	plain, empty := s.buildSQLReference(t.Context(), nil, "t", "select doc_id, docnm_kwd, title from t", rows, "", "elasticsearch", kbs, nil, false)
+	if plain != "|title|\n|------|\n|T1|\n|T2|" || len(empty) != 0 {
+		t.Fatal("unexpected source columns or markers", plain, empty)
+	}
 	if !strings.Contains(ans, "Source|") {
 		t.Errorf("expected Source column in answer, got:\n%s", ans)
 	}
@@ -757,8 +760,8 @@ func TestBuildSQLReference_AggregateMissingSourceColumnsSecondaryFetch(t *testin
 	rows := []map[string]interface{}{
 		{"count": 42.0, "label": "total"},
 	}
-	chunksSQL := "select doc_id, docnm_kwd from t where x = 1 limit 20"
-	engine := &sqlFakeEngine{
+	chunksSQL := `select "doc_id", "docnm_kwd" from "t" where "x" = 1 limit 20`
+	sqlEngine := &sqlFakeEngine{
 		engineType: "elasticsearch",
 		rowsBySQL: map[string][]map[string]interface{}{
 			chunksSQL: {
@@ -769,9 +772,9 @@ func TestBuildSQLReference_AggregateMissingSourceColumnsSecondaryFetch(t *testin
 	kbs := []*entity.Knowledgebase{{ID: "kb_a"}}
 	s := &ChatPipelineService{}
 	ans, ref := s.buildSQLReference(
-		context.Background(), engine, "t",
+		context.Background(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		rows, "", "elasticsearch", kbs, nil,
+		rows, "", "elasticsearch", kbs, nil, true,
 	)
 	// Multi-cell aggregate → renders as a table, not a scalar.
 	if !strings.Contains(ans, "|42|") {
@@ -796,7 +799,7 @@ func TestBuildSQLReference_NonAggregateMissingSourceEmptyRefs(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, ref := s.buildSQLReference(
 		context.Background(), nil, "t", "select title from t",
-		rows, "", "elasticsearch", nil, nil,
+		rows, "", "elasticsearch", nil, nil, true,
 	)
 	if !strings.Contains(ans, "T1") || !strings.Contains(ans, "T2") {
 		t.Errorf("expected table data in answer, got:\n%s", ans)
@@ -824,7 +827,7 @@ func TestBuildSQLReference_DisplayNameTranslation(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, _ := s.buildSQLReference(
 		context.Background(), nil, "t", "select doc_id, docnm_kwd, title from t",
-		rows, "", "elasticsearch", nil, fieldMap,
+		rows, "", "elasticsearch", nil, fieldMap, true,
 	)
 	if !strings.Contains(ans, "|My Title|") {
 		t.Errorf("expected translated column name, got:\n%s", ans)
@@ -843,7 +846,7 @@ func TestBuildSQLReference_ISOTimestampStripped(t *testing.T) {
 	s := &ChatPipelineService{}
 	ans, _ := s.buildSQLReference(
 		context.Background(), nil, "t", "select doc_id, docnm_kwd, created_at from t",
-		rows, "", "elasticsearch", nil, nil,
+		rows, "", "elasticsearch", nil, nil, true,
 	)
 	if strings.Contains(ans, "T13:24:55") {
 		t.Errorf("expected ISO timestamp stripped, got:\n%s", ans)
@@ -855,7 +858,7 @@ func TestBuildSQLReference_ISOTimestampStripped(t *testing.T) {
 
 func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
 	kb := &entity.Knowledgebase{ID: "11111111111111111111111111111111", TenantID: "22222222222222222222222222222222"}
-	for _, engineType := range []server.EngineType{"elasticsearch", "infinity"} {
+	for _, engineType := range []serverconfig.EngineType{"elasticsearch", "infinity", "serenedb"} {
 		t.Run(string(engineType), func(t *testing.T) {
 			var rows []map[string]interface{}
 			expected := "multirag_" + kb.TenantID
@@ -876,7 +879,7 @@ func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
 			name, key := "sql-test", "test"
 			model := models.NewChatModel(models.NewOpenAIModel(map[string]string{"default": peer.URL}, models.URLSuffix{Chat: "chat"}), &name, &models.APIConfig{APIKey: &key, Context: t.Context()})
 			run := func() (map[string]interface{}, error) {
-				return pipeline.useSQL(t.Context(), &entity.Chat{TenantID: "dialog-owner"}, []*entity.Knowledgebase{kb}, "How many rows are in the table?", model, map[string]interface{}{"name": "name"}, true)
+				return pipeline.useSQL(t.Context(), &entity.Chat{TenantID: "dialog-owner"}, []*entity.Knowledgebase{kb}, "How many rows are in the table?", model, map[string]interface{}{"name": "name"}, true, nil)
 			}
 			if out, err := run(); err != nil || out != nil {
 				t.Fatal("empty SQL must fall back", out, err)
@@ -888,6 +891,70 @@ func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
 		})
 	}
 }
+
+func TestChatSQLRepairPreservesScopeAndCitationChoice(t *testing.T) {
+	kb := &entity.Knowledgebase{ID: strings.Repeat("1", 32), TenantID: strings.Repeat("2", 32)}
+	doc := strings.Repeat("3", 32)
+	table := "multirag_" + kb.TenantID
+	for _, quote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("quote=%t", quote), func(t *testing.T) {
+			var calls int
+			driver := &sqlFakeEngine{runSQL: func(_ context.Context, gotTable, query string, ids []string) ([]map[string]interface{}, error) {
+				calls++
+				scope := fmt.Sprintf("\"kb_id\" = '%s' and \"doc_id\" = '%s'", kb.ID, doc)
+				if gotTable != table || !reflect.DeepEqual(ids, []string{kb.ID}) || !strings.Contains(query, scope) {
+					t.Fatalf("unexpected retrieval scope: %s %s %v", gotTable, query, ids)
+				}
+				if calls == 1 {
+					return nil, fmt.Errorf("controlled first execution error")
+				}
+				if !strings.Contains(query, "where (\"available_int\" = 1 or \"available_int\" = 2) and "+scope) {
+					t.Fatalf("repaired predicate must be grouped and scoped: %s", query)
+				}
+				if calls == 2 {
+					return []map[string]any{{"count": 7, "maximum": 9}}, nil
+				}
+				if calls != 3 || !quote || !strings.HasPrefix(query, "select \"doc_id\", \"docnm_kwd\"") {
+					t.Fatalf("unexpected source query: %s", query)
+				}
+				return []map[string]any{{"doc_id": doc, "docnm_kwd": "allowed.csv"}}, nil
+			}}
+			pipeline := &ChatPipelineService{chunks: &ChunkService{docEngine: driver, engineType: "serenedb"}}
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				repaired := "SELECT COUNT(*) AS rows, MAX(available_int) AS maximum FROM " + table + " WHERE available_int = 1 OR available_int = 2"
+				json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": repaired}}}})
+			}))
+			defer peer.Close()
+			name, key := "sql-test", "test"
+			model := models.NewChatModel(models.NewOpenAIModel(map[string]string{"default": peer.URL}, models.URLSuffix{Chat: "chat"}), &name, &models.APIConfig{APIKey: &key, Context: t.Context()})
+			run := func(scope []string) (map[string]any, error) {
+				return pipeline.useSQL(t.Context(), &entity.Chat{TenantID: "dialog-owner"}, []*entity.Knowledgebase{kb}, "How many rows are in the table?", model, map[string]any{"cost": "cost"}, quote, scope)
+			}
+			if out, err := run([]string{}); err != nil || out != nil || calls != 0 {
+				t.Fatalf("empty scope attempted retrieval: %v, %v, %d", out, err, calls)
+			}
+			if out, err := run([]string{"invalid"}); err == nil || out != nil || calls != 0 {
+				t.Fatalf("invalid scope attempted retrieval: %v, %v, %d", out, err, calls)
+			}
+			out, err := run([]string{doc})
+			if err != nil || out == nil {
+				t.Fatal(out, err)
+			}
+			ref := out["reference"].(map[string]any)
+			if !quote {
+				if calls != 2 || len(ref) != 0 || strings.Contains(out["answer"].(string), "Source") {
+					t.Fatal("references disabled", calls, out)
+				}
+				return
+			}
+			chunks := ref["chunks"].([]map[string]any)
+			if calls != 3 || len(chunks) != 1 || chunks[0]["document_id"] != doc {
+				t.Fatal("missing scoped citations", calls, ref)
+			}
+		})
+	}
+}
+
 func TestChatCitationNamesActualSources(t *testing.T) {
 	chunks := []SourcedChunk{{ID: "manual"}, {ID: "12"}}
 	clean, refs := cleanAnswerCitations("See ##0$$ 【ID：۱۲】 [ID:91] (ID: ٤)", chunks, true)
@@ -911,7 +978,7 @@ func TestFigureCitationAliases(t *testing.T) {
 }
 
 func TestEmptyRetrievalAnswerStream(t *testing.T) {
-	frame := AnswerFrame{Answer: "no matching documents", Reference: map[string]any{"chunks": []any{}}}
+	frame := AnswerFrame{Answer: "<abc> & &lt; 二 < 三\n<b title=\"a > b\">none</b>", Reference: map[string]any{"chunks": []any{}}}
 	var state ThinkStreamState
 	var answer strings.Builder
 	consume := func(f AnswerFrame) error {
@@ -1023,5 +1090,65 @@ func TestPromptDateFromServerOnly(t *testing.T) {
 		if err != nil || when.Before(before) || when.After(time.Now().UTC()) || rendered != "Now "+stamp+" / "+stamp+": block {date} value {date}" || result.history[1].Content != "Ask {date}" || dialog.PromptConfig["system"] != template || config["date"] != "forged" {
 			t.Fatalf("date rendered outside system template: %q", rendered)
 		}
+	}
+}
+
+func TestSpeechSkipsEmptyAnswersBeforeModelResolution(t *testing.T) {
+	var pipeline ChatPipelineService
+	dialog := &entity.Chat{PromptConfig: map[string]any{"tts": true}}
+	for _, answer := range []string{"", " \n", "<b></b><br/>", "<think>private</think>🙂"} {
+		got, err := pipeline.attachSpeech(t.Context(), dialog, AnswerFrame{Answer: answer})
+		if err != nil || got.Answer != answer || len(got.Audio) != 0 {
+			t.Fatal(got, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := pipeline.attachSpeech(ctx, dialog, AnswerFrame{Answer: "text"}); err != context.Canceled {
+		t.Fatal(err)
+	}
+}
+
+func TestChatPipelineVisionOnlyRegistration(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	const id = "ae141516171819102122232425262728"
+	manager, err := models.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model       string   `json:"model"`
+			Temperature *float64 `json:"temperature"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != "vision-only" || r.Header.Get("Authorization") != "Bearer fixture" || req.Temperature == nil || *req.Temperature != 0 {
+			t.Error("wrong registration or settings")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"vision result"}}]}`)
+	}))
+	manager.FindProvider("OpenAI").URL["fixture"] = fixture.URL
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance").Update("extra", `{"region":"fixture"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.TenantModel{ID: id, ProviderID: "provider", InstanceID: "instance", ModelName: "vision-only", ModelType: int(entity.ModelTypeImage2Text), Status: "active", Extra: `{"max_tokens":4096}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	provider := NewModelProviderServiceWithCatalog(manager, nil)
+	svc := &ChatPipelineService{modelProviderService: provider}
+	model := id
+	dialog := &entity.Chat{TenantID: "user-1", LLMID: id, TenantLLMID: &model, LLMSetting: entity.JSONMap{"temperature": 0.0, "model_type": "vision"}}
+	answer, err := svc.AsyncChat(t.Context(), "user-1", dialog, []map[string]any{{"role": "user", "content": "describe"}}, map[string]any{}, nil)
+	if err != nil || answer.Answer != "vision result" {
+		t.Fatalf("vision-only registration: %v %q", err, answer.Answer)
+	}
+	if _, err := provider.GetChatModelByIDWithContext(t.Context(), "user-1", id); err == nil {
+		t.Fatal("unrelated text-only bindings widened")
+	}
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", id).Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.completionModel(t.Context(), dialog); err == nil {
+		t.Fatal("inactive registration allowed")
 	}
 }

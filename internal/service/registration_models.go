@@ -8,7 +8,8 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/utility"
 	"strings"
 )
@@ -17,7 +18,7 @@ import (
 // the numeric bindings still consumed by tenant settings and memory. It runs in
 // the admin account-creation transaction and never seeds the full model catalog.
 // Public registration deliberately keeps InitializeTenantModels' existing scope.
-func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.DefaultModelsConfig) error {
+func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serverconfig.DefaultModelsConfig) error {
 	if tx == nil || tenant == nil || tenant.ID == "" {
 		return fmt.Errorf("tenant registration transaction is required")
 	}
@@ -26,7 +27,7 @@ func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serv
 	}
 	entries := []struct {
 		kind, column string
-		config       server.ModelConfig
+		config       serverconfig.ModelConfig
 		selector     string
 		target       **string
 	}{
@@ -83,12 +84,12 @@ func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serv
 
 // InitializeTenantModels uses only the configured defaults and their own credentials.
 // All rows and default references participate in the registration transaction.
-func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.DefaultModelsConfig) error {
+func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serverconfig.DefaultModelsConfig) error {
 	providers := map[string]string{}
 	var tts, ocr string
 	entries := []struct {
 		typ       string
-		config    server.ModelConfig
+		config    serverconfig.ModelConfig
 		target    *string
 		reference **string
 	}{

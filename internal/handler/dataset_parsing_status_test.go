@@ -20,7 +20,7 @@ import (
 
 func TestListDatasetsParsingStatus(t *testing.T) {
 	db, read, j := modelIDScratchDB(t)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
@@ -71,13 +71,29 @@ func TestListDatasetsParsingStatus(t *testing.T) {
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/datasets?"+query, nil))
 		var envelope struct {
-			Code common.ErrorCode `json:"code"`
-			Data []map[string]any `json:"data"`
+			Code    common.ErrorCode `json:"code"`
+			Message string           `json:"message"`
+			Data    []map[string]any `json:"data"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Code != code || len(countsSQL) != batches {
 			t.Fatalf("query %s: response=%s counts=%v err=%v", query, rec.Body.String(), countsSQL, err)
 		}
+		if strings.Contains(query, "&id=") && strings.Contains(query, "ids=") {
+			if envelope.Message != "ids cannot be combined with id or type=filter" || len(envelope.Data) != 0 {
+				t.Fatalf("conflicting selection: %s", rec.Body)
+			}
+		}
+		if code == common.CodeDataError && strings.Contains(query, "&ids=") {
+			if envelope.Message != "one or more datasets are missing or inaccessible" || len(envelope.Data) != 0 {
+				t.Fatalf("denied selection must not identify the missing or hidden dataset: %s", rec.Body)
+			}
+		}
 		for _, row := range envelope.Data {
+			for _, field := range []string{"avatar", "language", "description", "parser_config", "pagerank"} {
+				if _, ok := row[field]; !ok {
+					t.Fatal("missing list field", field)
+				}
+			}
 			if row["id"] != ids["visible"] && row["id"] != ids["empty"] {
 				t.Fatal("outside dataset in page", row)
 			}
@@ -111,18 +127,44 @@ func TestListDatasetsParsingStatus(t *testing.T) {
 	if got := call(enabled+"&page=3&page_size=1", 0, 0); len(got) != 0 {
 		t.Fatal(got)
 	}
-	for _, filter := range []string{"id=" + ids["visible"], "name=visible", "keywords=visi", "ext=" + url.QueryEscape(`{"keywords":"visi"}`), "keywords=visi&owner_ids=joined&ext=" + url.QueryEscape(`{"owner_ids":["other"],"keywords":"outside"}`)} {
+	for _, filter := range []string{"id=" + ids["visible"], "name=visible", "keywords=visi", "keywords=visi&owner_ids=joined&orderby=update_time&desc=false"} {
 		if got := call(enabled+"&"+filter, 0, 1); len(got) != 1 || got[0]["id"] != ids["visible"] || len(countsSQL[0]) != 1 || countsSQL[0][0] != ids["visible"] {
 			t.Fatal(filter, got, countsSQL)
 		}
 	}
-	for _, filter := range []string{"owner_ids=other", "ext=" + url.QueryEscape(`{"owner_ids":["other"]}`), "parser_id=qa"} {
+	for _, filter := range []string{"owner_ids=other", "parser_id=qa"} {
 		if got := call(enabled+"&keywords=outside&"+filter, 0, 0); len(got) != 0 {
 			t.Fatal(filter, got)
 		}
 	}
 	call(enabled+"&id="+ids["outside"], common.CodeDataError, 0)
 	call("include_parsing_status=invalid", common.CodeDataError, 0)
+	for _, query := range []string{"ext=%7B%7D", "ext=" + url.QueryEscape(`{"keywords":"visi"}`), "keywords=visi&owner_ids=joined&ext=" + url.QueryEscape(`{"owner_ids":["other"],"keywords":"outside"}`), "keywords=one&keywords=two", "parser_id=naive&parser_id=qa", "page=a", "page=0", "page=1&page=2", "page_size=-1", "page_size=101", "orderby=name", "desc=invalid", "id=", "id=bad", "unknown=1"} {
+		call(query, common.CodeArgumentError, 0)
+	}
+	if got := call("keywords=visible&owner_ids=self&owner_ids=joined&desc=YES", 0, 0); len(got) != 1 || got[0]["id"] != ids["visible"] {
+		t.Fatal(got)
+	}
+
+	first, second := ids["visible"], ids["empty"]
+	dashed := strings.ToUpper(uuid.MustParse(first).String())
+	for _, query := range []string{"ids=" + dashed + "&ids=" + second, "ids=" + first + ",%20" + second} {
+		if got := call(enabled+"&"+query, 0, 1); len(got) != 2 {
+			t.Fatal("missing selection", got)
+		}
+		if got := call(query+"&owner_ids=joined&keywords=visi", 0, 0); len(got) != 1 || got[0]["id"] != first {
+			t.Fatal("unexpected filter", got)
+		}
+		if got := call(query+"&page_size=1&page=2", 0, 0); len(got) != 1 {
+			t.Fatal("unexpected page", got)
+		}
+	}
+	for _, query := range []string{"ids=", "ids=,", "ids=bad", "ids=00000000000000000000000000000000", "ids=" + first + "&id=" + second, "ids=" + first + "," + dashed, "ids=" + first + "&ids=" + dashed, "ids=" + first + ",", "ids=" + first + "&type=filter"} {
+		call(query, common.CodeArgumentError, 0)
+	}
+	for _, hidden := range []string{ids["private"], ids["outside"], strings.ReplaceAll(uuid.NewString(), "-", "")} {
+		call(enabled+"&page_size=1&owner_ids=self&ids="+first+","+second+"&ids="+hidden, common.CodeDataError, 0)
+	}
 	summary, err := svc.GetIngestionSummary(t.Context(), ids["visible"], "self")
 	if err != nil || summary["status"].(map[string]int64)["done_count"] != 2 {
 		t.Fatal(summary, err)

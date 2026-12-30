@@ -80,6 +80,9 @@ func (m merger) Encode(ctx context.Context, text []string) ([][]float32, error) 
 func fixture(t *testing.T) (consumer, scope, *testStore) {
 	t.Helper()
 	db := compileDB(t)
+	if err := db.AutoMigrate(&entity.CompilationVersion{}); err != nil {
+		t.Fatal(err)
+	}
 	key := scope{"t", "kb"}
 	for _, r := range []any{
 		&entity.Tenant{ID: "t", LLMID: "chat", EmbdID: "embed"},
@@ -250,7 +253,7 @@ func TestCompilationSemanticMergeHonorsScope(t *testing.T) {
 func TestWikiHistoryAndParentLinks(t *testing.T) {
 	c, key, store := fixture(t)
 	wiki := sample(key, "first", "# Earth", "pages")
-	wiki["compile_kwd"], wiki["compilation_template_kind_kwd"], wiki["kc_kind"] = "artifact_page", "wiki", "page"
+	wiki["compile_kwd"], wiki["compilation_template_kind_kwd"], wiki["kc_kind"] = "wiki_page", "wiki", "page"
 	wiki["kc_title"], wiki["kc_slug"] = "Earth", "planet"
 	child := maps.Clone(wiki)
 	child["content_with_weight"], child["kc_kind"], child["parent_kwd"], child["id"] = "Surface", "section", wiki["id"], "child"
@@ -263,6 +266,10 @@ func TestWikiHistoryAndParentLinks(t *testing.T) {
 		if row["kc_kind"] == "section" && store.rows[text(row, "parent_kwd")]["kc_kind"] != "page" {
 			t.Fatal("dangling parent")
 		}
+	}
+	var version entity.CompilationVersion
+	if err := c.db.Take(&version).Error; err != nil || version.FileID != WikiFileID("t", "kb", "concept", "planet") || version.Snapshot["content_after"] != "# Earth" || version.Snapshot["slug"] != "concept/planet" {
+		t.Fatal(err, version)
 	}
 	scope := kc.Scope{TenantID: "t", DatasetID: "kb", DocID: "first", TemplateIDs: []string{"pages"}}
 	history := NewHistory(c.db, scope)
@@ -291,6 +298,18 @@ func TestWikiHistoryAndParentLinks(t *testing.T) {
 	}
 	if page, err = history.GetPageBySlug(ctx, "t", "kb", "planet"); err != nil || page == nil || page.ContentMD != "# Earth updated" {
 		t.Fatal(page, err)
+	}
+}
+
+func TestCompilationProductPreservesTemplateKind(t *testing.T) {
+	key := scope{"t", "kb"}
+	for kind, want := range map[string]kc.Variant{"tree": kc.VariantTree, "knowledge_graph": kc.VariantStructure, "session_graph": kc.VariantStructure, "session_essence": kc.VariantStructure, "page_index": kc.VariantStructure, "timeline": kc.VariantStructure, "list": kc.VariantStructure, "set": kc.VariantStructure, "mind_map": kc.VariantMindmap, "wiki": kc.VariantWiki} {
+		row := sample(key, "first", "content", "a")
+		row["kb_id"], row["compilation_template_kind_kwd"] = "kb", kind
+		got, err := product(key, "first", row)
+		if err != nil || got.Variant != want || got.TemplateKind != kind || !slices.Equal(list(got.Meta["compilation_template_ids"]), []string{"a"}) {
+			t.Fatal(kind, got, err)
+		}
 	}
 }
 

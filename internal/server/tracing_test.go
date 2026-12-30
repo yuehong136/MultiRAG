@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,16 +19,17 @@ import (
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
+
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestServerTraceLifecycle(t *testing.T) {
-	oldCfg := globalConfig
+	preserveConfig(t)
 	processProvider := otel.GetTracerProvider()
 	t.Cleanup(func() {
 		if err := ShutdownServer(context.Background()); err != nil {
 			t.Error(err)
 		}
-		globalConfig = oldCfg
 	})
 	for _, key := range []string{"OTEL_EXPORTER_OTLP_COMPRESSION", "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"} {
 		t.Setenv(key, "")
@@ -45,14 +48,26 @@ func TestServerTraceLifecycle(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer receiver.Close()
-	globalConfig = &Config{OTel: OTelConfig{Host: "127.0.0.1", Port: receiver.Listener.Addr().(*net.TCPAddr).Port, SampleRatio: 1}}
+	path := filepath.Join(t.TempDir(), "trace.yaml")
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	traceConfig := serverconfig.OTelConfig{Host: "127.0.0.1", Port: receiver.Listener.Addr().(*net.TCPAddr).Port, SampleRatio: 1}
+	load := func() {
+		t.Helper()
+		if err := Init(path, func(v *serverconfig.Settings) { v.OTel = traceConfig }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load()
 	if err := StartServer(t.Context(), "api"); err != nil || tracerProvider != nil {
 		t.Fatalf("inactive tracing: %v", err)
 	}
-	if TracingAlive(t.Context(), globalConfig.OTel) {
+	if TracingAlive(t.Context(), GetConfig().OTel()) {
 		t.Fatal("disabled probe reported alive")
 	}
-	globalConfig.OTel.Enabled = true
+	traceConfig.Enabled = true
+	load()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := StartServer(ctx, "api"); !errors.Is(err, context.Canceled) || tracerProvider != nil {
@@ -116,7 +131,8 @@ func TestServerTraceLifecycle(t *testing.T) {
 	if len(spans) != 2 || spans[0].Name != "POST /agents/:id" || spans[0].Status.GetCode() != tracepb.Status_STATUS_CODE_ERROR || len(spans[0].ParentSpanId) != 8 || spans[1].Name != "GET unmatched" {
 		t.Fatalf("unexpected exported spans %v", spans)
 	}
-	globalConfig.OTel.SampleRatio = 0
+	traceConfig.SampleRatio = 0
+	load()
 	if err := StartServer(t.Context(), "multirag-admin"); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +164,7 @@ func TestTracingReadinessRequiresOTLP(t *testing.T) {
 			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, tc.body)
 		}))
-		cfg := OTelConfig{Enabled: true, Host: "127.0.0.1", Port: receiver.Listener.Addr().(*net.TCPAddr).Port}
+		cfg := serverconfig.OTelConfig{Enabled: true, Host: "127.0.0.1", Port: receiver.Listener.Addr().(*net.TCPAddr).Port}
 		alive := TracingAlive(t.Context(), cfg)
 		receiver.Close()
 		if alive != tc.alive {

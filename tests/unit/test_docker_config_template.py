@@ -56,7 +56,7 @@ def test_default_docker_template_renders_valid_app_config(tmp_path: Path) -> Non
     assert config.smtp.mail_password == ""
     assert config.smtp.mail_default_sender == ["MultiRAG", ""]
     assert not config.clickhouse.enabled and config.clickhouse.password.get_secret_value() == ""
-    assert rendered["ingestor"] == {"mq_type": "nats"}
+    assert rendered["ingestor"] == {"mq_type": "nats", "compiler_pool_size": 0}
     assert rendered["task_executor"]["message_queue_type"] == config.task_executor.message_queue_type == "redis"
     assert not rendered["otel"]["enabled"] and not config.observability.enabled
 
@@ -91,6 +91,7 @@ def test_optional_service_profiles_use_internal_ports_and_distinct_protocols(tmp
         {
             "CLICKHOUSE_ENABLED": "true",
             "CLICKHOUSE_PASSWORD": password,
+            "SERENEDB_PASSWORD": password,
             "EXPOSE_CLICKHOUSE_HTTP_PORT": "28123",
             "EXPOSE_CLICKHOUSE_TCP_PORT": "19900",
             "OTEL_ENABLED": "true",
@@ -99,7 +100,71 @@ def test_optional_service_profiles_use_internal_ports_and_distinct_protocols(tmp
     )
     config = AppConfig.model_validate(rendered)
     assert config.clickhouse.enabled
+    assert (config.serenedb.host, config.serenedb.port, config.serenedb.password) == ("serenedb", 7890, password)
+    assert config.serenedb.db_name == "postgres" and config.serenedb.user == "postgres"
     assert (config.clickhouse.host, config.clickhouse.port, config.clickhouse.http_port) == ("clickhouse", 9000, 8123)
     assert config.clickhouse.password.get_secret_value() == password and password not in repr(config.clickhouse)
     assert rendered["otel"]["enabled"] and rendered["otel"]["port"] == 4318
     assert config.observability.enabled and config.observability.grpc_target() == ("jaeger", 4317, False)
+
+
+def test_compose_only_evicts_expiring_keys() -> None:
+    compose = yaml.safe_load((ROOT_DIR / "docker/docker-compose-base.yml").read_text(encoding="utf-8"))
+    command = compose["services"]["redis"]["command"]
+    assert command.count("--maxmemory-policy") == 1
+    assert command[command.index("--maxmemory-policy") + 1] == "volatile-lru"
+
+
+def _run_nginx_entrypoint(tmp_path: Path, scheme: str, failure: str = "") -> subprocess.CompletedProcess[str]:
+    source = ENTRYPOINT_PATH.read_text(encoding="utf-8")
+    start = source.index("start_nginx() {")
+    function = source[start : source.index("\n}", start) + 2]
+    launch = source.index('if [[ "${ENABLE_WEBSERVER}"')
+    branch = source[launch : source.index("\nfi", launch) + 3]
+    config_dir = tmp_path / "conf.d"
+    config_dir.mkdir()
+    for variant in ("python", "golang", "hybrid"):
+        name = f"multirag.conf.{variant}"
+        if variant == "hybrid" and failure == "missing":
+            continue
+        (config_dir / name).write_bytes((ROOT_DIR / "docker/nginx" / name).read_bytes())
+    (config_dir / "multirag.conf").write_text("stale site", encoding="utf-8")
+    function = function.replace("/etc/nginx/conf.d", "${TEST_CONF_DIR}").replace("/usr/sbin/nginx", "record_nginx")
+    # Exercise the real startup guard even when the entrypoint's optional strict mode is off.
+    script = (
+        """
+record_nginx() {
+    printf '%s\\n' "$@" > args
+    test "$FAILURE" != "nginx"
+}
+if [[ "$FAILURE" == "copy" ]]; then cp() { return 1; }; fi
+"""
+        + function
+        + "\n"
+        + branch
+        + "\necho started > launched\n"
+    )
+    env = dict(os.environ, API_PROXY_SCHEME=scheme, TEST_CONF_DIR=str(config_dir), FAILURE=failure, ENABLE_WEBSERVER="1")
+    return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize(("scheme", "site"), [("python", "python"), ("go", "golang"), ("hybrid", "hybrid")])
+def test_nginx_uses_shipped_config_and_selected_site(tmp_path: Path, scheme: str, site: str) -> None:
+    result = _run_nginx_entrypoint(tmp_path, scheme)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "launched").is_file()
+    config_dir = tmp_path / "conf.d"
+    assert (config_dir / "multirag.conf").read_bytes() == (config_dir / f"multirag.conf.{site}").read_bytes()
+    assert (tmp_path / "args").read_text().splitlines() == ["-c", "/etc/nginx/nginx.conf"]
+    dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY docker/nginx/nginx.conf /etc/nginx/nginx.conf" in dockerfile
+
+
+@pytest.mark.parametrize("failure", ["missing", "copy", "nginx"])
+def test_nginx_startup_failure_aborts_before_other_services(tmp_path: Path, failure: str) -> None:
+    result = _run_nginx_entrypoint(tmp_path, "hybrid", failure)
+    assert result.returncode == 1
+    assert not (tmp_path / "launched").exists()
+    assert (tmp_path / "args").exists() == (failure == "nginx")
+    if failure != "nginx":
+        assert (tmp_path / "conf.d/multirag.conf").read_text(encoding="utf-8") == "stale site"

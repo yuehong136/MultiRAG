@@ -1,6 +1,7 @@
 package router
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 	docsvc "multirag/internal/service/document"
 
@@ -52,12 +53,12 @@ type after53ImageStore struct {
 	fail  bool
 }
 
-func (s *after53ImageStore) Get(bucket, key string, tenant ...string) ([]byte, error) {
+func (s *after53ImageStore) Get(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
 	s.reads.Add(1)
 	if s.fail {
 		return nil, fmt.Errorf("controlled storage failure")
 	}
-	return s.Storage.Get(bucket, key, tenant...)
+	return s.Storage.Get(ctx, bucket, key, tenant...)
 }
 
 type after53ImageIndex struct {
@@ -93,7 +94,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	ctx := context.Background()
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(os.Getenv("TMPDIR"), "after53-g.yaml")
@@ -101,10 +102,10 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("multirag:\n  secret_key: "+strings.Repeat("t", 37)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(cfgPath); err != nil {
+	if err := server.Init(cfgPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -246,7 +247,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 			t.Fatal("put owned object")
 		}
 	}
-	baseStore, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_AFTER53_G_MINIO_HOST"), User: os.Getenv("MULTIRAG_AFTER53_G_MINIO_USER"), Password: os.Getenv("MULTIRAG_AFTER53_G_MINIO_PASSWORD")})
+	baseStore, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: os.Getenv("MULTIRAG_AFTER53_G_MINIO_HOST"), User: os.Getenv("MULTIRAG_AFTER53_G_MINIO_USER"), Password: os.Getenv("MULTIRAG_AFTER53_G_MINIO_PASSWORD")})
 	if err != nil {
 		t.Fatal("storage init")
 	}
@@ -661,7 +662,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.PipelineOperationLog{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(os.Getenv("TMPDIR"), schema+".yaml")
@@ -684,7 +685,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	if closeErr := file.Close(); err != nil || closeErr != nil {
 		t.Fatal("private signing config")
 	}
-	if server.FromConfigFile(cfg) != nil || server.InitVariables(nil) != nil {
+	if server.Init(cfg) != nil || server.InitVariables(t.Context(), nil) != nil {
 		t.Fatal("signing config")
 	}
 	oldAdmin := local.GetAdminStatus()

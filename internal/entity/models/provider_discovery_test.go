@@ -33,9 +33,6 @@ func TestModelListItemWireProjection(t *testing.T) {
 			key := "controlled-secret"
 			got, err := driver.ListModels(t.Context(), &APIConfig{APIKey: &key})
 			want := "org/model@rev"
-			if provider == "SiliconFlow" {
-				want += "@tenant"
-			}
 			if err != nil || len(got) != 1 || got[0].Name != want {
 				t.Fatal(got, err)
 			}

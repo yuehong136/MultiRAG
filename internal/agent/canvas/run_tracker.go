@@ -72,41 +72,45 @@ func NewRunTracker(ttl time.Duration) *RunTracker {
 	return &RunTracker{client: client, ttl: ttl}
 }
 
-// Start records a new run as in-progress. canvasID and tenantID identify
-// the source DSL and tenant; parentRunID may be empty for fresh runs and
-// carries the source run-id for resume chains (R1 in plan §2.6).
-//
-// The HSet + Expire are sent through a pipeline so a TTL is set on the
-// first write — without that, the key would have no expiry and a crashed
-// run would leak the hash.
-func (t *RunTracker) Start(ctx context.Context, runID, canvasID, tenantID, parentRunID string) error {
+// HSET can recreate a key whose original TTL elapsed. Renew it in the same
+// Redis operation so that even an interrupted client cannot leave a persistent
+// hash. If HSET fails, e.g. on a wrong-type key, leave its lifetime unchanged.
+var setRunFields = redis.NewScript(`
+redis.call("HSET", KEYS[1], unpack(ARGV, 2))
+return redis.call("PEXPIRE", KEYS[1], ARGV[1])
+`)
+
+func (t *RunTracker) setFields(ctx context.Context, runID string, fields ...any) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: redis client not initialized")
 	}
-	now := time.Now().UnixMilli()
-	key := runKey(runID)
-	pipe := t.client.Pipeline()
-	pipe.HSet(ctx, key, map[string]any{
-		"canvas_id":        canvasID,
-		"tenant_id":        tenantID,
-		"parent_run_id":    parentRunID,
-		"status":           runStatusRunning,
-		"cancel_requested": 0,
-		"started_at":       now,
-	})
-	pipe.Expire(ctx, key, t.ttl)
-	_, err := pipe.Exec(ctx)
-	return err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.ttl < time.Millisecond {
+		return errors.New("run tracker: TTL must be at least one millisecond")
+	}
+	args := append([]any{t.ttl.Milliseconds()}, fields...)
+	return setRunFields.Run(ctx, t.client, []string{runKey(runID)}, args...).Err()
+}
+
+// Start records the tenant and source canvas, including the parent of a resumed run.
+func (t *RunTracker) Start(ctx context.Context, runID, canvasID, tenantID, parentRunID string) error {
+	return t.setFields(ctx, runID,
+		"canvas_id", canvasID,
+		"tenant_id", tenantID,
+		"parent_run_id", parentRunID,
+		"status", runStatusRunning,
+		"cancel_requested", 0,
+		"started_at", time.Now().UnixMilli(),
+	)
 }
 
 // AttachCheckpoint writes the latest checkpoint id for this run. It is the
 // ONLY writer of the "checkpoint_id" field; every W1/W2/W3/W4 path (plan
 // §2.6) must call this once before the run goroutine returns.
 func (t *RunTracker) AttachCheckpoint(ctx context.Context, runID, checkpointID string) error {
-	if t == nil || t.client == nil {
-		return errors.New("run tracker: redis client not initialized")
-	}
-	return t.client.HSet(ctx, runKey(runID), "checkpoint_id", checkpointID).Err()
+	return t.setFields(ctx, runID, "checkpoint_id", checkpointID)
 }
 
 // AttachInterrupt persists the eino interrupt id that paused this run
@@ -116,10 +120,7 @@ func (t *RunTracker) AttachCheckpoint(ctx context.Context, runID, checkpointID s
 // the next process reads GetInterruptID at the top of its resume loop and
 // calls compose.ResumeWithData with it. The ONLY writer of "interrupt_id".
 func (t *RunTracker) AttachInterrupt(ctx context.Context, runID, interruptID string) error {
-	if t == nil || t.client == nil {
-		return errors.New("run tracker: redis client not initialized")
-	}
-	return t.client.HSet(ctx, runKey(runID), runFieldInterruptID, interruptID).Err()
+	return t.setFields(ctx, runID, runFieldInterruptID, interruptID)
 }
 
 // GetInterruptID returns the persisted interrupt id for runID. The bool is
@@ -154,37 +155,28 @@ func (t *RunTracker) ClearInterruptID(ctx context.Context, runID string) error {
 
 // MarkSucceeded transitions the run to status=1 and stamps finished_at.
 func (t *RunTracker) MarkSucceeded(ctx context.Context, runID string) error {
-	if t == nil || t.client == nil {
-		return errors.New("run tracker: redis client not initialized")
-	}
-	return t.client.HSet(ctx, runKey(runID),
+	return t.setFields(ctx, runID,
 		"status", runStatusSucceeded,
 		"finished_at", time.Now().UnixMilli(),
-	).Err()
+	)
 }
 
 // MarkFailed transitions the run to status=2 and records the reason.
 func (t *RunTracker) MarkFailed(ctx context.Context, runID, reason string) error {
-	if t == nil || t.client == nil {
-		return errors.New("run tracker: redis client not initialized")
-	}
-	return t.client.HSet(ctx, runKey(runID),
+	return t.setFields(ctx, runID,
 		"status", runStatusFailed,
 		"finished_at", time.Now().UnixMilli(),
 		"failure_reason", reason,
-	).Err()
+	)
 }
 
 // MarkCancelled transitions the run to status=3 and sets the cancel flag.
 func (t *RunTracker) MarkCancelled(ctx context.Context, runID string) error {
-	if t == nil || t.client == nil {
-		return errors.New("run tracker: redis client not initialized")
-	}
-	return t.client.HSet(ctx, runKey(runID),
+	return t.setFields(ctx, runID,
 		"status", runStatusCancelled,
 		"finished_at", time.Now().UnixMilli(),
 		"cancel_requested", 1,
-	).Err()
+	)
 }
 
 // Get returns all hash fields for a run. The empty map (not nil) plus a

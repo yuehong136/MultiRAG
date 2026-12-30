@@ -27,7 +27,7 @@ class DocumentFileRoute(APIRoute):
             try:
                 response = await handler(request)
             except DocumentFileUnavailable:
-                response = JSONResponse(status_code=404, content={"code": 102, "message": "Document not found!", "data": None})
+                response = JSONResponse(status_code=404, content={"code": 102, "message": "document not found", "data": None})
             except DocumentDownloadDenied:
                 response = JSONResponse(status_code=403, content={"code": 109, "message": "No download permission. Please contact your administrator.", "data": None})
             except DocumentFileStorageError:

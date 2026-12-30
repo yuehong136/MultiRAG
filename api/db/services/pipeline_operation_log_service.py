@@ -33,13 +33,14 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from common.constants import STRUCTURE_TASKS, VALID_PIPELINE_TASK_TYPES, PipelineTaskType, TaskStatus
 from common.misc_utils import get_uuid
+from common.pipeline_output import remove_embedding_vectors
 from common.time_utils import current_timestamp, datetime_format
 
 _DATASET_TASKS = {
     PipelineTaskType.GRAPH_RAG: "graphrag",
     PipelineTaskType.RAPTOR: "raptor",
     PipelineTaskType.MINDMAP: "mindmap",
-    PipelineTaskType.ARTIFACT: "artifact",
+    PipelineTaskType.ARTIFACT: "wiki",
     PipelineTaskType.SKILL: "skill",
     **{kind: name for name, kind in STRUCTURE_TASKS.items()},
 }
@@ -94,6 +95,7 @@ class PipelineOperationLogService(CommonService):
             for node in nodes:
                 data = clean(clean(node).get("data"))
                 clean(data.get("form"))
+        remove_embedding_vectors(definition)
         return definition
 
     @classmethod

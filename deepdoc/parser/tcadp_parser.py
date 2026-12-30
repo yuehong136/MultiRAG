@@ -24,19 +24,18 @@ import time
 import types
 import zipfile
 from collections.abc import Callable
-from datetime import datetime
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
 from typing import Any
 
-import requests
 from tencentcloud.common import credential
 from tencentcloud.common.exception.tencent_cloud_sdk_exception import TencentCloudSDKException
 from tencentcloud.common.profile.client_profile import ClientProfile
 from tencentcloud.common.profile.http_profile import HttpProfile
 from tencentcloud.lkeap.v20240522 import lkeap_client, models
 
+from common import model_http
 from common.config_utils import get_base_config
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 from deepdoc.parser.utils import extract_pdf_outlines
@@ -45,7 +44,7 @@ from deepdoc.parser.utils import extract_pdf_outlines
 class TencentCloudAPIClient:
     """Tencent Cloud API client using official SDK"""
 
-    def __init__(self, secret_id, secret_key, region):
+    def __init__(self, secret_id: str, secret_key: str, region: str) -> None:
         self.secret_id = secret_id
         self.secret_key = secret_key
         self.region = region
@@ -64,6 +63,11 @@ class TencentCloudAPIClient:
 
         # Instantiate the client object for the product to be requested, clientProfile is optional
         self.client = lkeap_client.LkeapClient(self.cred, region, self.clientProfile)
+        # The pinned Tencent SDK owns a Requests session on its connection.
+        # Replace only this instance, before sending the first signed request.
+        connection = self.client.request.conn
+        connection._session.close()
+        connection._session = model_http.ModelSession()
 
     def reconstruct_document_sse(
         self, file_type: str, file_url: str | None = None, file_base64: str | None = None, file_start_page: int | None = 1, file_end_page: int | None = 1000, config: dict[str, Any] | None = None
@@ -173,16 +177,17 @@ class TencentCloudAPIClient:
             # Ensure output directory exists
             os.makedirs(output_dir, exist_ok=True)
 
-            # Generate filename
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename = f"tcadp_result_{timestamp}.zip"
-            file_path = os.path.join(output_dir, filename)
-
-            with requests.get(download_url, stream=True) as response:
-                response.raise_for_status()
-                with open(file_path, "wb") as f:
-                    response.raw.decode_content = True
-                    shutil.copyfileobj(response.raw, f)
+            # A result URL has its own origin and signature. Never reuse the
+            # authenticated SDK session or return a partially written file.
+            with model_http.get(download_url, stream=True, timeout=(10, 120), allow_redirects=False) as response:
+                if response.status_code != 200:
+                    raise ValueError("TCADP result download rejected")
+                with tempfile.NamedTemporaryFile(prefix="tcadp_result_", suffix=".zip", dir=output_dir, delete=False) as f:
+                    file_path = f.name
+                    for chunk in response.iter_content(chunk_size=65536):
+                        if f.tell() + len(chunk) > 64 * 1024 * 1024:
+                            raise ValueError("TCADP result is too large")
+                        f.write(chunk)
 
             logging.info(f"[TCADP] Document parsing result downloaded to: {os.path.basename(file_path)}")
             return file_path

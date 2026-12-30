@@ -17,7 +17,7 @@ SEARCH = {
     "ontology_navigate": (navigation.ontology_navigate, "Follow the document ontology, table of contents or page index to relevant passages."),
     "mindmap_navigate": (navigation.mindmap_navigate, "Locate source material for a concept in a compiled mind map."),
     "graph_explore": (exploration.graph_explore, "Find entities or relationships in published knowledge graphs."),
-    "wiki_query": (exploration.wiki_query, "Locate the original sources for a compiled wiki topic."),
+    "wiki_query": (exploration.wiki_query, "Search published wiki titles and page text by query and keywords, then read the matching original sources."),
 }
 INSPECT: dict[str, tuple[Callable[..., list[Row]], str, tuple[str, ...]]] = {
     "inspector_open_context": (inspector.open_context, "Check surrounding retrieved excerpts from this document.", ("chunk_id",)),

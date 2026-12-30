@@ -19,13 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.db_models import TenantLangfuse, TenantModel, TenantModelInstance, TenantModelProvider, get_async_db
 from api.db.model_contract import (
     MODEL_TYPE_BITS,
+    AddModelInput,
     ConnectionCandidate,
     DefaultModelInput,
     DiscoveryInput,
     DropInstancesInput,
     DropModelsInput,
     InstanceInput,
-    InstanceModelInput,
     InstanceModelTypesInput,
     InstancePatch,
     ModelID,
@@ -109,7 +109,7 @@ def page(items: list[Any], request: Request) -> dict[str, Any]:
 
 def catalog_page(provider: str, declarations: Sequence[ModelRegistration], request: Request) -> dict[str, Any]:
     ranks = model_ranks()
-    items = [{**model.model_dump(), "rank": ranks.get((provider, model.model_name), 500)} for model in declarations]
+    items = [{**model.model_dump(by_alias=True), "rank": ranks.get((provider, model.model_name), 500)} for model in declarations]
     return page(sorted(items, key=lambda item: (-item["rank"], item["model_name"])), request)
 
 
@@ -145,7 +145,7 @@ async def inventory_read(db: AsyncSession, owner: str | None, *, instance_id: st
         yield
         if repaired:
             await db.commit()
-    except SQLAlchemyError:
+    except (SQLAlchemyError, service.InvalidModelCapabilities):
         await db.rollback()
         raise failure(500, "Model inventory operation failed") from None
 
@@ -445,9 +445,7 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
     ranks = model_ranks()
     owner_name = await model_owner_name(db, user.id, user.id)
     async with inventory_read(db, user.id, instance_id=instance.id):
-        return page(
-            [listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id and row[0].model_type], request
-        )
+        return page([listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
 
 
 @router.put("/providers/{provider_name}/instances/{instance_name}/models")
@@ -458,10 +456,10 @@ async def update_instance_models(
 
 
 @router.post("/providers/{provider_name}/instances/{instance_name}/models")
-async def add_model(provider_name: str, instance_name: str, body: InstanceModelInput, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def add_model(provider_name: str, instance_name: str, body: AddModelInput, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     async def operation() -> dict[str, Any]:
         owner_name = await model_owner_name(db, user.id, user.id)
-        item = await service.add_model(db, user.id, provider_name, instance_name, body.registration(), extra=body.extra)
+        item = await service.add_model(db, user.id, provider_name, instance_name, body)
         return listed_model(item, user.id, owner_name, model_ranks())
 
     return await write(db, operation)
@@ -481,6 +479,7 @@ async def patch_model(
         if row is None:
             raise LookupError("Model not found")
         model, _, provider = row
+        service.validate_options(provider.provider_name, body.model_type or model.model_types, body.extra or {})
         if body.model_type is not None:
             service.validate_video_model(provider.provider_name, model.model_name, body.model_type)
         if body.status is not None:
@@ -493,6 +492,8 @@ async def patch_model(
         if body.max_tokens is not None or body.extra:
             metadata = dict(model.extra)
             if body.extra:
+                if provider.provider_name == "SoMark" and any(metadata.get(key) != value for key, value in body.extra.items()):
+                    metadata["verify"] = "unknown"
                 metadata.update(body.extra.items())
             if body.max_tokens is not None:
                 metadata["max_tokens"] = body.max_tokens
@@ -621,5 +622,5 @@ async def models(request: Request, db: AsyncSession = Depends(get_async_db), use
     # Shared inventories are strictly read-only. Rows without any known
     # capability are not valid selections, but stay available for correction.
     async with inventory_read(db, user.id if owner == user.id else None):
-        items = [listed_model(service.model_projection(*row), owner, owner_name, ranks) for row in await service.models_for_owner(db, owner) if row[0].model_type]
+        items = [listed_model(service.model_projection(*row), owner, owner_name, ranks) for row in await service.models_for_owner(db, owner)]
         return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)

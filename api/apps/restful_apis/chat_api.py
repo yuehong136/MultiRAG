@@ -20,7 +20,8 @@ from copy import deepcopy
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal, Self
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
@@ -51,9 +52,10 @@ from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
-from api.utils.tenant_utils import chat_model_type, ensure_tenant_model_id_for_params
+from api.utils.search_generation import search_generation
+from api.utils.tenant_utils import chat_model_type
 from common.constants import LLMType, RetCode, StatusEnum
 from common.misc_utils import get_uuid
 from core.prompts.generator import chunks_format
@@ -68,6 +70,20 @@ class _ChatRoute(GenerationValidationRoute):
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
         handler = super().get_route_handler()
+        if self.path.endswith(("/chats/{chat_id}/sessions", "/chats/{chat_id}/sessions/{session_id}")) and self.methods.intersection({"POST", "PATCH", "DELETE"}):
+
+            async def session_body(request: Request) -> Response:
+                if (await request.body()).strip() == b"null":
+                    return _error("Session request must be an object", RetCode.ARGUMENT_ERROR)
+                try:
+                    return await handler(request)
+                except RequestValidationError as exc:
+                    if any(item["type"] == "json_invalid" for item in exc.errors()):
+                        return _error("Malformed JSON syntax: Missing commas/brackets or invalid encoding", RetCode.ARGUMENT_ERROR)
+                    raise
+
+            return session_body
+
         multipart = self.path.endswith("/chat/audio/transcription")
         if not multipart and not self.path.endswith("/chat/audio/speech"):
             return handler
@@ -195,8 +211,10 @@ class SessionCompletionRequest(GenerationParameters):
     session_id: str | None = None
     conversation_id: str | None = None
     pass_all_history_messages: StrictBool = False
-    store_history_messages: StrictBool = Field(True, description="Set false for temporary comparisons with complete client history and no saved session.")
-    thinking: StrictBool | None = None
+    store_history_messages: StrictBool = Field(True, description="Omit to save history. Temporary comparisons require false and a complete messages array.")
+    thinking: Literal["enabled", "disabled", "default"] = Field(
+        "default", description="Override model thinking for this turn. Omit to inherit the chat setting. An explicit default disables thinking."
+    )
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
@@ -223,16 +241,17 @@ class SessionCompletionRequest(GenerationParameters):
         if "messages" in self.model_fields_set:
             if not self.messages:
                 raise ValueError("`messages` must be a non-empty list.")
-        elif self.question is None:
-            raise ValueError("Either `messages` or `question` is required.")
         if self.session_id and self.conversation_id and self.session_id != self.conversation_id:
             raise ValueError("`session_id` and `conversation_id` must identify the same session.")
+        if {"enable_think", "enable_thinking"}.intersection(self.model_extra or {}):
+            raise ValueError("Use thinking with enabled, disabled or default.")
         if "pass_all_history" in (self.model_extra or {}):
             raise ValueError("Use `pass_all_history_messages`.")
         if "store_history" in (self.model_extra or {}):
             raise ValueError("Use `store_history_messages`.")
-        if not self.store_history_messages and (self.session_id or self.conversation_id or not self.pass_all_history_messages):
-            raise ValueError("Temporary chats require full history and no session ID.")
+        if "store_history_messages" in self.model_fields_set:
+            if self.store_history_messages or "pass_all_history_messages" in self.model_fields_set or self.session_id or self.conversation_id or not self.messages:
+                raise ValueError("Use store_history_messages=false with messages and no session or history override.")
         for message in self.messages or []:
             if not isinstance(message.get("role"), str) or message["role"] not in {"system", "user", "assistant"} or not isinstance(message.get("content"), str):
                 raise ValueError("Every message must have a supported role and string content.")
@@ -475,20 +494,32 @@ def _normalize_search_mode_field(req: dict[str, Any]) -> str | None:
     return None
 
 
-def _validate_llm_id(db: Session, tenant_id: str, llm_id: str | None, llm_setting: dict[str, Any] | None) -> str | None:
-    if not llm_id:
-        return None
-    if TenantLLMService.get_api_key(db, tenant_id, llm_id, chat_model_type(llm_setting)):
-        return None
-    return f"`llm_id` {llm_id} doesn't exist"
-
-
-def _validate_rerank_id(db: Session, tenant_id: str, rerank_id: str | None) -> str | None:
-    if not rerank_id:
-        return None
-    if TenantLLMService.get_api_key(db, tenant_id, rerank_id, "rerank"):
-        return None
-    return f"`rerank_id` {rerank_id} doesn't exist"
+def _bind_chat_models(db: Session, tenant_id: str, req: dict[str, Any], current: dict[str, Any] | None = None) -> str | None:
+    """Bind only submitted references, using the effective settings after a PATCH."""
+    previous = (current or {}).get("llm_setting")
+    capability = chat_model_type(req.get("llm_setting", previous))
+    for field, kind in (("llm_id", capability), ("rerank_id", LLMType.RERANK)):
+        column = f"tenant_{field}"
+        req.pop(column, None)
+        if field not in req:
+            # A capability change cannot turn the saved model into a vision model.
+            if field == "llm_id" and current and capability != chat_model_type(previous):
+                existing = current.get(field)
+                if existing and not TenantLLMService.get_api_key(db, tenant_id, existing, kind):
+                    return f"`{field}` does not support the selected model type"
+            continue
+        reference = req[field]
+        if reference is None or reference == "":
+            req[field] = ""
+            req[column] = None
+            continue
+        if not isinstance(reference, str):
+            return f"`{field}` should be a string"
+        model = TenantLLMService.get_api_key(db, tenant_id, reference, kind)
+        if not model:
+            return f"`{field}` {reference} doesn't exist"
+        req[column] = model.id
+    return None
 
 
 def _validate_dataset_ids(db: Session, tenant_id: str, dataset_ids: list[str] | None) -> list[str] | str:
@@ -578,10 +609,8 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if err := _normalize_search_mode_field(req):
         return False, err
 
-    if not req.get("llm_id"):
+    if req.get("llm_id") in (None, ""):
         req["llm_id"] = tenant.tenant_llm_id or ""
-    if err := _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting")):
-        return False, err
 
     req.setdefault("description", "A helpful Assistant")
     req.setdefault("icon", "")
@@ -593,10 +622,8 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     req.setdefault("vector_similarity_weight", 0.3)
     req.setdefault("do_refer", "1")
 
-    if req.get("rerank_id"):
-        err = _validate_rerank_id(db, tenant_id, req.get("rerank_id"))
-        if err:
-            return False, err
+    if err := _bind_chat_models(db, tenant_id, req):
+        return False, err
 
     if "prompt_config" in req and not isinstance(req["prompt_config"], dict):
         return False, "`prompt_config` should be an object"
@@ -609,7 +636,6 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if DialogService.name_conflicts(db, tenant_id, req["name"]):
         return False, "duplicated chat name in creating chat"
 
-    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     req = _filter_persisted(req)
     req["id"] = get_uuid()
     req["tenant_id"] = tenant_id
@@ -675,15 +701,6 @@ def _prepare_update_payload(
             return False, "`llm_setting` should be an object"
     if err := _normalize_search_mode_field(req):
         return False, err
-    if "llm_id" in req:
-        err = _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting"))
-        if err:
-            return False, err
-
-    if "rerank_id" in req:
-        err = _validate_rerank_id(db, tenant_id, req.get("rerank_id"))
-        if err:
-            return False, err
 
     if "prompt_config" in req:
         if not isinstance(req["prompt_config"], dict):
@@ -705,7 +722,8 @@ def _prepare_update_payload(
     if "name" in req and req["name"] != current.get("name") and DialogService.name_conflicts(db, tenant_id, req["name"], exclude_id=chat_id):
         return False, "duplicated chat name"
 
-    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
+    if err := _bind_chat_models(db, tenant_id, req, current):
+        return False, err
     return True, _filter_persisted(req)
 
 
@@ -779,13 +797,13 @@ async def create_chat(
     return await db.run_sync(_create)  # TODO(async-phase4)
 
 
-@router.get("/chats", summary="List chats", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/chats", summary="List chats", dependencies=[Depends(parse_pagination)])
 async def list_chats(
     id: str | None = Query(None, description="Chat ID filter"),
     name: str | None = Query(None, description="Chat name filter"),
     keywords: str | None = Query("", description="Keyword filter"),
-    page: int = Query(0, description="Page number; 0 disables pagination"),
-    page_size: int = Query(0, description="Items per page; 0 disables pagination", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     owner_ids: list[str] | None = Query(None, description="Filter active member tenant IDs; omitted selects all authorized tenants"),
@@ -793,6 +811,8 @@ async def list_chats(
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(async_current_user),
 ) -> Response:
+    if orderby not in {"create_time", "update_time", "name"}:
+        return _error(f"invalid orderby field: {orderby}", RetCode.ARGUMENT_ERROR)
     try:
         owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids if owner_ids is not None else owner_id)
     except PermissionError as exc:
@@ -1203,8 +1223,9 @@ async def recommendation(
         chat_id = search_config.get("chat_id", "")
         if chat_id != "" and parse_model_id(chat_id) is None:
             return _error("Invalid search model reference.")
-        gen_conf = search_config.get("llm_setting", {"temperature": 0.9})
-        if not isinstance(gen_conf, dict):
+        try:
+            gen_conf = search_generation(search_config)
+        except ValueError:
             return _error("Invalid search generation configuration.")
         if chat_id:
             chat_config = await db.run_sync(lambda s: get_model_config_by_type_and_name(s, model_tenant_id, LLMType.CHAT.value, chat_id))  # TODO(async-phase4)
@@ -1271,28 +1292,28 @@ async def create_session(
     return await db.run_sync(_create)  # TODO(async-phase4)
 
 
-@router.get("/chats/{chat_id}/sessions", summary="List chat sessions", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/chats/{chat_id}/sessions", summary="List chat sessions", dependencies=[Depends(parse_pagination)])
 async def list_sessions(
     chat_id: str,
     id: str | None = Query(None, description="Session ID filter"),
     name: str | None = Query(None, description="Session name filter"),
-    page: int = Query(1, description="Page number"),
-    page_size: int = Query(30, description="Items per page; 0 disables pagination", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     user_id: str | None = Query(None, description="Session user ID filter"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ):
+    if orderby not in {"create_time", "update_time", "name"}:
+        return _error(f"invalid orderby field: {orderby}", RetCode.ARGUMENT_ERROR)
+
     def _list(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
             return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
         try:
-            items_per_page = int(page_size)
-            sessions = ConversationService.get_list(s, chat_id, int(page), items_per_page, orderby, desc, id, name, user_id)
-            if items_per_page == 0 and not sessions:
-                return get_result(data=[])
+            sessions = ConversationService.get_list(s, chat_id, page, page_size, orderby, desc, id, name, user_id)
             return get_result(data=[build_session_response(session) for session in sessions])
         except Exception as e:
             logger.exception(e)
@@ -1339,7 +1360,7 @@ async def get_session(
 async def update_session(
     chat_id: str,
     session_id: str,
-    request: UpdateSessionRequest,
+    request: UpdateSessionRequest = Body(default_factory=UpdateSessionRequest),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
@@ -1349,8 +1370,6 @@ async def update_session(
 
         try:
             req = request.model_dump(exclude_unset=True)
-            if not req:
-                return _error("request body cannot be empty", RetCode.ARGUMENT_ERROR)
             if not ConversationService.query(s, id=session_id, dialog_id=chat_id):
                 return _error("session not found")
             if "message" in req or "messages" in req:
@@ -1371,7 +1390,7 @@ async def update_session(
                 req["name"] = name.strip()[:255]
 
             update_fields = {k: v for k, v in req.items() if k not in {"id", "dialog_id", "chat_id", "user_id"}}
-            if not ConversationService.update_by_id(s, session_id, update_fields):
+            if update_fields and not ConversationService.update_by_id(s, session_id, update_fields):
                 return _error("session not found")
             conv = ConversationService.get_by_id(s, session_id)
             if not conv:
@@ -1388,7 +1407,7 @@ async def update_session(
 async def delete_sessions(
     raw_request: Request,
     chat_id: str,
-    request: DeleteSessionsRequest,
+    request: DeleteSessionsRequest = Body(default_factory=DeleteSessionsRequest),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
     user: Principal = Depends(async_current_user),
@@ -1396,8 +1415,8 @@ async def delete_sessions(
     if not await db.run_sync(lambda s: _owned_chat_exists(s, tenant_id, chat_id)):  # TODO(async-phase4)
         return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
-    pairs = json.loads(await raw_request.body(), object_pairs_hook=list)
-    if len(pairs) != len(request.model_fields_set):
+    pairs = json.loads(await raw_request.body() or b"{}", object_pairs_hook=list)
+    if not isinstance(pairs, list) or len(pairs) != len(request.model_fields_set):
         return JSONResponse(status_code=400, content={"code": 400, "message": "Duplicate selector"})
 
     try:
@@ -1547,7 +1566,7 @@ async def session_completion(
     - 有 chat_id 无 session_id:默认自动创建会话。临时对比需完整传入历史及 store_history_messages=false，不写入会话;
     - 两者齐全:在既有会话上补全;
     - 仅有 session_id:参数错误。
-    - 默认追加最新 user 消息;显式 pass_all_history_messages 使用提交的分支历史。
+    - 普通会话默认追加最新 user 消息，显式 pass_all_history_messages 使用提交的分支历史。临时对比不传此字段。
     - doc_ids 只限定本次提问的检索范围，随该条 user 消息保存。
     """
     req = request.model_dump(exclude_unset=True)
@@ -1555,6 +1574,8 @@ async def session_completion(
     question = req.pop("question", None)
     files = req.pop("files", None)
     if raw_messages is None:
+        if question is None:
+            return _error("Either `messages` or `question` is required.", RetCode.ARGUMENT_ERROR)
         raw_messages = [{"role": "user", "content": question}]
     # A client may branch the conversation but cannot declare server-generated attachments.
     for message in raw_messages:
@@ -1585,7 +1606,7 @@ async def session_completion(
 
     chat_model_config = pop_generation_config(req)
     if (thinking := req.pop("thinking", None)) is not None:
-        chat_model_config["thinking"] = "enabled" if thinking else "disabled"
+        chat_model_config["thinking"] = "disabled" if thinking == "default" else thinking
 
     if session_id and not chat_id:
         return _error("`chat_id` is required when `session_id` is provided")
@@ -1618,7 +1639,7 @@ async def session_completion(
             for message in raw_messages:
                 if message.get("files"):
                     message["files"] = await FileService.resolve_runtime_uploads(tenant_id, [file["id"] for file in message["files"]])
-            if pass_all_history_messages:
+            if not store_history or pass_all_history_messages:
                 old_answers = [message for message in _model_messages(conv.message or []) if message["role"] == "assistant"]
                 known_references = {message["id"]: reference for message, reference in zip(old_answers, conv.reference or [], strict=False) if message.get("id")}
                 conv.reference = [deepcopy(known_references.get(message.get("id"), {"chunks": [], "doc_aggs": []})) for message in messages if message["role"] == "assistant"]
@@ -1660,6 +1681,11 @@ async def session_completion(
             default_model = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, dialog.tenant_id, LLMType.CHAT.value))  # TODO(async-phase4)
             dialog.llm_id = dialog.tenant_llm_id = default_model["id"]
         merge_generation_config(dialog, chat_model_config)
+        # merge_generation_config makes a request-local copy of saved settings.
+        # Keep existing native options intact when no override was supplied.
+        mode = dialog.llm_setting.get("thinking")
+        if mode is None or mode == "default" or isinstance(mode, bool):
+            dialog.llm_setting["thinking"] = "enabled" if mode is True else "disabled"
         req["session_id"] = session_id or None
         req["trace_user_id"] = tenant_id
 

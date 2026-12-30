@@ -21,8 +21,24 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, actor string,
 	if err != nil || len(ids) == 0 {
 		return coresvc.ErrLinkArgument
 	}
-	if _, err = linkIDs(req.KBIDs); err != nil || (mode != "replace" && mode != "add") {
+	targets, err := linkIDs(req.KBIDs)
+	if err != nil || (mode != "replace" && mode != "add") || (mode == "add" && len(req.RemoveKBIDs) != 0) {
 		return coresvc.ErrLinkArgument
+	}
+	removed := map[string]bool{}
+	if req.RemoveKBIDs != nil {
+		ids, err := linkIDs(req.RemoveKBIDs)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			removed[id] = true
+		}
+		for _, id := range targets {
+			if removed[id] {
+				return coresvc.ErrLinkArgument
+			}
+		}
 	}
 	if actor == "" {
 		return coresvc.ErrLinkUnavailable
@@ -80,6 +96,6 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, actor string,
 			copy.db = session
 			owned.deletion = &copy
 		}
-		return owned.linkToDatasets(ctx, actor, req, mode, leaves)
+		return owned.linkToDatasets(ctx, actor, ids, leaves, targets, removed, mode == "replace" && req.RemoveKBIDs == nil)
 	})
 }

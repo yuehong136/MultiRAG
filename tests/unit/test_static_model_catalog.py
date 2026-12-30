@@ -94,14 +94,14 @@ def test_rows_join_provider_spellings_and_take_shared_specs(client: TestClient, 
         "name": "glm-9",
         "alias": ["zai-org/GLM-9"],
         "model_types": ["image2text", "chat"],
-        "max_tokens": 300,
-        "max_completion_tokens": 64,
+        "context_length": 300,
+        "max_output": 64,
         "thinking": {"default_value": True, "clear_thinking": False},
         "is_tools": True,
         "providers": [
-            {"provider_name": "SILICONFLOW", "region": "cn", "model_name": "zai-org/GLM-9", "model_types": ["image2text"], "max_tokens": 200, "is_tools": True},
-            {"provider_name": "SILICONFLOW", "region": "intl", "model_name": "zai-org/glm-9", "model_types": ["chat"], "max_tokens": 300, "is_tools": False},
-            {"provider_name": "Low", "region": "", "model_name": "glm-9", "model_types": ["chat"], "max_tokens": 100, "is_tools": False},
+            {"provider_name": "SILICONFLOW", "region": "cn", "model_name": "zai-org/GLM-9", "model_types": ["image2text"], "context_length": 200, "is_tools": True},
+            {"provider_name": "SILICONFLOW", "region": "intl", "model_name": "zai-org/glm-9", "model_types": ["chat"], "context_length": 300, "is_tools": False},
+            {"provider_name": "Low", "region": "", "model_name": "glm-9", "model_types": ["chat"], "context_length": 100, "is_tools": False},
         ],
     }
     for name in ("ZAI-ORG/glm-9", "glm-9"):
@@ -120,7 +120,7 @@ def test_paging_and_escaped_spellings(client: TestClient, fixture_catalog: Path,
     assert response.json()["total"] == 3 and [row["name"] for row in rows] == ["模型A", "B"]
     assert "%2F" in detail(spelling) and "+" in detail(spelling)
     row = client.get(detail(spelling)).json()["data"]
-    assert row["alias"] == [spelling] and row["max_tokens"] == 0 and row == rows[0]
+    assert row["alias"] == [spelling] and row["context_length"] == 0 and row == rows[0]
     changed = static_model_catalog.get_model_by_name_or_alias("模型A")
     assert changed is not None
     changed["alias"].clear()
@@ -172,7 +172,7 @@ def test_public_provider_route_never_falls_back_across_scopes(client: TestClient
         assert response.status_code == 200 and "not-public" not in response.text
         row = response.json()["data"]
         assert row["name"] == "org/model" and row["provider_name"] == provider
-        assert row["max_tokens"] == limit == client.get(path + query).json()["data"]["items"][0]["max_tokens"]
+        assert row["context_length"] == limit == client.get(path + query).json()["data"]["items"][0]["context_length"]
     for hidden in ("FastEmbed", "siliconflow_intl", "missing"):
         assert client.get(f"/api/v1/providers/{hidden}/models/org/model").status_code == 404
     assert client.get("/api/v1/providers/A/models/zzkj-think").status_code == 404
@@ -194,13 +194,14 @@ def test_explicit_qwen_specs_and_zhipu_tool_presets(client: TestClient) -> None:
     for spec in public_specs:
         row = published[spec["name"]]
         assert row["providers"] == [] and row["alias"] == spec["alias"] and row["model_types"] == spec["model_types"]
-        assert row.get("max_tokens") == spec.get("max_tokens")
+        assert row.get("context_length") == spec.get("max_tokens")
         assert "public_spec" not in row and "api_key" not in row
     for alias in ("qwen3.5-ocr", "qwen-turbo-0919", "qwen-1.8b-chat", "qwen3.5-plus-2026-04-20"):
         assert alias in client.get(detail(alias.upper())).json()["data"]["alias"]
     presets = {model.model_name: model for model in model_provider_service.public_catalog("ZHIPU-AI")}
     tools = [entry for entry in json.loads(Path("configs/models/zhipu-ai.json").read_text())["models"] if entry.get("tools", {}).get("support")]
-    assert len(tools) == 22
+    assert len(tools) == 24
+    assert {"glm-5.1", "glm-5.2"} <= {entry["name"] for entry in tools}
     for spec in tools:
         assert presets[spec["name"]].is_tools is True
     assert not presets["embedding-3"].is_tools and "qwen3.5-ocr" not in presets
@@ -213,3 +214,36 @@ def test_ocr_specs_keep_registered_names_without_aliasing_different_versions() -
     assert specs["pp-ocrv5"].name == "paddleocr/pp-ocrv5"
     assert specs["pp-structurev3"].name == "paddleocr/pp-structurev3"
     assert specs["paddleocr-vl"].name == "paddlepaddle/paddleocr-vl"
+
+
+def test_internal_aliases_without_capabilities_do_not_create_public_models(client: TestClient, fixture_catalog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [factory("A", 1, ("callable", "chat", 8, False))])
+    spec = {"name": "reserved", "alias": ["callable"], "max_chars": 42, "model_types": []}
+    fixture_catalog.write_text(json.dumps([spec, {"name": "hidden", "model_types": []}]))
+    row = client.get(detail("callable")).json()["data"]
+    assert row["max_chars"] == 42 and row["model_types"] == ["chat"]
+    assert client.get(detail("hidden")).status_code == 404
+    static_model_catalog._load_specs.cache_clear()
+    fixture_catalog.write_text(json.dumps([{**spec, "public_spec": True}]))
+    assert client.get(CATALOG).status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("provider", "name", "window", "output"),
+    [
+        ("Anthropic", "claude-sonnet-4-5-20250929", 200000, 64000),
+        ("GiteeAI", "qwen3-8b", 131072, 32768),
+        ("DeepSeek", "deepseek-v4-flash", 1048576, 393216),
+        ("DeepSeek", "deepseek-v4-pro", 1048576, 393216),
+        ("DeepSeek", "deepseek-v4-flash-vision-exp", 1048576, 393216),
+        ("Moonshot", "kimi-k3", 1000000, 131072),
+        ("ZHIPU-AI", "glm-5.2", 1000000, 128000),
+        ("PPIO", "deepseek/deepseek-v4-pro", 1048576, 393216),
+    ],
+)
+def test_static_limits_are_provider_specific(client: TestClient, provider: str, name: str, window: int, output: int) -> None:
+    row = client.get(detail(name)).json()["data"]
+    (offer,) = (item for item in row["providers"] if item["provider_name"] == provider and item["model_name"] == name)
+    assert (offer["context_length"], offer["max_output"]) == (window, output)
+    assert not {"content_length", "max_tokens", "max_completion_tokens"}.intersection(row)
+    assert not {"content_length", "max_tokens", "max_completion_tokens"}.intersection(offer)

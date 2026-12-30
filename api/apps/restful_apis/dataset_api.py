@@ -16,19 +16,18 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.apps.services import dataset_api_service, dataset_embedding_service, dataset_search_service, ingestion_task_service
-from api.db.db_models import Knowledgebase, get_async_db
+from api.db.db_models import get_async_db
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result, model_error_response
-from api.utils.builtin_pipelines import builtin_parser_error, is_builtin_parser
 from api.utils.dataset_search import SearchDatasetRequest, SearchDatasetsRequest
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
-from api.utils.validation_utils import CreateDatasetReq, ParserConfig, validate_partial_parser_config
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
+from api.utils.validation_utils import CreateDatasetReq, ParserConfig, dataset_list_ids, validate_partial_parser_config
 from common.constants import RetCode
 from common.exceptions import ModelException
 from common.metadata_config import MetadataConfig
@@ -38,17 +37,6 @@ logger = logging.getLogger(__name__)
 
 
 # ==================== Pydantic Models (V2 风格) ====================
-
-
-def validate_dataset_extension_identity(value: dict[str, Any]) -> dict[str, Any]:
-    if value.keys() & {"id", "tenant_id", "created_by", "status"}:
-        raise ValueError("Dataset identity and ownership fields cannot be supplied through ext")
-    if "parser_id" in value and "chunk_method" in value:
-        raise ValueError("Supply only one parser field in ext")
-    for key in ("parser_id", "chunk_method"):
-        if key in value and not is_builtin_parser(value[key]):
-            raise ValueError(builtin_parser_error())
-    return value
 
 
 class DatasetParserConfig(ParserConfig):
@@ -61,14 +49,9 @@ class CreateDatasetRequest(CreateDatasetReq):
 
     @model_validator(mode="after")
     def validate_component_parameters(self) -> CreateDatasetRequest:
-        if self.parser_config and self.parser_config.model_extra and not (self.pipeline_id or self.ext.get("pipeline_id")):
+        if self.parser_config and self.parser_config.model_extra and not self.pipeline_id:
             raise ValueError("Component parameters require a dataset pipeline")
         return self
-
-    @field_validator("ext")
-    @classmethod
-    def validate_extension_identity(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return validate_dataset_extension_identity(value)
 
 
 class UpdateDatasetRequest(BaseModel):
@@ -81,13 +64,20 @@ class UpdateDatasetRequest(BaseModel):
     permission: str | None = None
     chunk_method: str | None = None
     pagerank: int | None = Field(default=None, ge=0, le=100)
-    language: str | None = None
+    language: str | None = Field(default=None, max_length=32)
+    similarity_threshold: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    vector_similarity_weight: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     connectors: list[dict] | None = None
     pipeline_id: str | None = None
     parser_config: dict[str, Any] | None = None
     auto_metadata_config: MetadataConfig | None = None
-    # ext：承接前端塞进来的旧 web 扩展参数
-    ext: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("similarity_threshold", "vector_similarity_weight")
+    @classmethod
+    def validate_weight(cls, value: float | None) -> float:
+        if value is None:
+            raise ValueError("Expected a number between 0 and 1")
+        return value
 
     @field_validator("name", "avatar", "description", "embedding_model", "permission", "chunk_method")
     @classmethod
@@ -106,22 +96,7 @@ class UpdateDatasetRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_parser_patch(self) -> UpdateDatasetRequest:
-        validate_dataset_extension_identity(self.ext)
-        # Validate only an explicitly patched scope; retain unknown fields and
-        # avoid filling parser defaults into a partial update.
         validate_partial_parser_config(self.parser_config)
-        if "parser_config" in self.ext:
-            config = self.ext["parser_config"]
-            if config is not None and not isinstance(config, dict):
-                raise ValueError("parser_config must be a JSON object")
-            validate_partial_parser_config(config)
-        # Legacy Web extension values become effective service fields too.
-        aliases = {"embd_id": "embedding_model", "parser_id": "chunk_method"}
-        fields = {
-            aliases.get(key, key): value for key, value in self.ext.items() if aliases.get(key, key) in {"name", "avatar", "description", "embedding_model", "permission", "chunk_method", "pagerank"}
-        }
-        if fields:
-            UpdateDatasetRequest.model_validate(fields)
         return self
 
 
@@ -288,12 +263,14 @@ async def check_embedding(
         return get_error_data_result(retmsg="Embedding comparison failed.")
 
 
-@router.get("/datasets", summary="获取数据集列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/datasets", summary="获取数据集列表", dependencies=[Depends(parse_pagination)])
 async def list_datasets(
+    request: Request,
     id: str | None = Query(None, description="数据集ID过滤"),
+    ids: list[str] | None = Query(None, description="数据集 ID 列表，支持重复参数或逗号分隔，与 id 互斥"),
     name: str | None = Query(None, description="数据集名称过滤"),
-    page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(30, description="每页数量", ge=1, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     keywords: str | None = Query(None, description="按名称模糊搜索"),
@@ -304,13 +281,26 @@ async def list_datasets(
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
+    allowed = {"id", "ids", "name", "page", "page_size", "orderby", "desc", "keywords", "parser_id", "owner_ids", "type", "include_parsing_status"}
+    for key in request.query_params:
+        if key not in allowed:
+            return get_error_data_result(retcode=RetCode.ARGUMENT_ERROR, retmsg=f"Extra inputs are not permitted: {key}")
+        if key not in {"ids", "owner_ids"} and len(request.query_params.getlist(key)) != 1:
+            return get_error_data_result(retcode=RetCode.ARGUMENT_ERROR, retmsg=f"{key} must be supplied only once")
     try:
-        if id:
+        if ids is not None:
+            if id is not None or request_type == "filter":
+                raise ValueError("ids cannot be combined with id or type=filter")
+            ids = dataset_list_ids(ids)
+        if id is not None:
+            if not id.strip():
+                raise ValueError("Dataset id cannot be empty")
             id = _dataset_id(id)
     except ValueError as exc:
         return get_error_data_result(retmsg=str(exc))
     args = {
         "id": id,
+        "ids": ids,
         "name": name,
         "page": page,
         "page_size": page_size,
@@ -321,7 +311,7 @@ async def list_datasets(
         "owner_ids": owner_ids,
         "include_parsing_status": include_parsing_status,
     }
-    if orderby not in Knowledgebase.__table__.columns:
+    if orderby not in {"create_time", "update_time"}:
         return get_error_data_result(retmsg="Invalid dataset ordering field")
     try:
         if request_type == "filter":
@@ -480,11 +470,11 @@ async def get_ingestion_summary(
         return get_error_data_result(retmsg="Internal server error")
 
 
-@router.get("/datasets/{dataset_id}/ingestions", summary="列出数据集摄取日志", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/datasets/{dataset_id}/ingestions", summary="列出数据集摄取日志", dependencies=[Depends(parse_pagination)])
 async def list_ingestion_logs(
     dataset_id: str,
-    page: int = Query(0, ge=0, description="页码"),
-    page_size: int = Query(0, description="每页数量", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     operation_status: list[str] | None = Query(None, description="按操作状态过滤，可重复"),

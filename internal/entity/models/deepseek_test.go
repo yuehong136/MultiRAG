@@ -152,6 +152,9 @@ func TestDeepSeekChatWithMessagesForwardsToolHistory(t *testing.T) {
 		t.Fatalf("messages=%#v, want 2 messages", requestBody["messages"])
 	}
 	assistant, _ := messages[0].(map[string]interface{})
+	if content, ok := assistant["content"]; !ok || content != nil {
+		t.Fatalf("assistant tool history must contain content: null, got %#v", assistant)
+	}
 	if _, ok := assistant["tool_calls"].([]interface{}); !ok {
 		t.Fatalf("assistant tool_calls missing: %#v", assistant)
 	}

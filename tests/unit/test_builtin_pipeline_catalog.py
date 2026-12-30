@@ -8,7 +8,8 @@ from pydantic import ValidationError
 from api.apps.restful_apis.dataset_api import CreateDatasetRequest, UpdateDatasetRequest
 from api.utils import builtin_pipelines
 from api.utils.api_utils import get_parser_config
-from api.utils.validation_utils import UpdateDocumentReq
+from api.utils.document_parser_mode import resolve_parser_mode
+from api.utils.document_update_contract import DocumentUpdatePatch
 
 
 def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
@@ -42,11 +43,14 @@ def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
     for parser_id in [*expected, "naive"]:
         assert CreateDatasetRequest(name="test", chunk_method=parser_id).chunk_method == parser_id
         assert UpdateDatasetRequest(chunk_method=parser_id).chunk_method == parser_id
-        assert UpdateDocumentReq(chunk_method=parser_id).chunk_method == parser_id
+        patch = DocumentUpdatePatch(chunk_method=parser_id)
+        assert resolve_parser_mode(parser_id, None, chunk_method=patch.chunk_method).parser_id == parser_id
         assert get_parser_config(parser_id, None)["table_context_size"] == 0
     assert get_parser_config("general", None) == get_parser_config("naive", None)
     for parser_id in ["", "invalid", "NAIVE", "knowledge_graph", "../manual"]:
-        for request in [CreateDatasetRequest, UpdateDatasetRequest, UpdateDocumentReq]:
+        with pytest.raises(ValueError, match="chunk_method"):
+            resolve_parser_mode("naive", None, chunk_method=DocumentUpdatePatch(chunk_method=parser_id).chunk_method)
+        for request in [CreateDatasetRequest, UpdateDatasetRequest]:
             with pytest.raises(ValidationError):
                 request(name="test", chunk_method=parser_id)
     first = builtin_pipelines.list_builtin_pipelines()
@@ -87,8 +91,10 @@ def test_retired_parser_is_absent_on_every_engine(client: Any, monkeypatch: pyte
 
 @pytest.mark.parametrize("request_type", [CreateDatasetRequest, UpdateDatasetRequest])
 def test_ambiguous_extension_cannot_override_parser(request_type: type[CreateDatasetRequest] | type[UpdateDatasetRequest]) -> None:
-    with pytest.raises(ValidationError, match="only one parser"):
-        request_type(name="test", ext={"parser_id": "general", "chunk_method": "manual"})
+    for ext in ({"parser_id": "general"}, {"parser_id": "general", "chunk_method": "manual"}):
+        with pytest.raises(ValidationError) as exc:
+            request_type(name="test", chunk_method="naive", ext=ext)
+        assert [(error["loc"], error["type"]) for error in exc.value.errors()] == [(("ext",), "extra_forbidden")]
 
 
 @pytest.mark.parametrize("name", ["notes.txt", "paper.PDF", "book.docx", "inventory.xlsx", "faq.md"])

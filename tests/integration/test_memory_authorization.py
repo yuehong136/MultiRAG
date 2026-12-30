@@ -380,7 +380,11 @@ def test_team_permission_change_requires_the_memory_owner(memory_api: dict[str, 
         denied = request(env, "PUT", path, json={"permissions": "me", "name": "forbidden", "llm_id": env["model_ids"]["member-chat"]})
         assert denied["retcode"] == RetCode.FORBIDDEN and denied["data"] is False
         assert snapshot(env) == before
-        assert request(env, "PUT", path, json={"permissions": "team", "description": role})["retcode"] == 0
+        for invalid in ("", "  ", "unknown", None):
+            invalid_result = request(env, "PUT", path, json={"permissions": invalid, "description": "forbidden"})
+            assert invalid_result["retcode"] == RetCode.ARGUMENT_ERROR
+        assert snapshot(env) == before
+        assert request(env, "PUT", path, json={"permissions": " TEAM ", "description": role})["retcode"] == 0
         with Session(env["engine"]) as db:
             row = db.get(Memory, mid)
             assert (row.permissions, row.description, row.tenant_id) == ("team", role, owner)
@@ -400,7 +404,9 @@ def test_team_permission_change_requires_the_memory_owner(memory_api: dict[str, 
 
     renamed = request(env, "PUT", path, json={"name": "private"})
     assert renamed["retcode"] == 0 and renamed["data"]["name"] == "private(1)"
-    assert request(env, "PUT", path, json={"permissions": "me"}, actor=0)["retcode"] == 0
+    assert request(env, "PUT", path, json={"permissions": " Me "}, actor=0)["retcode"] == 0
+    with Session(env["engine"]) as reader:
+        assert reader.get(Memory, mid).permissions == "me"
     before = snapshot(env)
     assert request(env, "PUT", path, json={"description": "forbidden"})["retcode"] == RetCode.NOT_FOUND
     assert snapshot(env) == before
@@ -496,12 +502,33 @@ def test_create_binds_actor_and_config_models_bind_owner(memory_api: dict[str, A
         assert row.tenant_llm_id == env["model_ids"]["member-chat"]
     team = env["memories"]["team"]
     before = snapshot(env)
-    for new_config in [{"tenant_llm_id": env["model_ids"]["foreign-chat"]}, {"tenant_embd_id": env["model_ids"]["foreign-embedding"]}, {"llm_id": "f" * 32}]:
+    for new_config in [
+        {"tenant_llm_id": env["model_ids"]["foreign-chat"]},
+        {"tenant_embd_id": env["model_ids"]["foreign-embedding"]},
+        {"llm_id": "f" * 32},
+        {"embd_id": env["model_ids"]["member-embedding"], "permissions": "TEAM", "name": "must not persist"},
+    ]:
         assert request(env, "PUT", f"/memories/{team}", json=new_config)["retcode"] != 0
         assert snapshot(env) == before
-    assert request(env, "PUT", f"/memories/{team}", json={"llm_id": env["model_ids"]["owner-chat"], "tenant_llm_id": env["model_ids"]["foreign-chat"]})["retcode"] == 0
+    result = request(
+        env,
+        "PUT",
+        f"/memories/{team}",
+        json={
+            "llm_id": env["model_ids"]["owner-chat"],
+            "tenant_llm_id": env["model_ids"]["foreign-chat"],
+            "embd_id": env["model_ids"]["owner-embedding"],
+            "tenant_embd_id": env["model_ids"]["member-embedding"],
+            "permissions": " TEAM ",
+            "description": "edited",
+        },
+    )
+    assert result["retcode"] == 0
     with Session(env["engine"]) as db:
-        assert db.get(Memory, team).tenant_llm_id == env["model_ids"]["owner-chat"]
+        row = db.get(Memory, team)
+        assert row.tenant_llm_id == env["model_ids"]["owner-chat"]
+        assert row.tenant_embd_id == env["model_ids"]["owner-embedding"]
+        assert (row.tenant_id, row.description, row.permissions) == (env["owners"][0], "edited", "team")
 
 
 def test_memory_model_change_rebinds_to_owning_tenant(memory_api: dict[str, Any]) -> None:

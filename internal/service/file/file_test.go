@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"mime/multipart"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	docsvc "multirag/internal/service/document"
 	"multirag/internal/storage"
@@ -18,6 +22,40 @@ import (
 	"multirag/internal/testsupport/scratch"
 	"multirag/internal/tokenizer"
 )
+
+func TestDeploymentUploadMaxBytes(t *testing.T) {
+	for _, test := range []struct {
+		primary, fallback string
+		want              int64
+	}{
+		{"", "", 1 << 30}, {" \t", "105", 105}, {" 110 ", "2", 110},
+		{"0", "2", 1 << 30}, {"-1", "2", 1 << 30}, {"2M", "12", 1 << 30},
+		{"", "9223372036854775808", 1 << 30}, {"9223372036854775807", "", math.MaxInt64},
+	} {
+		t.Setenv("MAX_MULTIPART_CONTENT_LENGTH", test.primary)
+		t.Setenv("MAX_CONTENT_LENGTH", test.fallback)
+		if got := DeploymentUploadMaxBytes(); got != test.want {
+			t.Fatalf("multipart %q global %q got %d, want %d", test.primary, test.fallback, got, test.want)
+		}
+	}
+	for _, limit := range []int64{5, math.MaxInt64} {
+		data, err := readDeploymentUploadData(strings.NewReader("hello"), limit)
+		if err != nil || string(data) != "hello" {
+			t.Fatal(data, err)
+		}
+	}
+	if data, err := readDeploymentUploadData(strings.NewReader(""), 1); err != nil || len(data) != 0 {
+		t.Fatal(data, err)
+	}
+	for _, limit := range []int64{0, -1, 4} {
+		if data, err := readDeploymentUploadData(strings.NewReader("hello"), limit); err == nil || data != nil {
+			t.Fatal("bad limit accepted", limit)
+		}
+	}
+	if _, err := readDeploymentUploadData(iotest.ErrReader(context.Canceled), 12); !errors.Is(err, context.Canceled) {
+		t.Fatal("read error not preserved", err)
+	}
+}
 
 func TestMoveFilesRejectsInvalidTargetBeforeAnyWrite(t *testing.T) {
 	f := scratch.New(t)
@@ -137,7 +175,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(source, name, []byte("payload")); err != nil {
+	if err := f.Store.Put(t.Context(), source, name, []byte("payload")); err != nil {
 		t.Fatal(err)
 	}
 	check := func(title, parent, key string) {
@@ -193,7 +231,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 		t.Fatal(msg)
 	}
 	check("moved.txt", destination, "moved.txt")
-	if f.Store.ObjExist(source, name) {
+	if f.Store.ObjExist(t.Context(), source, name) {
 		t.Fatal("unexpected old object")
 	}
 }
@@ -203,7 +241,7 @@ type renameIndex struct {
 	writes int
 }
 
-func (*renameIndex) Type() string { return string(server.EngineElasticsearch) }
+func (*renameIndex) Type() string { return string(serverconfig.EngineElasticsearch) }
 
 func (index *renameIndex) UpdateChunks(ctx context.Context, condition, values map[string]any, base, kb string) error {
 	if err := index.Index.UpdateChunks(ctx, condition, values, base, kb); err != nil {
@@ -221,16 +259,16 @@ type cancelAfterStorage struct {
 	cancel context.CancelFunc
 }
 
-func (s cancelAfterStorage) Put(bucket, key string, data []byte, tenant ...string) error {
-	err := s.Storage.Put(bucket, key, data, tenant...)
+func (s cancelAfterStorage) Put(ctx context.Context, bucket, key string, data []byte, tenant ...string) error {
+	err := s.Storage.Put(ctx, bucket, key, data, tenant...)
 	if err == nil {
 		s.cancel()
 	}
 	return err
 }
 
-func (s cancelAfterStorage) Move(from, key, to, name string) bool {
-	ok := s.Storage.Move(from, key, to, name)
+func (s cancelAfterStorage) Move(ctx context.Context, from, key, to, name string) bool {
+	ok := s.Storage.Move(ctx, from, key, to, name)
 	if ok {
 		s.cancel()
 	}
@@ -273,8 +311,24 @@ func TestFileCancelAfterStorageWrite(t *testing.T) {
 	svc := NewFileService()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	factory.SetStorage(f.Store)
+	header := form.File["file"][0]
+	for _, size := range []int64{-1, 1, 8, math.MaxInt64} {
+		second := *header
+		second.Filename, second.Size = "unexpected/other.txt", size
+		if _, err := svc.UploadFile(ctx, f.Prefix, src, []*multipart.FileHeader{header, &second}, 14); err == nil {
+			t.Fatalf("invalid second header %d accepted", size)
+		}
+	}
+	if _, err := svc.UploadFile(ctx, f.Prefix, src, []*multipart.FileHeader{header, header}, 13); err == nil {
+		t.Fatal("aggregate excess accepted")
+	}
+	var changed int
+	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_files WHERE id NOT IN ($1, $2)", src, dst).Scan(&changed); err != nil || changed != 0 || len(f.ObjectKeys(t)) != 0 {
+		t.Fatal("upload preflight changed SQL or objects", changed, err)
+	}
 	factory.SetStorage(cancelAfterStorage{Storage: f.Store, cancel: cancel})
-	if rows, err := svc.UploadFile(ctx, f.Prefix, src, form.File["file"]); err != nil || len(rows) != 1 || ctx.Err() == nil {
+	if rows, err := svc.UploadFile(ctx, f.Prefix, src, form.File["file"], DeploymentUploadMaxBytes()); err != nil || len(rows) != 1 || ctx.Err() == nil {
 		t.Fatalf("upload during cancellation: rows=%d error=%v canceled=%v", len(rows), err, ctx.Err())
 	}
 	verify := func(parent string) string {
@@ -293,7 +347,7 @@ func TestFileCancelAfterStorageWrite(t *testing.T) {
 	if ok, msg := svc.MoveFiles(moveCtx, f.Prefix, []string{id}, dst, ""); !ok || moveCtx.Err() == nil {
 		t.Fatalf("move during cancellation: %s canceled=%v", msg, moveCtx.Err())
 	}
-	if verify(dst) != id || f.Store.ObjExist(src, name) {
+	if verify(dst) != id || f.Store.ObjExist(t.Context(), src, name) {
 		t.Fatal("move left stale metadata or source object")
 	}
 }

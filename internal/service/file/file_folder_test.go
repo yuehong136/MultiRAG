@@ -15,7 +15,7 @@ func TestFileFolderConcurrentInitialization(t *testing.T) {
 	previous := dao.DB
 	dao.DB = f.DB
 	t.Cleanup(func() { dao.DB = previous })
-	if err := f.DB.AutoMigrate(&entity.File{}, &entity.File2Document{}, &entity.Knowledgebase{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.File{}, &entity.File2Document{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Tenant{}, &entity.UserTenant{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := f.Prefix + "o"
@@ -72,5 +72,11 @@ func TestFileFolderConcurrentInitialization(t *testing.T) {
 	var count int
 	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_files WHERE id IN ($1,$2)", old, oldKB).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("duplicate folders %d %v", count, err)
+	}
+	if err := f.DB.Migrator().DropTable(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := NewFileService().ListFiles(t.Context(), owner, root, 1, 20, "name", false, ""); err == nil || rows != nil {
+		t.Fatal("unavailable file links rendered as an empty list", err, rows)
 	}
 }

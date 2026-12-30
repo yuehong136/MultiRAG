@@ -16,6 +16,17 @@ NOT_FOUND = (ESNotFoundError, OSNotFoundError)
 TRANSIENT = (ESConnectionError, ESConnectionTimeout, OSConnectionError, OSConnectionTimeout)
 
 
+def missing_search_index(exc: Exception, index: str) -> bool:
+    """Accept only a native 404 naming the exact index in this request."""
+    if not index or not isinstance(exc, NOT_FOUND) or exc.status_code != 404:
+        return False
+    body = exc.info if isinstance(exc, OSNotFoundError) else exc.body
+    if not isinstance(body, Mapping) or body.get("status") != 404:
+        return False
+    error = body.get("error")
+    return isinstance(error, Mapping) and error.get("type") == "index_not_found_exception" and error.get("index") == index and error.get("resource.id", index) == index
+
+
 def _complete_shards(response: Any, *, noop: bool = False) -> bool:
     raw = getattr(response, "body", response)
     shards = raw.get("_shards") if isinstance(raw, Mapping) else None

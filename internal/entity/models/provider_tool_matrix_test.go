@@ -44,7 +44,7 @@ func TestHostedToolBindings(t *testing.T) {
 		{"TokenPony", "deepseek-ocr"},
 		{"Upstage", "solar-mini"},
 		{"xAI", "grok-3"},
-		{"XunFei Spark", "spark-x"},
+		{"XunFei Spark", sparkModel},
 		{"GPUStack", "local-chat"},
 		{"HuggingFace", "local-chat"},
 		{"LM-Studio", "local-chat"},
@@ -153,7 +153,7 @@ func TestHostedToolsRejectIncompleteAndUnboundReplies(t *testing.T) {
 
 func TestSparkToolRouteIsScopedToTheSelectedInstanceAndTurn(t *testing.T) {
 	const official = "https://spark-api-open.xf-yun.com"
-	const v1, v2, x2 = "v1/chat/completions", "v2/chat/completions", "x2/chat/completions"
+	const v2, x2 = "v2/chat/completions", "x2/chat/completions"
 	cfg := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "lookup"}}}}
 	result := Message{Role: "tool", ToolCallID: "one", Content: "ok"}
 	for _, tc := range []struct {
@@ -166,14 +166,17 @@ func TestSparkToolRouteIsScopedToTheSelectedInstanceAndTurn(t *testing.T) {
 		{official, v2, "spark-x", nil, []Message{result}, x2},
 		{official, v2, "spark-x", nil, []Message{result, {Role: "user", Content: "new"}}, v2},
 		{official, v2, "spark-x", nil, nil, v2},
-		{official, v2, "Spark-Max", cfg, nil, v1},
+		{sparkMaaS, v2, sparkModel, cfg, nil, v2},
 		{official, "custom", "spark-x", cfg, nil, "custom"},
 		{official + "/v2", v2, "spark-x", cfg, nil, v2},
 		{"https://private.invalid", v2, "spark-x", cfg, nil, v2},
 	} {
 		driver := NewXunFeiModel(map[string]string{"default": official, "active": tc.host}, URLSuffix{Chat: tc.route})
 		region := "active"
-		selected := driver.driverForModel(tc.name, tc.history, &APIConfig{Region: &region}, tc.config)
+		selected, err := driver.driverForModel(tc.name, tc.history, &APIConfig{Region: &region}, tc.config)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if selected.URLSuffix.Chat != tc.want || driver.URLSuffix.Chat != tc.route || selected.BaseURL["active"] != tc.host {
 			t.Fatalf("route=%s, original=%s, want=%s", selected.URLSuffix.Chat, driver.URLSuffix.Chat, tc.want)
 		}

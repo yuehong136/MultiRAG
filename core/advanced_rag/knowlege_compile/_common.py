@@ -16,7 +16,7 @@
 """Shared helpers for the knowlege_compile pipelines (structure + wiki).
 
 Both ``structure.py`` (compile_structure_from_text / merge_compiled_structures)
-and ``wiki.py`` (the MAP→REDUCE→PLAN→REFINE artifact pipeline) need the same set
+and ``wiki.py`` (the MAP→REDUCE→PLAN→REFINE Wiki pipeline) need the same set
 of plumbing: encode-through-LLMBundle, stable id minting, search-tokenizer
 pairs, order-preserving chunk-id unions, defensive LLMBundle validation, the
 ``chat_mdl.max_length * INPUT_UTILIZATION - prompt_overhead`` token-budget
@@ -46,10 +46,12 @@ import xxhash
 
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
+from core.llm.model_policies import qwen3_requires_thinking
 from core.nlp import rag_tokenizer
 from core.prompts.generator import INPUT_UTILIZATION, gen_json, split_chunks
 
 STRUCTURE_DEFAULT_CONTEXT = 100_000
+COMPILE_MAX_IN_FLIGHT = 15
 
 # ---------------------------------------------------------------------------
 # ID minting
@@ -63,13 +65,12 @@ def knowledge_compile_gen_conf(chat: Any, gen_conf: dict[str, Any] | None = None
     info = config if isinstance(config, dict) else {}
     name = str(info.get("llm_name") or getattr(chat, "llm_name", "")).casefold()
     if "deepseek-v4" in name:
+        options["max_completion_tokens"] = 32768
         body = options.get("extra_body")
         options["extra_body"] = {**(body if isinstance(body, dict) else {}), "thinking": {"type": "disabled"}}
     elif "qwen3" in name:
-        # Preview releases require thinking. The driver maps this flag to the
-        # native switch or compatible chat-template options as appropriate.
         options.pop("thinking", None)
-        options["enable_thinking"] = "-preview" in name
+        options["enable_thinking"] = qwen3_requires_thinking(name)
     elif info.get("llm_factory") in {"OpenAI", "Azure-OpenAI"} and name.split("/")[-1] in {"gpt-6-sol", "gpt-6-luna"}:
         # Other OpenAI-compatible endpoints (including GPT-6.2 and 6.3)
         # may reject "none". Do not add a parameter to unknown models.
@@ -227,7 +228,7 @@ def find_vec_field(doc: dict) -> tuple[str | None, list | None]:
 # Chunked-LLM pipeline engine
 # ---------------------------------------------------------------------------
 #
-# Both artifact MAP and compile_structure_from_text follow the same outer shape:
+# Both Wiki MAP and compile_structure_from_text follow the same outer shape:
 #
 #   1. Filter chunks (drop empty text, optionally skip a "resume" set);
 #   2. Pack remaining chunks into batches via ``split_chunks`` sized to leave
@@ -236,7 +237,7 @@ def find_vec_field(doc: dict) -> tuple[str | None, list | None]:
 #      an ``asyncio.Semaphore(max_workers)``;
 #   4. Aggregate the per-batch results into a single value.
 #
-# The inner LLM call shape diverges between the pipelines — artifact uses a
+# The inner LLM call shape diverges between the pipelines — Wiki uses a
 # single ``gen_json`` per batch with ``[CHUNK_ID Cn]``-labelled bodies,
 # structure uses two ``gen_json`` calls (nodes then edges) with explicit
 # source IDs. That divergence lives in each
@@ -278,11 +279,11 @@ def build_chunk_batches(
     Two packing modes:
       - **Default (split_chunks)**: ``input_budget`` derived from
         ``chat_mdl.max_length * INPUT_UTILIZATION - prompt_overhead_tokens``.
-        Used by ``structure.py`` and the legacy artifact MAP path.
+        Used by ``structure.py`` and the legacy Wiki MAP path.
       - **Cap+fraction (greedy)**: when ``batch_size_cap`` is provided,
         chunks are packed greedily with two cutoffs — chunk-count exceeds
         ``batch_size_cap`` OR accumulated tokens exceed
-        ``chat_mdl.max_length * window_fraction``. This is the artifact
+        ``chat_mdl.max_length * window_fraction``. This is the Wiki
         compilation rule (BS=8, window=0.5).
 
     Returns ``(batches, info)`` where ``info`` is a small stats dict.
@@ -332,7 +333,7 @@ def build_chunk_batches(
     input_budget: int
 
     if batch_size_cap is not None:
-        # Artifact mode — greedy bin-packing with chunk-count + token caps.
+        # Wiki mode — greedy bin-packing with chunk-count + token caps.
         fraction = window_fraction if window_fraction is not None else 0.5
         token_cap = max(int(chat_mdl.max_length * fraction), budget_floor)
         input_budget = token_cap
@@ -793,7 +794,7 @@ async def bulk_dedup_items(
     chunk_ids per canonical.
 
     Setting both ``chat_mdl`` and ``embd_mdl`` to ``None`` makes this an
-    exact-dedup-only call (which is what artifact uses for concepts).
+    exact-dedup-only call (which is what Wiki uses for concepts).
     """
     canonical = _exact_dedup_by_key(
         items,

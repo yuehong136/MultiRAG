@@ -29,17 +29,29 @@ func NewEinoChatModel(cm *ChatModel, config *ChatConfig) *EinoChatModel {
 	}
 	if config != nil {
 		result.config = *config
+		if cm != nil {
+			result.config.ContextLength = cm.ModelConfig.ContextLength
+			result.config.MaxOutput = cm.ModelConfig.MaxOutput
+		}
 	}
 	return result
+}
+
+// ModelName returns the authorized model name without exposing its credentials.
+func (m *EinoChatModel) ModelName() string {
+	if m == nil || m.inner == nil || m.inner.ModelName == nil {
+		return ""
+	}
+	return *m.inner.ModelName
 }
 
 // ContextWindow exposes the authorized model's limit before any per-request
 // max_tokens option overrides the output budget.
 func (m *EinoChatModel) ContextWindow() int {
-	if m == nil || m.config.MaxTokens == nil {
+	if m == nil {
 		return 0
 	}
-	return *m.config.MaxTokens
+	return m.config.ContextLength
 }
 
 func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -241,6 +253,7 @@ func (m *EinoChatModel) request(ctx context.Context, msgs []*schema.Message, opt
 		v := *options.MaxTokens
 		cm.ModelConfig.MaxTokens = &v
 	}
+	cm.ModelConfig.LimitOutput()
 	if options.Stop != nil {
 		v := slices.Clone(options.Stop)
 		cm.ModelConfig.Stop = &v

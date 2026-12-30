@@ -177,6 +177,12 @@ def test_exact_navigation_scope_and_legacy_document_lists(compilation_store: tup
     listing = {"doc_id": ["doc"], "must_not": {"exists": "compile_kwd"}}
     assert keys(["legacy", "nav"], listing) == keys(["nav", "legacy"], listing) == {"old", "source"}
     assert listing["must_not"] == {"exists": "compile_kwd"}
+    # A whole-dataset search has no explicit document predicate.
+    ordinary = {"must_not": {"exists": "compile_kwd"}}
+    assert keys(["legacy", "nav"], ordinary) == keys(["nav", "legacy"], ordinary) == {"old", "elsewhere", "source", "foreign"}
+    dense = MatchDenseExpr("q_8_vec", VECTOR, "float", "cosine", 10)
+    matched = store.search(["id"], [], {**ordinary, "available_int": 1}, [dense], OrderByExpr(), 0, 10, BASE, ["nav"])
+    assert set(store.get_doc_ids(matched)) == {"foreign"}
     assert chunk_in_scope(store.get("source", BASE, ["nav"]), "nav", "doc", "source")
     assert not chunk_in_scope(store.get("cluster", BASE, ["nav"]), "nav", "doc", "cluster")
     assert chunk_in_scope(store.get("old", BASE, ["legacy"]), "legacy", "doc", "old")

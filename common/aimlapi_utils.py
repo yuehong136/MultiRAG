@@ -41,8 +41,8 @@ def model_headers(base_url: str) -> dict[str, str]:
 
 def model_client_options(base_url: str, *, asynchronous: bool = False) -> dict[str, Any]:
     """Customize only the AIMLAPI client. Never follow a redirect with attribution."""
-    from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
+    from common import model_http
 
     headers = model_headers(base_url)
-    client = DefaultAsyncHttpxClient(follow_redirects=False) if asynchronous else DefaultHttpxClient(follow_redirects=False)
+    client = model_http.async_sdk_client() if asynchronous else model_http.sdk_client()
     return {"default_headers": headers, "http_client": client}

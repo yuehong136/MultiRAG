@@ -55,6 +55,10 @@ def test_agent_title_unique_per_owner_and_category(release_api: dict[str, Any]) 
     assert any("already exists" in claim["retmsg"] for claim in claims if claim["retcode"] != 0)
     agent_id = successes[0]["data"]["id"]
     assert read_state(env, agent_id)["title"] in {"Résumé", "résumé"}
+    saved_time = update(env, agent_id, {"permission": " TEAM "})
+    assert update(env, agent_id, {"permission": "Team"}) == saved_time
+    with Session(env["engine"]) as reader:
+        assert reader.get(UserCanvas, agent_id).permission == "team"
     update(env, agent_id, {"title": "  RÉSUMÉ  "})
     assert read_state(env, agent_id)["title"] == "RÉSUMÉ"
     pipeline = create("résumé", "dataflow_canvas")
@@ -62,14 +66,57 @@ def test_agent_title_unique_per_owner_and_category(release_api: dict[str, Any]) 
     other = create("Other")["data"]["id"]
     for target, patch in [(other, {"title": "  résumé "}), (agent_id, {"canvas_category": "dataflow_canvas"})]:
         before = read_state(env, target)
-        response = env["client"].put(f"{url}/{target}", json={**patch, "release": True, "dsl": message_dsl("rejected")}, timeout=30)
+        response = env["client"].put(f"{url}/{target}", json={**patch, "permission": "me", "release": True, "dsl": message_dsl("rejected")}, timeout=30)
         assert response.status_code == 200 and response.json()["retcode"] != 0 and "already exists" in response.json()["retmsg"]
         assert read_state(env, target) == before
+        if target == agent_id:
+            with Session(env["engine"]) as reader:
+                assert reader.get(UserCanvas, target).permission == "team"
     update(env, other, {"title": " Moved ", "canvas_category": "dataflow_canvas"})
     with Session(env["engine"]) as db:
         assert db.execute(sa.select(UserCanvas.title, UserCanvas.canvas_category).where(UserCanvas.id == other)).one() == ("Moved", "dataflow_canvas")
         assert db.get(UserCanvas, agent_id).canvas_category == "agent_canvas"
         assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.user_id.in_(env["owners"]))) == 4
+
+
+def test_compiler_draft_rejects_retired_sources_and_requires_selection_to_publish(release_api: dict[str, Any]) -> None:
+    env = release_api
+    url = f"{env['base']}/api/v1/agents"
+    client = env["client"]
+    template = json.loads(Path("agent/templates/compiler.json").read_text(encoding="utf-8"))
+    dsl = template["dsl"]
+    key = "Compiler:KnownSwiftLions"
+    params = dsl["components"][key]["obj"]
+    mirror = next(n for n in dsl["graph"]["nodes"] if n["id"] == key)["data"]
+    legacy = {"compilation_template_group_ids": ["one", "two"]}
+    selected = {"builtin_compiler_id": "knowledge_graph"}
+    payload = {"title": "Compiler", "canvas_category": "dataflow_canvas", "dsl": dsl}
+    params["params"] = mirror["form"] = legacy
+    invalid = client.post(url, json=payload, timeout=30).json()
+    assert invalid["retcode"] != 0 and "Compiler selection" in invalid["retmsg"]
+    params["params"] = mirror["form"] = {}
+    created = client.post(url, json=payload, timeout=30).json()
+    assert created["retcode"] == 0, created
+    identity = created["data"]["id"]
+    endpoint = f"{url}/{identity}"
+    assert client.put(endpoint, json={"release": True}, timeout=30).json()["retcode"] != 0
+    params["params"] = selected
+    for incompatible in (legacy, {}, {"compilation_template_id": "other"}):
+        mirror["form"] = incompatible
+        assert client.put(endpoint, json={"dsl": dsl}, timeout=30).json()["retcode"] != 0
+    with Session(env["engine"]) as db:
+        current = db.get(UserCanvas, identity)
+        assert current.dsl["components"][key]["obj"]["params"] == {} and not current.release
+        assert not db.scalars(sa.select(UserCanvasVersion).filter_by(user_canvas_id=identity, release=True)).all()
+        current.dsl = {"components": {key: {"obj": {"component_name": "Compiler", "params": legacy}}}}
+        db.commit()
+    assert client.put(endpoint, json={"release": True}, timeout=30).json()["retcode"] != 0
+    mirror["form"] = selected
+    assert client.put(endpoint, json={"dsl": dsl, "release": True}, timeout=30).json()["retcode"] == 0
+    with Session(env["engine"]) as db:
+        current = db.get(UserCanvas, identity)
+        assert current.release and current.dsl["components"][key]["obj"]["params"] == selected
+        assert db.scalars(sa.select(UserCanvasVersion).filter_by(user_canvas_id=identity, release=True)).one().dsl == current.dsl
 
 
 def test_same_dsl_renames_draft_without_mutating_published_history(release_api: dict[str, Any]) -> None:
@@ -93,15 +140,54 @@ def test_same_dsl_renames_draft_without_mutating_published_history(release_api: 
     assert {row["id"]: row["title"] for row in history["data"]} == {renamed["id"]: renamed["title"], published["id"]: published["title"]}
 
 
+def test_http_agent_release_times_distinguish_publications_from_drafts(release_api: dict[str, Any]) -> None:
+    env = release_api
+    agents = f"{env['base']}/api/v1/agents"
+    response = env["client"].post(agents, json={"title": "Publication times", "dsl": message_dsl("initial")}, timeout=30)
+    assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+    agent_id = response.json()["data"]["id"]
+
+    def assert_times(created: int | None, published: int | None, released: bool) -> None:
+        listing = env["client"].get(agents, params={"canvas_category": "agent_canvas"}, timeout=30).json()
+        assert listing["retcode"] == 0
+        [agent] = [item for item in listing["data"]["canvas"] if item["id"] == agent_id]
+        assert agent["release_time"] == created
+        detail = env["client"].get(f"{agents}/{agent_id}", timeout=30).json()
+        assert detail["retcode"] == 0 and detail["data"]["release"] is released
+        assert detail["data"]["last_publish_time"] == published
+
+    assert_times(None, None, False)
+    update(env, agent_id, {"release": " 1 "})
+    # A saved draft can be promoted at a later time. Use distinct timestamps
+    # without relying on HTTP requests landing in different milliseconds.
+    with Session(env["engine"]) as db:
+        version = db.scalars(sa.select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id)).one()
+        assert version.release is True
+        version.create_time = 100
+        version.update_time = 200
+        db.commit()
+    assert_times(100, 200, True)
+    update(env, agent_id, {"release": "0", "dsl": message_dsl("new draft")})
+    assert_times(100, 200, False)
+    update(env, agent_id, {"release": True})
+    with Session(env["engine"]) as db:
+        versions = db.scalars(sa.select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time)).all()
+        first, latest = versions
+        assert first.release and latest.release and latest.create_time > first.create_time and latest.update_time > first.update_time
+        assert_times(latest.create_time, latest.update_time, True)
+
+
 def test_http_agent_publish_draft_and_readback(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = release_api
     response = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "Release contract", "dsl": message_dsl("published-v1")}, timeout=30)
     assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
     agent_id = response.json()["data"]["id"]
-    update(env, agent_id, {"dsl": json.dumps(message_dsl("published-v1")), "release": True})
+    saved_at = update(env, agent_id, {"dsl": json.dumps(message_dsl("published-v1")), "release": True})
+    assert update(env, agent_id, {}) == saved_at
     published = read_state(env, agent_id)
     detail = env["client"].get(f"{env['base']}/api/v1/agents/{agent_id}", timeout=30).json()
     assert detail["retcode"] == 0 and detail["data"]["release"] is True and detail["data"]["last_publish_time"] is not None
+    assert detail["data"]["update_time"] == saved_at
     assert published["release"] is True and published["versions"][0]["release"] is True
     update(env, agent_id, {"dsl": message_dsl("published-v1"), "release": True})
     assert read_state(env, agent_id) == published
@@ -188,7 +274,7 @@ def test_http_agent_write_failure_rolls_back(release_api: dict[str, Any], table:
     try:
         response = env["client"].put(f"{env['base']}/api/v1/agents/{agent_id}", json={"title": "must roll back", "dsl": message_dsl("must roll back"), "release": True}, timeout=30)
         assert response.status_code == 200 and response.json()["retcode"] != 0, response.text
-        assert response.json().get("data") is not True
+        assert not response.json().get("data")
         assert read_state(env, agent_id) == before
         assert REDIS_CONN.get(replica_key) == replica
     finally:

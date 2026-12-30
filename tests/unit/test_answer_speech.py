@@ -409,9 +409,24 @@ def test_what_is_said_around_a_thought_does_not_run_together(whole: bool) -> Non
         ("Which day?</think>\n\nOn Tuesday", "On Tuesday"),
         ("One <THINK>two?</THINK> three", "One three"),
         ("<think>The model was cut off here", ""),
-        ("1 < 2 and <b>bold</b>", "1 < 2 and <b>bold</b>"),
+        ("1 < 2 and <b>bold</b>", "1 < 2 and bold"),
+        ("a<b>c x<value>y <b>unclosed <B>paired</b> a</span>c", "a<b>c x<value>y <b>unclosed paired a</span>c"),
+        ("a&lt;b&gt;c", "a&lt;b&gt;c"),
+        ("""<b title="a > b">first</b><br><span x='c > d'>second</span><br/>""", "first second"),
+        ("<b><i>answer</I></B>", "answer"),
+        ("<b></b><br/>", ""),
     ],
 )
 def test_a_whole_answer_is_read_without_the_thought(text: str, spoken: str) -> None:
     assert clean_tts_text(text) == spoken
     assert "".join(_read([text], whole=False)).split() == spoken.split()
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_tags_and_thought_split_across_voice_frames(whole: bool) -> None:
+    assert "".join(_read(["<th", "ink>secret", "</thi", "nk><sp", "an>visible", "</span>"], whole=whole)) == "visible"
+    assert "".join(_read(["<th", "ink>secret", "</teacher>"], whole=whole)) == ""
+    assert "".join(_read(["a<b>", "c"], whole=whole)) == "a<b>c"
+    assert clean_tts_text("<b>" + "aé知𐐀" * 126 + "</b>") == "aé知𐐀" * 125
+    assert clean_tts_text("<think>private</think><br/>🙂\x00 \n") == ""
+    assert clean_tts_text("\ud800知�") == "知�"

@@ -35,7 +35,7 @@ def test_profile_and_registration_nickname_http(runtime_upload_api: dict[str, An
     headers = {"Authorization": "Bearer " + env["jwt"]}
     journal = env["journal"]
     user_api = sys.modules["api.apps.restful_apis.user"]
-    monkeypatch.setattr(settings, "REGISTER_ENABLED", 1)
+    monkeypatch.setattr(settings, "ENABLE_REGISTER", True)
     for name in ("CHAT_CFG", "EMBEDDING_CFG", "ASR_CFG", "IMAGE2TEXT_CFG", "RERANK_CFG"):
         monkeypatch.setattr(settings, name, {"model": "", "factory": "OpenAI", "api_key": "", "base_url": ""})
     for name in ("CHAT_MDL", "EMBEDDING_MDL", "ASR_MDL", "IMAGE2TEXT_MDL", "RERANK_MDL"):

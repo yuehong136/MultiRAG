@@ -29,7 +29,6 @@ import (
 
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -44,6 +43,7 @@ import (
 	componentpkg "multirag/internal/ingestion/component"
 	_ "multirag/internal/ingestion/component/chunker"
 	"multirag/internal/storage"
+	"multirag/internal/testsupport/modelhttp"
 	"multirag/internal/tokenizer"
 )
 
@@ -75,6 +75,32 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 		t.Fatalf("terminal ids = %v, want [Tokenizer:LegalReadersDecide]", terminalIDs)
 	}
 
+	// The shipped template coalesces short paragraphs under its token budget.
+	// Switching only the mode must turn the same delimiters into hard splits.
+	t.Run("token budget", func(t *testing.T) {
+		runGeneralTemplate(t, templateBytes, terminalIDs[0], []string{"Alpha paragraph.\n\nBeta paragraph."})
+	})
+	t.Run("explicit delimiter", func(t *testing.T) {
+		var tpl map[string]any
+		if err := json.Unmarshal(templateBytes, &tpl); err != nil {
+			t.Fatal(err)
+		}
+		nodes := tpl["dsl"].(map[string]any)["components"].(map[string]any)
+		params := nodes["TokenChunker:SixApplesFall"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+		if params["delimiter_mode"] != "token_size" {
+			t.Fatalf("unexpected default: %v", params["delimiter_mode"])
+		}
+		params["delimiter_mode"] = "delimiter"
+		hard, err := json.Marshal(tpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runGeneralTemplate(t, hard, terminalIDs[0], []string{"Alpha paragraph.\n\n", "Beta paragraph."})
+	})
+}
+
+func runGeneralTemplate(t *testing.T, templateBytes []byte, terminalID string, wantChunkTexts []string) {
+	t.Helper()
 	mem := withRealTemplateDeps(t)
 	const (
 		bucket   = "test-bucket"
@@ -89,13 +115,13 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 	attachFixedEmbedderFactory(t, pipe)
-	out, err := pipe.Run(context.Background(), map[string]any{
+	out, err := pipe.Run(t.Context(), map[string]any{
 		"doc_id": docID,
 	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
+	payload := terminalPayloadFromRunOutput(t, out, terminalID)
 
 	if got := payload["output_format"]; got != "chunks" {
 		t.Fatalf("output_format = %v, want chunks", got)
@@ -104,7 +130,6 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
 	}
-	wantChunkTexts := []string{"Alpha paragraph.", "Beta paragraph."}
 	if len(chunks) != len(wantChunkTexts) {
 		t.Fatalf("len(chunks) = %d, want %d", len(chunks), len(wantChunkTexts))
 	}
@@ -120,8 +145,8 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 			t.Fatalf("chunks[%d].content_sm_ltks missing or empty: %v", i, chunks[i]["content_sm_ltks"])
 		}
 		vec := floatSliceFromAny(t, chunks[i]["q_4_vec"])
-		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, wantText) {
-			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, wantText))
+		if len(vec) != 4 || vec[0] != weightedVectorFirst(filename, strings.TrimSpace(wantText)) {
+			t.Fatalf("chunks[%d].q_4_vec = %v, want first=%v", i, vec, weightedVectorFirst(filename, strings.TrimSpace(wantText)))
 		}
 		totalTokens += len(strings.TrimSpace(wantText))
 	}
@@ -187,8 +212,8 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
 
-	wantTexts := []string{"Alpha paragraph.", "Beta paragraph."}
-	wantMergedText := "Alpha paragraph.\nBeta paragraph."
+	wantTexts := []string{"Alpha paragraph.\n\n", "Beta paragraph."}
+	wantMergedText := "Alpha paragraph.\n\nBeta paragraph."
 	assertTokenizerTerminalChunk(t, payload, filename, wantMergedText)
 
 	state := stateFromRunOutput(t, out)
@@ -314,7 +339,7 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 	if !ok || len(jsonItems) != 6 {
 		t.Fatalf("parser json = %T/%v, want 6 items", parserState["json"], parserState["json"])
 	}
-	wantParserTexts := []string{"PART ONE", "Intro paragraph.", "Section 1", "Detail paragraph.", "PART TWO", "Tail paragraph."}
+	wantParserTexts := strings.SplitAfter(content, "\n\n")
 	for i, wantText := range wantParserTexts {
 		if got := jsonItems[i]["text"]; got != wantText {
 			t.Fatalf("parser json[%d].text = %v, want %q", i, got, wantText)
@@ -579,21 +604,10 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 	}
 }
 
-func TestPipelineRun_TemplateResume_RealComponents(t *testing.T) {
-	requireTokenizerPool(t)
-	apiKey := common.GetEnv(common.EnvOpenAIAPIKey)
-	baseURL := common.GetEnv(common.EnvOpenAIBaseURL)
-	model := common.GetEnv(common.EnvOpenAIModel)
-	if apiKey == "" || baseURL == "" || model == "" {
-		t.Skip("missing required env (OPENAI_API_KEY/OPENAI_BASE_URL/OPENAI_MODEL); skipping real resume extractor integration test")
-	}
-
-	exerciseResumeTemplate(t, apiKey, baseURL, model)
-}
-
 func TestResumeTemplateChatEndpoint(t *testing.T) { runResumeTemplateEndpoint(t) }
 
 func runResumeTemplateEndpoint(t *testing.T) {
+	t.Cleanup(modelhttp.RouteFixtures())
 	requireTokenizerPool(t)
 	var seen atomic.Bool
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -852,11 +866,12 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 
 func repoRootFromPipelineTest(t *testing.T) string {
 	t.Helper()
-	_, file, _, ok := goruntime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller(0) failed")
+	// go test runs here even when -trimpath removes absolute source paths.
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+	return root
 }
 
 func withRealTemplateDeps(t *testing.T) storage.Storage {
@@ -893,7 +908,7 @@ func seedTemplateDocument(t *testing.T, stg storage.Storage, name, bucket, path,
 }
 func seedTemplateDocumentBytes(t *testing.T, stg storage.Storage, name, bucket, path string, content []byte) string {
 	t.Helper()
-	if err := stg.Put(bucket, path, content); err != nil {
+	if err := stg.Put(t.Context(), bucket, path, content); err != nil {
 		t.Fatalf("seed storage: %v", err)
 	}
 	if registerTemplateDocumentRef == nil {
@@ -948,7 +963,7 @@ func assertExtractedMetadataContains(t *testing.T, raw any, key, want string) {
 		assertMetadataContainsString(t, v, key, want)
 	case string:
 		if !strings.Contains(v, want) {
-			t.Skipf("model returned unstructured metadata text instead of extraction output; want %q in %q", want, v)
+			t.Fatalf("model returned unstructured metadata text instead of extraction output; want %q in %q", want, v)
 		}
 	default:
 		t.Fatalf("metadata = %T/%v, want map[string]any or string", raw, raw)
@@ -1015,7 +1030,7 @@ func requireTokenizerPool(t *testing.T) {
 		cfg.DictPath = "/usr/share/infinity/resource"
 	}
 	if err := tokenizer.Init(cfg); err != nil {
-		t.Skipf("tokenizer pool init failed: %v", err)
+		t.Fatalf("tokenizer pool init failed: %v", err)
 	}
 }
 

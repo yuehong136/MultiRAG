@@ -108,12 +108,23 @@ alphanumeric/hyphen/underscore grammar. File-path access stays in the service
 boundary: model adapters receive bytes. Empty vector/rerank input makes no request,
 and zero scores/options remain valid.
 
-LongCat and Voyage use process-level shared pools with request-level credentials
-and copied endpoint maps. Constructors deliberately retain those startup pools
-when `http.DefaultTransport` changes later. Standard pools are cloned without
-mutating the default; chat preserves custom RoundTripper routing, while the
-provider pool uses a standard fallback with dial/TLS/header deadlines. This avoids
-a pool per request-scoped driver. 302.AI and LongCat sender streams have a
+Model requests use two shared connection pools. Hosted endpoints use direct
+HTTP(S) connections. All DNS answers and the address selected for each new
+socket must be public. HTTP proxy environment variables and custom dialers
+do not apply to this pool. Sites with proxy-only egress need a direct route
+to the configured hosted services. Request-specific credentials and endpoint
+maps stay separate from the pool. Model drivers reject redirects.
+
+Builtin, FunASR, GPUStack, LM Studio, LocalAI, local MinerU and PaddleOCR,
+ModelScope, Ollama, vLLM and Xinference can use private HTTP(S) endpoints.
+Hugging Face uses this policy for TEI/TGI deployment roots. A hosted router
+or a mixed regional map uses the public policy. OpenAI-API-Compatible stays
+on the public path despite sharing the vLLM wire format. Document parsers
+may use an operator-configured private endpoint when the entire configured
+base URL matches. Cross-origin result downloads keep separate validation
+and never inherit the service credential.
+
+302.AI and LongCat sender streams have a
 60-second idle deadline, reset on received bytes, rather than a total stream
 duration limit. Non-streaming requests retain the 120-second call deadline.
 Controlled tests cover custom/nil defaults and

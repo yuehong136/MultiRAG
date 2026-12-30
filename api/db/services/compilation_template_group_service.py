@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import column, func, select, true
+from sqlalchemy import column, func, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,10 +22,24 @@ from api.db.db_models import CompilationTemplateGroup as Group
 from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services.provider_model_resolution import model_records
+from api.utils.compiler_selector import BUILTIN_FIELD, TEMPLATE_FIELD, CompilerSelection, compiler_selection
+from api.utils.compiler_selector import GROUP_FIELD as GROUP_FIELD
+from common.raptor_config import TreeRaptorSettings
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 TEMPLATES_DIR = Path(__file__).parents[1] / "init_data" / "compilation_templates"
-GROUP_FIELD = "compilation_template_group_id"
+
+
+def template_mode(config: dict[str, Any]) -> str:
+    """Canonical Wiki organization for persisted, submitted and built-in templates."""
+    if "plan" in config:
+        raise ValueError("Use Wiki mode instead of plan")
+    value = config.get("mode")
+    if value is None:
+        return "entity"
+    if isinstance(value, str) and (mode := value.strip().lower()) in {"", "entity", "topic"}:
+        return mode or "entity"
+    raise ValueError("Wiki mode must be entity or topic")
 
 
 class Template(BaseModel):
@@ -33,17 +47,25 @@ class Template(BaseModel):
     id: str | None = None
     name: Name
     description: str = Field(default="", max_length=1024)
-    kind: Literal["artifacts", "tree", "mind_map", "page_index", "timeline", "knowledge_graph", "session_graph", "session_essence", "empty", "hypergraph", "list", "set"]
+    kind: Literal["wiki", "tree", "mind_map", "page_index", "timeline", "knowledge_graph", "session_graph", "session_essence", "empty", "hypergraph", "list", "set"]
     config: dict[str, Any]
 
     @model_validator(mode="after")
     def validate_config(self) -> Template:
+        if self.kind == "wiki":
+            self.config = {**self.config, "mode": template_mode(self.config)}
         cfg = self.config
         if len(self.name.encode()) > 128 or len(json.dumps(cfg, ensure_ascii=False, allow_nan=False)) > 65535:
             raise ValueError("Template name or configuration is too long")
         kind = "knowledge_graph" if self.kind in {"session_graph", "session_essence"} else self.kind
         if cfg.get("kind", self.kind) != kind or len(str(cfg.get("global_rules", ""))) > 4096:
             raise ValueError("Invalid template kind or rules")
+        if not isinstance(cfg.get("rechunk", False), bool) or not isinstance(cfg.get("rechunk_rules", ""), str):
+            raise ValueError("Expected a semantic rechunking switch and text rules")
+        if cfg.get("rechunk") and self.kind in {"wiki", "tree", "empty", "session_graph", "session_essence"}:
+            raise ValueError("Semantic rechunking requires a document structure template")
+        if kind == "wiki" and ("page_example" in cfg or not all(isinstance(cfg.get(key, ""), str) for key in ("instruction", "example"))):
+            raise ValueError("Expected Wiki instruction and example strings")
         synthesis = cfg.get("synthesis", {})
         if not isinstance(synthesis, dict) or not isinstance(synthesis.get("enabled", False), bool):
             raise ValueError("Invalid synthesis settings")
@@ -57,6 +79,9 @@ class Template(BaseModel):
             raise ValueError("Expected a registered chat model ID")
         if not isinstance(cfg.get("raptor", {}), dict):
             raise ValueError("Invalid RAPTOR configuration")
+        if kind == "tree":
+            settings = TreeRaptorSettings.model_validate(cfg.get("raptor", {}))
+            self.config = {**cfg, "raptor": settings.model_dump()}
         for section, keys in (("entity", ("type", "description")), ("relation", ("type", "description")), ("claim", ("statement", "subject")), ("concept", ("term", "definition_excerpt"))):
             block = cfg.get(section, {})
             if not isinstance(block, dict) or not isinstance(block.get("fields", []), list):
@@ -97,19 +122,18 @@ class GroupCreate(GroupPatch):
 
 
 def validate_combination(templates: list[dict[str, Any]], *, single_group: bool = False) -> None:
-    artifacts = sum(t["kind"] == "artifacts" for t in templates)
-    if artifacts > 1 or (single_group and artifacts and len(templates) != 1):
-        raise ValueError("An artifacts template must have its own group and can be selected only once")
+    wiki_count = sum(t["kind"] == "wiki" for t in templates)
+    if wiki_count > 1 or (single_group and wiki_count and len(templates) != 1):
+        raise ValueError("A wiki template must have its own group and can be selected only once")
     if sum(t["kind"] == "tree" and bool(t["config"].get("raptor", {}).get("rechunk")) for t in templates) > 1:
         raise ValueError("Only one tree may enable rechunking")
 
 
 def compilation_group_ids(config: object) -> list[str]:
-    """An explicit root selection, even an empty list, overrides legacy ext."""
+    """Normalize the dataset selection, preserving the order of the groups."""
     if not isinstance(config, dict):
         return []
-    ext = config.get("ext")
-    raw = config.get(GROUP_FIELD, ext.get(GROUP_FIELD) if isinstance(ext, dict) else None)
+    raw = config.get(GROUP_FIELD)
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):
@@ -153,9 +177,54 @@ async def saved_template_names(db: AsyncSession, tenant_id: str, template_ids: s
     return {identity: label for identity, label in await db.execute(query) if isinstance(identity, str) and isinstance(label, str) and label.strip()}
 
 
-def resolve_pipeline_templates(db: Session, tenant_id: str, groups: str | list[str], *, lock: bool = False) -> list[dict[str, Any]]:
-    templates = resolve_templates(db, tenant_id, {GROUP_FIELD: groups}, lock=lock)
-    return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] != "artifacts"]
+def selected_templates(db: Session, tenant_id: str, selections: set[CompilerSelection], *, lock: bool = False) -> dict[CompilerSelection, tuple[str, list[dict[str, Any]]]]:
+    """Resolve a batch in one tenant. Never choose between duplicate child IDs."""
+    if not tenant_id or not selections:
+        return {}
+    groups = {item.value for item in selections if item.field == GROUP_FIELD}
+    children = {item.value for item in selections if item.field == TEMPLATE_FIELD}
+    result: dict[CompilerSelection, tuple[str, list[dict[str, Any]]]] = {}
+    if any(item.field == BUILTIN_FIELD for item in selections):
+        for entry in builtin_templates():
+            key = CompilerSelection(BUILTIN_FIELD, entry["id"])
+            if key in selections:
+                result[key] = ("", [deepcopy(entry)])
+    if not groups and not children:
+        return result
+    filters = [Group.id.in_(groups)]
+    if children:
+        values = func.jsonb_array_elements(Group.templates).table_valued(column("value", JSONB))
+        filters.append(select(1).select_from(values).where(values.c.value["id"].astext.in_(children)).correlate(Group).exists())
+    query = select(Group).where(Group.tenant_id == tenant_id, or_(*filters)).order_by(Group.id)
+    if lock:
+        query = query.with_for_update(read=True).execution_options(populate_existing=True)
+    ambiguous: set[CompilerSelection] = set()
+    for group in db.scalars(query):
+        if group.id in groups:
+            result[CompilerSelection(GROUP_FIELD, group.id)] = (group.id, group.templates)
+        for template in group.templates:
+            if not isinstance(template, dict) or not isinstance(child := template.get("id"), str) or child not in children:
+                continue
+            selection = CompilerSelection(TEMPLATE_FIELD, child)
+            if selection in result:
+                ambiguous.add(selection)
+            result[selection] = (group.id, [template])
+    return {item: value for item, value in result.items() if item not in ambiguous}
+
+
+def resolve_pipeline_templates(db: Session, tenant_id: str, params: dict[str, Any], *, lock: bool = False) -> list[dict[str, Any]]:
+    selection = compiler_selection(params)
+    group, templates = selected_templates(db, tenant_id, {selection}, lock=lock).get(selection, ("", []))
+    if not templates:
+        raise ValueError("Compilation template unavailable")
+    seen: set[str] = set()
+    for item in templates:
+        if not isinstance(item, dict) or not isinstance(key := item.get("id"), str) or not key.strip() or key in seen:
+            raise ValueError("Invalid compilation template identity")
+        seen.add(key)
+        Template.model_validate({"id": key, "name": item.get("name", item.get("display_name", key)), "kind": item.get("kind"), "config": item.get("config")})
+    validate_combination(templates, single_group=True)
+    return [{**deepcopy(t), "pipeline_origin_group": group} for t in templates if t["kind"] != "wiki"]
 
 
 @lru_cache(maxsize=1)
@@ -187,7 +256,7 @@ def load_wiki_presets_from_files() -> list[dict[str, str]]:
                 "id": path.stem,
                 "topic": str(doc.get("topic") or "").strip(),
                 "instruction": str(doc.get("instruction") or ""),
-                "page_example": str(doc.get("page_example") or ""),
+                "example": str(doc.get("example") or ""),
             }
         )
     return presets
@@ -198,7 +267,14 @@ async def default_model(db: AsyncSession, tenant: str) -> str:
 
 
 def render_templates(templates: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
-    return [{**t, "config": {**t["config"], "llm_id": t["config"].get("llm_id") or model}} for t in templates]
+    rows = []
+    for template in templates:
+        config = template["config"]
+        rendered = {**config, "llm_id": config.get("llm_id") or model}
+        if template["kind"] == "wiki":
+            rendered["mode"] = template_mode(config)
+        rows.append({**template, "config": rendered})
+    return rows
 
 
 def render_group(group: Group, model: str) -> dict[str, Any]:
@@ -232,7 +308,7 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
             key = child.id
             if key and key not in old:
                 # Only the create endpoint accepts a builtin as the seed.
-                if not isinstance(body, GroupCreate) or key not in {"artifacts", *(t["id"] for t in builtin_templates())}:
+                if not isinstance(body, GroupCreate) or key not in {"wiki", *(t["id"] for t in builtin_templates())}:
                     raise ValueError("Template does not belong to this group")
                 key = None
             if not key:
@@ -245,7 +321,7 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
                 raise ValueError("Duplicate template ID")
             seen.add(key)
             children.append({**child.model_dump(), "id": key, "config": {"kind": child.kind, **child.config}})
-        group.scope = "dataset" if children[0]["kind"] == "artifacts" else "file"
+        group.scope = "dataset" if children[0]["kind"] == "wiki" else "file"
         group.templates = children
     db.add(group)
     try:

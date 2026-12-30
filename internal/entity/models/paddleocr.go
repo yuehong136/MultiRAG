@@ -30,7 +30,7 @@ type PaddleOCRModel struct {
 }
 
 func NewPaddleOCRModel(base map[string]string, suffix URLSuffix) *PaddleOCRModel {
-	return &PaddleOCRModel{DummyModel: NewDummyModel(base, suffix), httpClient: &http.Client{Transport: openAIChatTransport}, pollInterval: 3 * time.Second}
+	return &PaddleOCRModel{DummyModel: NewDummyModel(base, suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}, pollInterval: 3 * time.Second}
 }
 func (p *PaddleOCRModel) Name() string { return "paddleocr" }
 

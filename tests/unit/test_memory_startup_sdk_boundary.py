@@ -6,7 +6,6 @@ import inspect
 import json
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from openai import AsyncOpenAI
@@ -72,14 +71,15 @@ async def test_actual_sdk_budget_precedes_payment_and_survives_bound_usage_obser
 
 
 @pytest.mark.parametrize("oversize", [False, True])
-async def test_prewarmed_litellm_sdk_client_is_checked_at_final_send(monkeypatch: pytest.MonkeyPatch, oversize: bool) -> None:
+@pytest.mark.parametrize("request_scoped", [False, True], ids=["reused-sdk", "litellm"])
+async def test_prewarmed_sdk_budget_is_checked_at_final_send(monkeypatch: pytest.MonkeyPatch, oversize: bool, request_scoped: bool) -> None:
     wire: list[dict[str, Any]] = []
-    clients: list[int] = []
+    clients: list[httpx2.AsyncClient] = []
 
-    async def transport(client: httpx.AsyncClient, wire_request: httpx.Request) -> httpx.Response:
-        clients.append(id(client))
+    async def transport(client: httpx2.AsyncClient, wire_request: httpx2.Request) -> httpx2.Response:
+        clients.append(client)
         wire.append(json.loads(wire_request.content))
-        return httpx.Response(
+        return httpx2.Response(
             200,
             request=wire_request,
             json={
@@ -92,16 +92,31 @@ async def test_prewarmed_litellm_sdk_client_is_checked_at_final_send(monkeypatch
             },
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "_send_single_request", transport)
-    model = LiteLLMBase("owned-warm-key-" + str(oversize), "gpt-6.1-terra", "https://prewarm.invalid/v1", provider=SupportedLiteLLMProvider.OpenAI, max_retries=0)
-    warm = await model.async_chat(SYSTEM, [{"role": "user", "content": "warm owned SDK"}], {"max_completion_tokens": 512})
-    assert warm[0] == "OK" and len(wire) == 1
-    parts = [("retrieval", canonical({"items": ["retain conditions " * 30000 if oversize else "仅演练内网"]})), ("question", "允许公网吗？")]
-    with request_budget_guard(None, parts) as budgets:
-        result = await model.async_chat(SYSTEM, [{"role": "user", "content": content} for _, content in parts], {"max_completion_tokens": 512})
-    assert len(budgets) == 1
-    if oversize:
-        assert not budgets[0]["allowed"] and len(wire) == 1
+    monkeypatch.setattr(httpx2.AsyncClient, "_send_single_request", transport)
+    key = "owned-warm-key-" + str(oversize)
+    endpoint = "https://prewarm.invalid/v1"
+    model: LiteLLMBase | Base
+    if request_scoped:
+        model = LiteLLMBase(key, "gpt-6.1-terra", endpoint, provider=SupportedLiteLLMProvider.OpenAI, max_retries=0)
     else:
-        assert result[0] == "OK" and budgets[0]["allowed"] and len(wire) == 2
-        assert clients[0] == clients[1], "the same cached HTTP/SDK client must be exercised"
+        model = Base(key, "gpt-6.1-terra", endpoint, max_retries=0)
+    try:
+        warm = await model.async_chat(SYSTEM, [{"role": "user", "content": "warm owned SDK"}], {"max_completion_tokens": 512})
+        assert warm[0] == "OK" and len(wire) == 1
+        parts = [("retrieval", canonical({"items": ["retain conditions " * 30000 if oversize else "仅演练内网"]})), ("question", "允许公网吗？")]
+        with request_budget_guard(None, parts) as budgets:
+            result = await model.async_chat(SYSTEM, [{"role": "user", "content": content} for _, content in parts], {"max_completion_tokens": 512})
+        assert len(budgets) == 1
+        if oversize:
+            assert not budgets[0]["allowed"] and len(wire) == 1
+        else:
+            assert result[0] == "OK" and budgets[0]["allowed"] and len(wire) == 2
+            if request_scoped:
+                assert clients[0] is not clients[1], "LiteLLM should use a new client for each request"
+            else:
+                assert clients[0] is clients[1], "the same cached HTTP/SDK client must be exercised"
+    finally:
+        if isinstance(model, Base):
+            await model.async_client.close()
+            model.client.close()
+    assert all(client.is_closed for client in clients)

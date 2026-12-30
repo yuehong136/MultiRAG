@@ -43,14 +43,14 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	if err != nil || !strings.HasPrefix(strings.TrimPrefix(address.Path, "/"), "multirag_after9d_b_docs_") {
 		t.Fatal("unowned database")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(t.TempDir(), "docs.yaml")
 	if err := os.WriteFile(cfg, []byte("server:\n  secret_key: owned-document-list-secret-key-32-characters\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(cfg); err != nil {
+	if err := server.Init(cfg); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

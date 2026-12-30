@@ -84,6 +84,28 @@ class KnowledgebaseService(CommonService):
             query = query.where(cls.model.id != exclude_id)
         return db.scalar(query.limit(1)) is not None
 
+    @classmethod
+    def available_name(cls, db: Session, *, tenant_id: str, name: str) -> str:
+        """Allocate a creation suffix. The partial unique index decides concurrent races."""
+        if not cls.name_exists(db, tenant_id=tenant_id, name=name):
+            return name
+        # Query all suffixes once, using the index's case folding. Do not treat
+        # underscores or percent signs in a user's name as SQL wildcards.
+        n = len(name)
+        rows = select(func.substr(cls.model.name, n + 1)).where(
+            cls.model.tenant_id == tenant_id,
+            cls.model.status == StatusEnum.VALID.value,
+            func.lower(func.substr(cls.model.name, 1, n)) == func.lower(name),
+        )
+        used = set(db.scalars(rows))
+        number = 1
+        while f"({number})" in used:
+            number += 1
+        candidate = f"{name}({number})"
+        if len(candidate.encode()) > DATASET_NAME_LIMIT:
+            raise ValueError("Dataset name is too long to append a numeric suffix")
+        return candidate
+
     @staticmethod
     def is_name_conflict(error: IntegrityError) -> bool:
         return getattr(getattr(error.orig, "diag", None), "constraint_name", None) == "idx_kb_tenant_name_ci"
@@ -424,8 +446,8 @@ class KnowledgebaseService(CommonService):
             cls.model.raptor_task_finish_at,
             cls.model.mindmap_task_id,
             cls.model.mindmap_task_finish_at,
-            cls.model.artifact_task_id,
-            cls.model.artifact_task_finish_at,
+            cls.model.wiki_task_id,
+            cls.model.wiki_task_finish_at,
             cls.model.skill_task_id,
             cls.model.skill_task_finish_at,
             cls.model.structure_graph_task_id,
@@ -697,6 +719,12 @@ class KnowledgebaseService(CommonService):
         return [dict(row) for row in (await db.execute(statement)).mappings()]
 
     @classmethod
+    def can_list_all(cls, db: Session, joined_tenant_ids: Sequence[str], user_id: str, ids: Sequence[str]) -> bool:
+        """Check every requested object independently of the display filters and page."""
+        stmt = select(func.count(cls.model.id)).where(cls._visibility_and_status_filter(user_id, joined_tenant_ids), cls.model.id.in_(ids))
+        return bool(ids) and db.scalar(stmt) == len(ids)
+
+    @classmethod
     def get_list(
         cls,
         db: Session,
@@ -711,6 +739,7 @@ class KnowledgebaseService(CommonService):
         keywords: str | None = None,
         parser_id: str | None = None,
         owner_ids: Sequence[str] | None = None,
+        ids: Sequence[str] | None = None,
     ) -> tuple[list[dict], int]:
         """
         # Get list of datasets with filtering and pagination
@@ -736,6 +765,8 @@ class KnowledgebaseService(CommonService):
             query = query.filter(cls.model.tenant_id.in_(owner_ids))
 
         # 根据ID和名称进行进一步过滤（如果有提供）
+        if ids is not None:
+            query = query.filter(cls.model.id.in_(ids))
         if id:
             query = query.filter(cls.model.id == id)
         if name:

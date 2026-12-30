@@ -195,7 +195,9 @@ async def test_retry_budget_survives_tool_and_summary(monkeypatch: pytest.Monkey
     answer, tokens = await run(model, stream)
     assert len(requests) == 3 and session.calls == ["send"]
     assert len([item for item in requests[-1] if item.get("role") == "tool"]) == 1
-    assert sum("Exceed max rounds" in item.get("content", "") for item in requests[-1]) == int(summary)
+    (continuation,) = [item for item in requests[-1] if item.get("role") == "assistant" and item.get("tool_calls")]
+    assert continuation["content"] is None
+    assert sum("Exceed max rounds" in (item.get("content") or "") for item in requests[-1]) == int(summary)
     if already_retried:
         assert "**ERROR**" in answer and "done" not in answer and tokens == 7
     else:

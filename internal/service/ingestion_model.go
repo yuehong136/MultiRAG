@@ -131,32 +131,42 @@ func ResolveIngestionPDFModel(ctx context.Context, db *gorm.DB, tenantID, modelI
 // ResolveIngestionPDFOCR binds an OCR parser to the exact tenant instance.
 // Registered image models keep using the vision resolver. No registered
 // selection may silently fall back to server credentials or another tenant.
-func ResolveIngestionPDFOCR(ctx context.Context, db *gorm.DB, tenantID, id string) (method, endpoint, key string, err error) {
+func ResolveIngestionPDFOCR(ctx context.Context, db *gorm.DB, tenantID, id string) (method, endpoint, key string, options map[string]any, err error) {
 	if err := ctx.Err(); err != nil {
-		return "", "", "", err
+		return "", "", "", nil, err
 	}
 	unavailable := errors.New("registered PDF model unavailable")
 	if tenantID == "" || !models.IsRegisteredModelID(id) {
-		return "", "", "", unavailable
+		return "", "", "", nil, unavailable
 	}
 	if err := requireActiveModelTenant(ctx, db, tenantID); err != nil {
-		return "", "", "", err
+		return "", "", "", nil, err
 	}
 	stored, instance, provider, err := getModelInstanceAndProviderByID(ctx, db, tenantID, id, entity.ModelTypeOCR|entity.ModelTypeImage2Text)
 	if err != nil {
-		return "", "", "", unavailable
+		return "", "", "", nil, unavailable
 	}
 	if !entity.ModelType(stored.ModelType).Has(entity.ModelTypeOCR) {
-		return "", "", "", nil
+		return "", "", "", nil, nil
 	}
 	if strings.EqualFold(provider.ProviderName, "Mistral OCR") {
-		return "mistral ocr", "", "", nil
+		return "mistral ocr", "", "", nil, nil
 	}
 	extra, err := decodeProviderInstanceExtra(instance.Extra)
 	if err != nil || extra.BaseURL == "" || provider.ProviderName == "" {
-		return "", "", "", unavailable
+		return "", "", "", nil, unavailable
 	}
-	return strings.ToLower(provider.ProviderName), extra.BaseURL, instance.APIKey, nil
+	if provider.ProviderName == "SoMark" {
+		key, options, err = soMarkCredential(instance.APIKey)
+		if err != nil {
+			return "", "", "", nil, unavailable
+		}
+		for name, value := range soMarkModelOptions(stored.Extra) {
+			options[name] = value
+		}
+		return "somark", extra.BaseURL, key, options, nil
+	}
+	return strings.ToLower(provider.ProviderName), extra.BaseURL, instance.APIKey, nil, nil
 }
 
 // ResolveIngestionMediaModel uses the active tenant's registered default.

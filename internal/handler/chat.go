@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -73,25 +72,15 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	// Parse query parameters
 	keywords := c.Query("keywords")
 
-	page := 0
-	if pageStr := c.Query("page"); pageStr != "" {
-		if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
-			page = p
-		}
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
 	}
 
-	pageSize := 0
-	if pageSizeStr := c.Query("page_size"); pageSizeStr != "" {
-		if ps, err := strconv.Atoi(pageSizeStr); err == nil && ps > 0 {
-			pageSize = ps
-		}
-	}
-
-	orderby := c.DefaultQuery("orderby", "create_time")
-
-	desc := true
-	if descStr := c.Query("desc"); descStr != "" {
-		desc = descStr != "false"
+	orderby, desc, ok := chatOrder(c)
+	if !ok {
+		return
 	}
 
 	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
@@ -360,4 +349,15 @@ func (h *ChatHandler) SetMindMapDependencies(search *service.SearchService, chun
 
 func (h *ChatHandler) MindMap(c *gin.Context) {
 	runMindMap(c, h.searchSvc, h.chunkSvc, h.llm, true)
+}
+
+func chatOrder(c *gin.Context) (string, bool, bool) {
+	field := c.DefaultQuery("orderby", "create_time")
+	switch field {
+	case "create_time", "update_time", "name":
+		return field, !strings.EqualFold(c.Query("desc"), "false"), true
+	default:
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid orderby field: "+field)
+		return "", false, false
+	}
 }

@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.routing import APIRoute
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import MutableHeaders
+from starlette.types import Message, Receive, Scope, Send
 
 from api.apps.deps import get_storage
 from api.db.db_models import CompilationVersion, get_async_db
@@ -13,9 +15,20 @@ from api.db.services.compilation_service import dataset, public_version
 from api.db.services.file_commit_service import CommitError, CreateCommit, FileCommitService, build_tree, diff_trees, public_commit
 from api.identity.principal import Principal
 from api.utils.api_utils import async_current_user
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 
 
 class CommitRoute(APIRoute):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Include exceptions resolved by FastAPI (auth and validation), even
+        # when no endpoint body is reached. Snapshot visibility can change.
+        async def private_response(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "private, no-store"
+            await send(message)
+
+        await super().handle(scope, receive, private_response)
+
     def get_route_handler(self) -> Any:
         original = super().get_route_handler()
 
@@ -25,6 +38,8 @@ class CommitRoute(APIRoute):
             try:
                 return await original(request)
             except CommitError as exc:
+                if request.method == "HEAD":
+                    return Response(status_code=exc.status)
                 return JSONResponse({"code": exc.status, "message": str(exc), "data": None}, status_code=exc.status)
 
         return handle
@@ -50,9 +65,7 @@ async def create(request: Request, entity_id: str, body: CreateCommit, user: Use
     return success(await svc.create(request.scope["route"].name.split(":")[0], entity_id, user.tenant_id, user.id, body))
 
 
-async def history(
-    request: Request, entity_id: str, user: User, svc: Service, page: int = Query(1, ge=1), page_size: int = Query(15, ge=1, le=100), desc: bool = True, slug: str | None = None
-) -> dict[str, Any]:
+async def history(request: Request, entity_id: str, user: User, svc: Service, page: PageQuery = 1, page_size: PageSizeQuery = 30, desc: bool = True, slug: str | None = None) -> dict[str, Any]:
     if request.scope["route"].name.startswith("datasets:"):
         kb = await dataset(svc.db, entity_id, user.id)
         if kb is None:
@@ -111,13 +124,13 @@ async def content(request: Request, entity_id: str, commit_id: str, file_id: str
     return success({"content": data.decode("utf-8", errors="replace")})
 
 
-@router.get("/files/{file_id}/versions")
+@router.get("/workspace-files/{file_id}/versions")
 async def versions(file_id: str, user: User, svc: Service) -> dict[str, Any]:
     return success(await svc.versions(user.tenant_id, user.id, file_id))
 
 
 # Static /diff must precede /{commit_id}. No skill or memory resolver exists.
-for scope in ("folders", "workspaces", "workspace", "datasets"):
+for scope in ("workspaces", "datasets"):
     for suffix, method, endpoint in (
         ("/commits", "POST", create),
         ("/commits", "GET", history),
@@ -128,4 +141,6 @@ for scope in ("folders", "workspaces", "workspace", "datasets"):
         ("/commits/{commit_id}/tree", "GET", tree),
         ("/commits/{commit_id}/files/{file_id}/content", "GET", content),
     ):
-        router.add_api_route(f"/{scope}/{{entity_id}}{suffix}", endpoint, methods=[method], name=f"{scope}:{endpoint.__name__}")
+        router.add_api_route(
+            f"/{scope}/{{entity_id}}{suffix}", endpoint, methods=[method], dependencies=[Depends(parse_pagination)] if endpoint is history else [], name=f"{scope}:{endpoint.__name__}"
+        )

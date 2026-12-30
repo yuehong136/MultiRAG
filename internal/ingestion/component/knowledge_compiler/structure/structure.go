@@ -11,19 +11,21 @@ import (
 	"fmt"
 
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
-	"multirag/internal/utility"
 )
 
-// structureBatchTokenBudget caps one extraction batch's packed chunk tokens.
-// Python derives the budget from chat_mdl.max_length minus the prompt
-// overhead; the Go ChatInvoker seam does not expose the model window, so we
-// use the same conservative constant the wiki variant uses.
 const structureBatchTokenBudget = 4096
+
+func structureBudget(kind string, contextLength int) int {
+	if kind != "knowledge_graph" {
+		return structureBatchTokenBudget
+	}
+	return min(4096, max(2048, contextLength/10))
+}
 
 // Run executes the structure variant:
 //  1. MAP — per-batch two-stage (node → edge) extraction, parallel across
 //     batches, results kept in batch order (mirrors _run_chunked_pipeline).
-//  2. DEDUP — sequential LLM-judged merge in batch order, grouped by
+//  2. DEDUP — batched judgments with dependent survivors reconciled in input order, grouped by
 //     relation endpoints, then a relation-rewrite pass for entity aliases
 //     (mirrors _struct_local_dedup).
 //  3. KIND POST-PROCESSING — chain validation for list/timeline (LLM
@@ -46,31 +48,37 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		Variant:      common.VariantStructure,
 		Lang:         param.Language,
 		ParserConfig: parserConfig,
-		TemplateID:   common.FirstNonEmpty(param.TemplateIDs...),
+		TemplateID:   param.TemplateID,
 	}
 
 	nodePrompt, edgePromptTmpl := HypergraphPrompts(parserConfig, param.Language)
 
 	// ---- MAP ----
-	batches := common.PackBatches(inputs.Chunks, structureBatchTokenBudget, deps.Tokenizer)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	kind, _ := parserConfig["kind"].(string)
+	batches := common.PackBatches(inputs.Chunks, structureBudget(kind, deps.LLMMaxLength), deps.Tokenizer)
+	grouped := make([][]common.Chunk, len(batches))
 	perBatch := make([][]common.Product, len(batches))
-	n := param.MaxWorkers
-	if n <= 0 {
-		n = 1
-	}
-	wp := utility.NewWorkerPool[func() error, struct{}](n, n,
-		func(_ context.Context, fn func() error) (struct{}, error) { return struct{}{}, fn() })
-	var futs []utility.WorkerPoolFuture[func() error, struct{}]
+	jobs := make([]func() error, len(batches))
 	for i, batch := range batches {
-		i, batch := i, batch
-		f, err := wp.Submit(ctx, func() error {
-			packed, batchIDs := PackBatch(batch)
+		jobs[i] = func() (err error) {
+			defer func() {
+				if err != nil {
+					cancel(err)
+				}
+			}()
+			_, batchIDs := PackBatch(batch)
 			if len(batchIDs) == 0 {
 				return nil
 			}
-			nodes, edges, err := extractHypergraph(ctx, deps, cfg, nodePrompt, edgePromptTmpl, packed)
+			nodes, edges, sources, err := extractHypergraph(ctx, deps, cfg, nodePrompt, edgePromptTmpl, batch)
 			if err != nil {
 				return err
+			}
+			if len(sources) > 0 {
+				grouped[i] = sources
+				_, batchIDs = PackBatch(sources)
 			}
 			rows, err := buildRows(ctx, deps, cfg, nodes, edges, batchIDs)
 			if err != nil {
@@ -78,35 +86,33 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 			}
 			perBatch[i] = rows
 			return nil
-		})
-		if err != nil {
-			wp.StopWait()
-			return common.Outputs{}, err
 		}
-		futs = append(futs, f)
 	}
-	wp.StopWait()
-	for _, f := range futs {
-		res, err := f.Wait(ctx)
-		if err != nil {
-			return common.Outputs{}, err
+	if err := common.SubmitCompilerJobs(ctx, jobs); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return common.Outputs{}, cause
 		}
-		if res.Err != nil {
-			return common.Outputs{}, res.Err
-		}
+		return common.Outputs{}, err
 	}
 
+	var formal []common.Chunk
+	for _, sources := range grouped {
+		formal = append(formal, sources...)
+	}
+	if len(formal) > 0 {
+		inputs.Chunks = formal
+	}
 	// ---- DEDUP ----
-	// Sequential in batch order so merge outcomes are deterministic and match
-	// Python's _struct_local_dedup (which folds docs in list order).
 	decider := NewLLMMergeDecider(deps.Chat, llmID, deps.Embed, param.SimilarityThreshold)
+	decider.SetMaxBatchTokens(deps.LLMMaxLength, deps.LLMMaxOutput)
+	decider.Tokenizer = deps.Tokenizer
 	deduper := NewGroupedDeduper(decider)
+	var items []common.Product
 	for _, rows := range perBatch {
-		for _, row := range rows {
-			if err := deduper.Add(ctx, row); err != nil {
-				return common.Outputs{}, err
-			}
-		}
+		items = append(items, rows...)
+	}
+	if err := deduper.AddBatch(ctx, items, param.SimilarityThreshold); err != nil {
+		return common.Outputs{}, err
 	}
 	if err := deduper.RewriteRelations(ctx, decider.Aliases(), deps.Embed); err != nil {
 		return common.Outputs{}, err
@@ -145,29 +151,16 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		return common.Outputs{}, err
 	}
 
-	// Stream the merged products (plus the graph) through a ProductSink so the
-	// flush policy caps peak memory instead of holding the full result set.
-	sink := common.NewProductSink(ctx, param.Guardrails, inputs.Sink)
-	for _, p := range prods {
-		if err := sink.Add(p); err != nil {
-			return common.Outputs{}, err
-		}
-	}
-	if err := sink.Add(graphProduct); err != nil {
-		return common.Outputs{}, err
-	}
+	// Buffer every product (plus the graph) in one slice; the component merges
+	// them into the upstream chunk stream (matching Python, which appends
+	// compiled units onto the chunk list).
+	products := append([]common.Product{}, prods...)
+	products = append(products, graphProduct)
 
 	out := common.Outputs{
-		Products:          sink.Products(),
-		VectorBytes:       sink.Bytes(),
-		Items:             sink.TotalItems(),
-		Flushed:           sink.Flushed(),
+		RechunkedChunks:   formal,
+		Products:          products,
 		DuplicatesDropped: stats.DuplicatesDropped,
-	}
-	// Capacity guardrails (centralised in common.EnforceGuardrails so every
-	// variant honours the same policy — error/flush/none — without drift).
-	if err := out.EnforceGuardrails(param.Guardrails, inputs.Sink, ctx); err != nil {
-		return common.Outputs{}, err
 	}
 	return out, nil
 }

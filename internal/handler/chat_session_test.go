@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -62,6 +63,9 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 	})
 	api.GET("/chats", handler.NewChatHandler(service.NewChatService(), nil).ListChats)
 	api.GET("/chats/:chat_id/sessions", h.ListChatSessions)
+	api.POST("/chats/:chat_id/sessions", h.CreateSession)
+	api.DELETE("/chats/:chat_id/sessions", h.DeleteSessions)
+	api.POST("/chat/completions", h.ChatCompletions)
 	api.GET("/chats/:chat_id/sessions/:session_id", h.GetSession)
 	api.PATCH("/chats/:chat_id/sessions/:session_id", h.UpdateSession)
 	send := func(user, method, path, body string, code common.ErrorCode) any {
@@ -80,12 +84,15 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 		if err := dec.Decode(&env); err != nil || w.Code != 200 || env.Code != code || env.Message == "" {
 			t.Fatal(user, method, path, w.Code, env, err)
 		}
-		if (body == "" || body == "{}") && method == "PATCH" && env.Message != "request body cannot be empty" {
-			t.Fatal(env)
+		if code == common.CodeAuthenticationError && env.Message != "no authorization" {
+			t.Fatalf("unexpected authorization response %v", env)
+		}
+		if code == common.CodeArgumentError && (method == "DELETE" || method == "POST" || method == "PATCH") && env.Message != "Malformed JSON syntax: Missing commas/brackets or invalid encoding" {
+			t.Fatal(env.Message)
 		}
 		return env.Data
 	}
-	list := send(actor, "GET", "/chats?page=2&page_size=1&orderby=id&desc=false", "", 0).(map[string]any)
+	list := send(actor, "GET", "/chats?page=2&page_size=1&orderby=name&desc=FaLSe", "", 0).(map[string]any)
 	if list["total"] != json.Number("2") || len(list["chats"].([]any)) != 1 || list["chats"].([]any)[0].(map[string]any)["id"] != "two" {
 		t.Fatal(list)
 	}
@@ -104,13 +111,34 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 	before := read()
 	send("", "GET", path, "", common.CodeUnauthorized)
 	send(member, "GET", path, "", common.CodeAuthenticationError)
+	for _, method := range []string{"POST", "DELETE"} {
+		if data := send(foreign, method, "/chats/one/sessions", "{}", common.CodeAuthenticationError); data != false {
+			t.Fatalf("unexpected denial: %v", data)
+		}
+	}
 	send(foreign, "PATCH", path, `{"name":"denied"}`, common.CodeAuthenticationError)
 	send(actor, "GET", "/chats/hidden/sessions/hidden", "", common.CodeAuthenticationError)
 	for _, id := range []string{"foreign", "other", "missing"} {
 		send(actor, "GET", "/chats/one/sessions/"+id, "", common.CodeDataError)
 		send(actor, "PATCH", "/chats/one/sessions/"+id, `{"name":"denied"}`, common.CodeDataError)
 	}
-	for _, body := range []string{"", "{}", `{"name":"a","name":"b"}`, `{"name":"a"}{}`} {
+	for _, body := range []string{"", "{}"} {
+		result := send(actor, "PATCH", path, body, 0).(map[string]any)
+		if result["id"] != "legacy" || result["name"] != name || before != read() {
+			t.Fatal("empty update changed row")
+		}
+		send(member, "PATCH", path, body, common.CodeAuthenticationError)
+	}
+	for _, method := range []string{"POST", "DELETE"} {
+		send(actor, method, "/chats/one/sessions", `{"name":`, common.CodeArgumentError)
+	}
+	for _, body := range []string{"", "{}", `{"ids":[]}`} {
+		send(actor, "DELETE", "/chats/one/sessions", body, common.CodeSuccess)
+	}
+	send(actor, "GET", "/chats?orderby=id", "", common.CodeArgumentError)
+	send(actor, "GET", "/chats/one/sessions?orderby=unknown", "", common.CodeArgumentError)
+	send(member, "GET", "/chats/one/sessions?page_size=1", "", common.CodeAuthenticationError)
+	for _, body := range []string{`{"name":"a","name":"b"}`, `{"name":"a"}{}`, "null", " "} {
 		send(actor, "PATCH", path, body, common.CodeArgumentError)
 	}
 	for _, body := range []string{`{"name":" "}`, `{"name":3}`, `{"reference":[]}`, `{"messages":[]}`, `{"message":null}`} {
@@ -153,4 +181,42 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 		t.Fatal(reopened)
 	}
 	f.Journal.Event("chat-session-readback", map[string]any{"id": created.ID, "sql_rename_length": 255, "references_preserved": true, "total": 2})
+	for i := 0; i < 31; i++ {
+		id := fmt.Sprintf("p%02d", i)
+		if err := f.DB.Create(&entity.ChatSession{ID: id, Name: &name, DialogID: "two", UserID: &actor, Message: wrapped, Reference: refs}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := func(query string) []any { return send(actor, "GET", "/chats/two/sessions?"+query, "", 0).([]any) }
+	if len(page("")) != 30 || len(page("page=2")) != 2 || len(page("page_size=100")) != 32 {
+		t.Fatal("page size")
+	}
+	for _, query := range []string{"page=bad&page_size=bad", "page_size=-1", "page_size=0", "orderby=name&page=-3&page_size=1"} {
+		send(actor, "GET", "/chats/two/sessions?"+query, "", common.CodeArgumentError)
+	}
+	for query, want := range map[string]string{"id=p13&name=initial": "p13", "orderby=name&desc=FALSE&page_size=2&page=2": "p01", "orderby=name&page=1&page_size=1": "p30"} {
+		rows := page(query)
+		if len(rows) == 0 || rows[0].(map[string]any)["id"] != want {
+			t.Fatal(query, len(rows))
+		}
+	}
+	if len(page("id=legacy"))+len(page("id=p13&name=unknown")) != 0 {
+		t.Fatal("filter leaked data")
+	}
+	for _, tc := range []struct {
+		body string
+		code common.ErrorCode
+	}{
+		{`{"session_id":"missing","question":"q","stream":false}`, common.CodeDataError},
+		{`{"chat_id":"two","session_id":"missing","question":"q","stream":false}`, common.CodeDataError},
+		{`{"chat_id":"theirs","question":"q","stream":false}`, common.CodeAuthenticationError},
+	} {
+		send(actor, "POST", "/chat/completions", tc.body, tc.code)
+	}
+	send(actor, "DELETE", "/chats/two/sessions", `{"delete_all":true}`, 0)
+	var left, other int
+	if err := f.Read.QueryRow("select count(*) filter (where dialog_id='two'), count(*) filter (where id='foreign') from t_ai_conversations").Scan(&left, &other); err != nil || left != 0 || other != 1 {
+		t.Fatal(err, left, other)
+	}
+
 }

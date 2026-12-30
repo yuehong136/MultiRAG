@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Text as SAText
 from sqlalchemy import (
+    Select,
+    and_,
     asc,
     func,
     or_,
@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import desc as sa_desc
 from sqlalchemy.sql.elements import ColumnElement
 
-from api.db.db_models import API4Conversation, APIToken, Dialog, Tenant
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, APIToken, Dialog, Tenant
 from api.db.services.common_service import CommonService
 from common.constants import StatusEnum
 from common.time_utils import current_timestamp, datetime_format
@@ -102,13 +102,73 @@ class API4ConversationService(CommonService):
         excl = set(names)
         return [c for c in cls._all_columns() if c.name not in excl]
 
-    # ---------- 列表分页 ----------
+    @classmethod
+    def runner_scope(cls, actor_id: str) -> ColumnElement[bool]:
+        """A visitor label is supplied by the client. Only the recorded runner identifies an account."""
+        conflicting_origin = (
+            select(AgentExecutionOrigin.id)
+            .where(
+                AgentExecutionOrigin.id == cls.model.id,
+                or_(AgentExecutionOrigin.platform_user_id != actor_id, AgentExecutionOrigin.agent_id != cls.model.dialog_id),
+            )
+            .exists()
+        )
+        return and_(cls.model.user_id == actor_id, ~conflicting_origin)
+
+    @classmethod
+    def page_queries(
+        cls,
+        dialog_id: str,
+        page_number: int,
+        items_per_page: int,
+        orderby: str,
+        desc: bool,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        include_dsl: bool = True,
+        keywords: str = "",
+        from_date: str | None = None,
+        to_date: str | None = None,
+        source: str | None = None,
+        runner_id: str | None = None,
+    ) -> tuple[Select[tuple[int]], Select[Any]]:
+        if runner_id is not None:
+            fields = [cls.model.id, cls.model.name]
+        else:
+            fields = cls._all_columns() if include_dsl else cls._columns_excluding("dsl")
+        base = select(*fields).where(cls.model.dialog_id == dialog_id)
+        if runner_id is not None:
+            base = base.where(cls.runner_scope(runner_id))
+        if source is not None:
+            base = base.where(cls.model.source == source)
+        if session_id:
+            base = base.where(cls.model.id == session_id)
+        if user_id:
+            base = base.where(cls.model.user_id == user_id)
+        if keywords:
+            base = base.where(or_(cls.model.id.icontains(keywords, autoescape=True), cls.model.name.icontains(keywords, autoescape=True)))
+
+        date_field = cls.model.update_date if orderby.startswith("update_") else cls.model.create_date
+        start = cls._normalize_query_date(from_date) if from_date is not None else None
+        end = cls._normalize_query_date(to_date, is_end=True) if to_date is not None else None
+        if start and end and start > end:
+            raise ValueError("invalid date range")
+        if start:
+            base = base.where(date_field >= start)
+        if end:
+            base = base.where(date_field <= end)
+        total = select(func.count()).select_from(base.with_only_columns(cls.model.id).subquery())
+        order = sa_desc if desc else asc
+        page = base.order_by(order(getattr(cls.model, orderby)), order(cls.model.id)).offset((page_number - 1) * items_per_page).limit(items_per_page)
+        return total, page
+
     @classmethod
     def get_list(
         cls,
         db: Session,
         dialog_id: str,
-        tenant_id: str,  # 保留参数，若后续要按租户隔离可加 where 条件
+        tenant_id: str,
         page_number: int,
         items_per_page: int,
         orderby: str,
@@ -117,73 +177,11 @@ class API4ConversationService(CommonService):
         user_id: str | None = None,
         include_dsl: bool = True,
         keywords: str = "",
-        from_date: str | None = None,
-        to_date: str | None = None,
-        exp_user_id: str | None = None,
-        *,
-        source: str | None = None,
-    ) -> tuple[int, list[dict]]:
-        """
-        返回： (count, sessions_as_dicts)
-        - include_dsl=False：会排除 dsl 列，降低负载
-        - keywords: 对 message 文本做不区分大小写包含（如 message 是 JSON/Text 可按需调整）
-        - from_date/to_date: 对 create_date 过滤（字符串或 iso/datetime 均可）
-        """
-        # 列选择
-        fields = cls._all_columns() if include_dsl else cls._columns_excluding("dsl")
-
-        base = select(*fields).where(cls.model.dialog_id == dialog_id)
-        if source is not None:
-            base = base.where(cls.model.source == source)
-
-        if id:
-            base = base.where(cls.model.id == id)
-        if user_id:
-            base = base.where(cls.model.user_id == user_id)
-
-        if keywords:
-            # Older exports can contain literal Unicode escapes, which
-            # acquire another backslash when the JSONB is cast to text.
-            term = keywords.lower()
-            escaped = json.dumps(term, ensure_ascii=True)[1:-1]
-            terms = dict.fromkeys((term, json.dumps(term, ensure_ascii=False)[1:-1], escaped, json.dumps(escaped)[1:-1]))
-            message = func.lower(func.cast(cls.model.message, SAText))
-            base = base.where(or_(*(message.contains(value, autoescape=True) for value in terms)))
-
-        date_field = cls.model.update_date if orderby.startswith("update_") else cls.model.create_date
-        if from_date:
-            base = base.where(date_field >= cls._normalize_query_date(from_date))
-        if to_date:
-            base = base.where(date_field <= cls._normalize_query_date(to_date, is_end=True))
-        if exp_user_id:
-            base = base.where(cls.model.exp_user_id == exp_user_id)
-
-        # 排序
-        order_col = getattr(cls.model, orderby)
-        base = base.order_by(sa_desc(order_col) if desc else asc(order_col), sa_desc(cls.model.id) if desc else asc(cls.model.id))
-
-        # 统计总数
-        total = db.execute(select(func.count()).select_from(base.subquery())).scalar_one()
-
-        # 分页
-        stmt = base.offset((page_number - 1) * items_per_page).limit(items_per_page)
-
-        rows = db.execute(stmt).mappings().all()
-        return total, [dict(r) for r in rows]
-
-    @classmethod
-    def get_names(cls, db: Session, dialog_id: str, exp_user_id: str) -> list[dict]:
-        stmt = (
-            select(cls.model.id, cls.model.name)
-            .where(
-                cls.model.dialog_id == dialog_id,
-                cls.model.source == "agent",
-                cls.model.exp_user_id == exp_user_id,
-            )
-            .order_by(sa_desc(cls.model.create_date))
-        )
-        rows = db.execute(stmt).mappings().all()
-        return [dict(r) for r in rows]
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """The authenticated bot list shares the page query without the Agent-only projection."""
+        count, page = cls.page_queries(dialog_id, page_number, items_per_page, orderby, desc, session_id=id, user_id=user_id, include_dsl=include_dsl, keywords=keywords)
+        total = db.execute(count).scalar_one()
+        return total, [dict(row) for row in db.execute(page).mappings()]
 
     @classmethod
     def append_bot_turn(
@@ -202,7 +200,7 @@ class API4ConversationService(CommonService):
             tenant = db.scalar(select(Tenant.id).where(Tenant.id == tenant_id, Tenant.status == active).with_for_update(read=True))
             dialog = db.scalar(select(Dialog.id).where(Dialog.id == dialog_id, Dialog.tenant_id == tenant_id, Dialog.status == active).with_for_update(read=True))
             if not tenant or not dialog:
-                raise PermissionError("Authentication error: no access to this chatbot!")
+                raise PermissionError("authentication error: no access to this chatbot")
             current = db.scalar(
                 select(API4Conversation)
                 .where(
@@ -215,7 +213,7 @@ class API4ConversationService(CommonService):
                 .with_for_update()
             )
             if current is None:
-                raise PermissionError("Authentication error: no access to this chatbot!")
+                raise PermissionError("authentication error: no access to this chatbot")
             if (current.message is not None and not isinstance(current.message, list)) or (current.reference is not None and not isinstance(current.reference, list)):
                 raise ValueError("Invalid chatbot history")
             current.message = [*(current.message or []), question, answer]

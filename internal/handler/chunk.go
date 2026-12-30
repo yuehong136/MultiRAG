@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -100,12 +99,7 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 		return
 	}
 
-	page, err := parsePositiveQueryInt(c, "page", 1)
-	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
-		return
-	}
-	size, err := parsePositiveQueryInt(c, "page_size", 30)
+	page, size, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
@@ -138,17 +132,6 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 		return
 	}
 	common.SuccessWithData(c, resp, "success")
-}
-func parsePositiveQueryInt(c *gin.Context, name string, defaultValue int) (int, error) {
-	raw := strings.TrimSpace(c.Query(name))
-	if raw == "" {
-		return defaultValue, nil
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("%s must be a positive integer", name)
-	}
-	return value, nil
 }
 
 func parseAvailableQuery(raw string) (int, bool, error) {
@@ -460,17 +443,17 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 	}
 	importantKeywords, err := addChunkStringListField(rawBody, "important_keywords", "`important_keywords` is required to be a list", "`important_keywords` must be a list of strings")
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	questions, err := addChunkStringListField(rawBody, "questions", "`questions` is required to be a list", "`questions` must be a list of strings")
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	tagKwd, err := addChunkStringListField(rawBody, "tag_kwd", "`tag_kwd` is required to be a list", "`tag_kwd` must be a list of strings")
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	imageBase64, err := addChunkStringPtrField(rawBody, "image_base64")

@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // Test the actual cloud storage client and factory against a controlled JSON
@@ -119,52 +119,56 @@ func TestGCSFactoryObjectLifecycle(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("gcs:\n  bucket: ignored\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.Init(cfg); err != nil {
+	snapshot, err := serverconfig.Load(cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InitStorageFactory(); err != nil {
+	section := snapshot.StorageEngine()
+	isolateStorage(t)
+	if err := Init(t.Context(), section); err != nil {
 		t.Fatal(err)
 	}
-	defer CloseStorage()
-	store := GetStorageFactory().GetStorage()
-	if !store.Health() || Readiness(t.Context()) != nil || GetStorageFactory().GetStorageType() != StorageGCS {
+	store, ok := GetStorageFactory().GetStorage().(*GCSStorage)
+	if !ok || !store.Health(t.Context()) || Readiness(t.Context()) != nil {
 		t.Fatal("factory readiness")
 	}
-	duplicate, err := GetStorageFactory().Create(StorageGCS)
+	duplicate, err := NewGCSStorage(t.Context(), *section.GCS)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer duplicate.Close()
-	if err = store.Put("tenant", "folder/same", []byte("payload")); err != nil {
+	if duplicate == store || section.GCS.PrefixPath != "/stage/" || store.config.PrefixPath != "stage/" {
+		t.Fatal("GCS initialization must normalize an independent copy")
+	}
+	if err = store.Put(t.Context(), "tenant", "folder/same", []byte("payload")); err != nil {
 		t.Fatal(err)
 	}
-	data, err := duplicate.Get("tenant", "folder/same")
+	data, err := duplicate.Get(t.Context(), "tenant", "folder/same")
 	if err != nil || string(data) != "payload" {
 		t.Fatal(string(data), err)
 	}
-	names, err := store.ListObjects("tenant")
+	names, err := store.ListObjects(t.Context(), "tenant")
 	if err != nil || len(names) != 2 {
 		t.Fatal(names, err)
 	}
-	if store.Move("tenant", "missing", "tenant", "no") || !store.Move("tenant", "folder/same", "tenant", "moved") || store.ObjExist("tenant", "folder/same") || !store.ObjExist("tenant", "moved") {
+	if store.Move(t.Context(), "tenant", "missing", "tenant", "no") || !store.Move(t.Context(), "tenant", "folder/same", "tenant", "moved") || store.ObjExist(t.Context(), "tenant", "folder/same") || !store.ObjExist(t.Context(), "tenant", "moved") {
 		t.Fatal("move failed")
 	}
-	if err = store.RemoveBucket(""); err == nil {
+	if err = store.RemoveBucket(t.Context(), ""); err == nil {
 		t.Fatal("unscoped removal")
 	}
-	if err = store.RemoveBucket("tenant"); err != nil {
+	if err = store.RemoveBucket(t.Context(), "tenant"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Get("tenant", "moved"); !errors.Is(err, ErrNotFound) {
+	if _, err = store.Get(t.Context(), "tenant", "moved"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	concrete := store.(*GCSStorage)
-	if _, err = concrete.ObjectExistsContext(t.Context(), "tenant", "denied"); err == nil {
+	if _, err = store.ObjectExists(t.Context(), "tenant", "denied"); err == nil {
 		t.Fatal("403 treated as absent")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err = concrete.RemoveContext(ctx, "tenant2", "same"); err == nil {
+	if err = store.Remove(ctx, "tenant2", "same"); err == nil {
 		t.Fatal("canceled delete")
 	}
 	mu.Lock()

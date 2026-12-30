@@ -102,7 +102,11 @@ def test_duplicate_names_reserve_original_suffixes(parser: list[dict[str, Any]],
         assert rows[0]["chunk_data"]["name_3"] == "Engineer"
 
 
-def test_duplicate_excel_image_belongs_to_second_column(parser: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [("forest", "forest"), ("树木🌳\n清晨", "树木🌳\n清晨"), (["tall", "green trees"], "tall\ngreen trees")],
+)
+def test_duplicate_excel_image_belongs_to_second_column(parser: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, description: str | list[str], expected: str) -> None:
     book = Workbook()
     assert book.active is not None
     book.active.append(["photo", "photo", "photo_2"])
@@ -110,10 +114,10 @@ def test_duplicate_excel_image_belongs_to_second_column(parser: list[dict[str, A
     out = BytesIO()
     book.save(out)
     monkeypatch.setattr(table.Excel, "_extract_images_from_worksheet", staticmethod(lambda *a, **kw: [{"span_type": "single_cell", "row_from": 2, "col_from": 2}]))
-    monkeypatch.setattr(table, "vision_figure_parser_figure_xlsx_wrapper", lambda **kw: [[(None, "forest")]])
+    monkeypatch.setattr(table, "vision_figure_parser_figure_xlsx_wrapper", lambda **kw: [[(None, description)]])
     rows = table.chunk("photos.xlsx", binary=out.getvalue(), callback=lambda *a: None, kb_id="kb", table_metadata_carrier=True)
     assert parser[0]["table_column_names"] == ["photo", "photo_3", "photo_2"]
-    assert rows[0][TABLE_METADATA] == {"photo": "portrait", "photo_3": "forest", "photo_2": "landscape"}
+    assert rows[0][TABLE_METADATA] == {"photo": "portrait", "photo_3": expected, "photo_2": "landscape"}
 
 
 def test_distinct_names_with_conflicting_storage_fields_still_fail(parser: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:

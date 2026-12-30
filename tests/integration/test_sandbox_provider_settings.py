@@ -704,7 +704,7 @@ def test_actual_web_sandbox_admin_client(sandbox_admin_runtime: tuple[Any, dict[
         resource.write_text(json.dumps({"host": "127.0.0.1", "port": port, "pid": os.getpid(), "closed": True}))
 
 
-def test_admin_service_list_and_details_share_public_ids(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_admin_service_list_and_details_share_service_names(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
     import socket
     from concurrent.futures import ThreadPoolExecutor
 
@@ -733,12 +733,22 @@ def test_admin_service_list_and_details_share_public_ids(sandbox_admin_runtime: 
         serving = pool.submit(broker)
         response = http.get(path, headers=headers["admin"])
         rows = response.json()["data"]
-        assert [(r["id"], r["name"], r["status"]) for r in rows] == [(0, "nats", "alive"), (1, "redis", "alive")]
+        assert [(r["type"], r["name"], r["status"]) for r in rows] == [("message_queue", "nats", "alive"), ("cache", "redis", "alive")]
         assert "hidden" not in response.text
         for row in rows:
-            detail = http.get(f"{path}/{row['id']}", headers=headers["admin"])
+            detail = http.get(f"{path}/{row['name']}", headers=headers["admin"])
             assert detail.json()["data"]["name"] == row["name"] and "hidden" not in detail.text
         serving.result()
+        for bad in ("0", "1", "nats1", "Nats", "nats%2Fextra", "%2500"):
+            missing = http.get(f"{path}/{bad}", headers=headers["admin"])
+            assert missing.status_code == 404 and "hidden" not in missing.text
+        for verb in ("DELETE", "PUT"):
+            for denied in ({}, headers["user"]):
+                assert http.request(verb, f"{path}/nats", headers=denied).status_code in {401, 403}
+            assert http.request(verb, f"{path}/0", headers=headers["admin"]).status_code == 404
+            unsupported = http.request(verb, f"{path}/nats", headers=headers["admin"])
+            assert unsupported.status_code == unsupported.json()["code"] == 501
+        assert http.post(f"{path}/nats", headers=headers["admin"]).status_code == 405
 
 
 def test_admin_storage_inventory_tracks_active_backend(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -769,26 +779,27 @@ def test_admin_storage_inventory_tracks_active_backend(sandbox_admin_runtime: tu
     monkeypatch.setattr(health_utils, "check_storage", read_only)
     root = "/api/v1/admin"
     for denied in ({}, headers["user"]):
-        for url in ("services", "service_types/file_store", "services/0"):
+        for url in ("services", "service_types/storage_engine", "services/s3"):
             assert http.get(f"{root}/{url}", headers=denied).status_code in {401, 403}
     assert not calls
     for mode, expected in (("AWS_S3", "s3"), ("MINIO", "minio"), ("OSS", None)):
         monkeypatch.setenv("STORAGE_IMPL", mode)
         calls.clear()
         listing = http.get(root + "/services", headers=headers["admin"])
-        typed = http.get(root + "/service_types/file_store", headers=headers["admin"])
+        typed = http.get(root + "/service_types/storage_engine", headers=headers["admin"])
         rows = listing.json()["data"]
         assert "hidden" not in listing.text + typed.text
-        assert [(r["id"], r["name"]) for r in rows] == ([(0, expected), (1, "redis")] if expected else [(0, "redis")])
+        assert [(r["type"], r["name"]) for r in rows] == ([("storage_engine", expected), ("cache", "redis")] if expected else [("cache", "redis")])
         assert len(typed.json()["data"]) == int(bool(expected))
         if expected:
             (named,) = typed.json()["data"]
-            assert (named["id"], named["name"]) == (0, expected)
-            detail = http.get(root + "/services/0", headers=headers["admin"])
+            assert (named["type"], named["name"]) == ("storage_engine", expected)
+            detail = http.get(root + f"/services/{expected}", headers=headers["admin"])
             assert "hidden" not in detail.text
             value = detail.json()["data"]
-            assert (value["id"], value["name"], value["status"], value["extra"]["store_type"]) == (0, expected, "alive", expected)
+            assert (value["type"], value["name"], value["status"]) == ("storage_engine", expected, "alive")
+            assert set(value) == {"name", "type", "host", "port", "elapsed", "status", "message"}
             if expected == "s3":
                 assert (value["host"], value["port"]) == ("::1", 9443)
         assert http.get(f"{root}/services/{len(rows)}", headers=headers["admin"]).json()["code"] != 0
-        assert calls == ([expected, expected] if expected else [])
+        assert calls == ([expected] * 3 if expected else [])

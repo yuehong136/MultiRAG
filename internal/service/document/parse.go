@@ -46,7 +46,9 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/pipeline"
-	"multirag/internal/server"
+	"multirag/internal/parser/chunk"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	"multirag/internal/utility"
 )
@@ -482,7 +484,7 @@ func (s *DocumentService) parseChunkHistory(ctx context.Context, base, kb string
 			// ES decorates search hits with transport metadata.
 			clean := make(map[string]any, len(row))
 			for k, v := range row {
-				if !strings.HasPrefix(k, "_") || k == "_id" && s.engineType == server.EngineElasticsearch {
+				if !strings.HasPrefix(k, "_") || k == "_id" && s.engineType == serverconfig.EngineElasticsearch || k == "_order_id" && s.engineType == serverconfig.EngineSereneDB {
 					clean[k] = v
 				}
 			}
@@ -557,7 +559,7 @@ func (s *DocumentService) Ingest(ctx context.Context, userID string, req *Ingest
 			return common.CodeServerError, errors.New("Document lookup unavailable")
 		}
 		if len(docs) != len(page) {
-			return common.CodeDataError, errors.New("Document not found!")
+			return common.CodeDataError, errors.New("document not found")
 		}
 		for _, d := range docs {
 			byKB[d.KbID] = append(byKB[d.KbID], d.ID)
@@ -667,6 +669,9 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 			obj["params"] = params
 		}
 		if common.CanonicalParserID(doc.ParserID) == "general" && obj["component_name"] == "TokenChunker" {
+			if delimiter, ok := doc.ParserConfig["delimiter"].(string); ok {
+				params["delimiters"] = chunk.ParseDelimiterField(delimiter)
+			}
 			if delimiters, ok := builtinChildDelimiters(doc.ParserConfig); ok {
 				params["children_delimiters"] = delimiters
 			}
@@ -680,9 +685,6 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 
 	return dsl, nil
 }
-
-var childDelimiterPattern = regexp.MustCompile("(?s)`([^`]+)`|.")
-var childDelimiterEscapes = strings.NewReplacer("\\\\", "\\", "\\n", "\n", "\\t", "\t", "\\r", "\r")
 
 // Leave node-level overrides intact when no built-in control was specified.
 // Historical documents may store only a delimiter or only the nested form.
@@ -705,15 +707,7 @@ func builtinChildDelimiters(cfg map[string]any) ([]string, bool) {
 	if !hasDelimiter && enabled {
 		delimiter = "\n"
 	}
-	var parts []string
-	for _, match := range childDelimiterPattern.FindAllStringSubmatch(childDelimiterEscapes.Replace(delimiter), -1) {
-		if match[1] != "" {
-			parts = append(parts, match[1])
-		} else {
-			parts = append(parts, match[0])
-		}
-	}
-	return parts, true
+	return chunk.ParseDelimiterField(delimiter), true
 }
 
 func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, parseChunks bool) error {
@@ -785,7 +779,7 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 	var receipts []documentCancelReceipt
 	publication := parsePublication{actor: userID}
 	if engine.GetMessageQueueEngine() != nil {
-		if op.run == "1" && s.engineType == server.EngineMilvus {
+		if op.run == "1" && s.engineType == serverconfig.EngineMilvus {
 			return common.CodeServerError, fmt.Errorf("Go ingestion requires a writable document engine")
 		}
 		publication.queue = engine.GetMessageQueueEngine()
@@ -973,7 +967,7 @@ func (s *DocumentService) prepareHistory(ctx context.Context, tx *gorm.DB, b *do
 		return errors.New("document engine unavailable")
 	}
 	b.base = "multirag_" + b.kb.TenantID
-	if s.engineType == server.EngineInfinity {
+	if s.engineType == serverconfig.EngineInfinity {
 		b.base += "_" + b.kb.Name
 	}
 	exists, err := s.docEngine.ChunkStoreExists(ctx, b.base, b.kb.ID)
@@ -1134,7 +1128,7 @@ func (s *DocumentService) PersistIngestion(ctx context.Context, kb *entity.Knowl
 		return write(int(doc.ChunkNum), func() {})
 	}
 	base := "multirag_" + kb.TenantID
-	if s.engineType == server.EngineInfinity {
+	if s.engineType == serverconfig.EngineInfinity {
 		base += "_" + kb.Name
 	}
 	exists, err := s.docEngine.ChunkStoreExists(ctx, base, kb.ID)

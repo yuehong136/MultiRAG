@@ -41,7 +41,7 @@ func (s *datasetIDStoreProbe) GetChunk(_ context.Context, _ string, _ string, _ 
 // external-store boundary. No fake success or provider credentials are used.
 func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	db, read, journal := modelIDScratchDB(t)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.User{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
@@ -79,7 +79,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	if row, code, err := datasets.GetDataset(t.Context(), id, "dataset-owner"); err != nil || code != 0 || row["id"] != id {
 		t.Fatal("GET rejected generated v4", row, code, err)
 	}
-	rows, total, code, err := datasets.ListDatasets(t.Context(), id, "", 1, 30, "create_time", true, "", nil, "", "dataset-owner", false)
+	rows, total, code, err := datasets.ListDatasets(t.Context(), id, "", nil, 1, 30, "create_time", true, "", nil, "", "dataset-owner", false)
 	if err != nil || code != 0 || total != 1 || len(rows) != 1 || rows[0]["id"] != id {
 		t.Fatal("list rejected generated v4", rows, total, code, err)
 	}
@@ -142,7 +142,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	}
 	_, code, err = datasets.GetDataset(t.Context(), id, "dataset-other")
 	denied("GET", code, err)
-	_, _, code, err = datasets.ListDatasets(t.Context(), id, "", 1, 30, "create_time", true, "", nil, "", "dataset-other", false)
+	_, _, code, err = datasets.ListDatasets(t.Context(), id, "", nil, 1, 30, "create_time", true, "", nil, "", "dataset-other", false)
 	denied("list", code, err)
 	rename = "forbidden"
 	_, code, err = datasets.UpdateDataset(t.Context(), id, "dataset-other", service.UpdateDatasetRequest{Name: &rename}, nil)

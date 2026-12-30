@@ -38,12 +38,16 @@ def test_retired_parse_and_batch_session_operations_have_no_openapi_or_effects(c
 
 
 @pytest.mark.parametrize(
-    "path,body,key,expected_code",
-    [("/retrieval", {"question": "q", "dataset_ids": ["private"]}, "code", 401), ("/searchbots/ask", {"question": "q", "kb_ids": ["private"], "search_id": "search"}, "retcode", 109)],
+    "path,body",
+    [("/retrieval", {"question": "q", "dataset_ids": ["private"]}), ("/searchbots/ask", {"question": "q", "kb_ids": ["private"], "search_id": "search"})],
 )
-def test_duplicate_authorization_fields_do_not_choose_one_credential(client: Any, monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any], key: str, expected_code: int) -> None:
+def test_duplicate_authorization_fields_do_not_choose_one_credential(client: Any, monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any]) -> None:
     forbidden = Mock(side_effect=AssertionError("Ambiguous Authorization reached SQL"))
     monkeypatch.setattr(APITokenService, "query", forbidden)
     response = client.post("/api/v1" + path, json=body, headers=[("Authorization", "Bearer first"), ("Authorization", "Bearer second")])
-    assert response.status_code == 401 and response.json()[key] == expected_code
+    if path == "/searchbots/ask":
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        assert response.json() == {"code": 102, "message": "Authorization is not valid!"}
+    else:
+        assert response.status_code == 401 and response.json()["code"] == 401
     forbidden.assert_not_called()

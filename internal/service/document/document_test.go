@@ -24,12 +24,30 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
 	"multirag/internal/utility"
 )
+
+func TestDocumentChunkMethodSelection(t *testing.T) {
+	service := DocumentService{}
+	for _, tc := range []struct {
+		kind, name, method string
+		valid              bool
+	}{
+		{"visual", "photo.png", "naive", false}, {"visual", "photo.png", "picture", true},
+		{"doc", "slides.pptx", "naive", false}, {"doc", "slides.pptx", "presentation", true},
+		{"doc", "book.pdf", "book", true}, {"doc", "book.pdf", "unknown", false}, {"doc", "book.pdf", "", false},
+	} {
+		req := &UpdateDatasetDocumentRequest{ChunkMethod: &tc.method}
+		code, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &entity.Document{Name: &tc.name, Type: tc.kind}, req, map[string]bool{"chunk_method": true})
+		if (err == nil) != tc.valid || tc.valid && (code != common.CodeSuccess || req.ParseType == nil || *req.ParseType != 1 || req.ParserID == nil || *req.ParserID != tc.method) {
+			t.Fatal(tc, code, err)
+		}
+	}
+}
 
 func TestUpdateDatasetDocumentParserValidation(t *testing.T) {
 	service := DocumentService{}
@@ -86,7 +104,7 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	store, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	store, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,13 +126,13 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 		}
 	}()
 	svc := NewDocumentService(store)
-	update := []DocumentMetadataUpdate{{Key: "tags", Value: []any{"new", "new", "keep"}, ValueType: "list", Match: "old"}, {Key: "score", Value: "42", ValueType: "number"}}
+	update := []MetadataUpdate{{Key: "tags", Value: []any{"new", "new", "keep"}, ValueType: "list", Match: "old"}, {Key: "score", Value: "42", ValueType: "number"}}
 	for _, bad := range []struct {
 		actor   string
 		ids     []string
-		updates []DocumentMetadataUpdate
-	}{{"other", []string{"a"}, update}, {owner, []string{"a", " "}, update}, {owner, []string{"a", "foreign"}, update}, {owner, []string{"a"}, []DocumentMetadataUpdate{{Key: "bad"}}}} {
-		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, bad.actor, kb, &DocumentMetadataSelector{DocumentIDs: bad.ids}, bad.updates, nil); err == nil || code != common.CodeDataError {
+		updates []MetadataUpdate
+	}{{"other", []string{"a"}, update}, {owner, []string{"a", " "}, update}, {owner, []string{"a", "foreign"}, update}, {owner, []string{"a"}, []MetadataUpdate{{Key: "bad"}}}} {
+		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, bad.actor, kb, &MetadataSelector{DocumentIDs: bad.ids}, bad.updates, nil); err == nil || code != common.CodeDataError {
 			t.Fatal(code, err)
 		}
 	}
@@ -123,18 +141,51 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 		{"condition": []any{}},
 		{"conditions": nil},
 	} {
-		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &DocumentMetadataSelector{MetadataCondition: invalid}, update, nil); err == nil || code != common.CodeDataError {
+		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &MetadataSelector{MetadataCondition: invalid}, update, nil); err == nil || code != common.CodeDataError {
 			t.Fatal("invalid selector reached index", code, err)
 		}
 	}
 	if exists, err := store.MetadataStoreExists(ctx, owner); err != nil || exists {
 		t.Fatal("rejection created index", err)
 	}
-	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"owner": "first"}); err != nil {
+	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"owner": "Ada,Bob", "tags": []string{" 张辽、赵云 ", "赵云|刘备"}}); err != nil {
 		t.Fatal("first write to absent metadata index", err)
+	}
+	got, err := svc.GetDocumentMetadataByID(ctx, "a", owner)
+	if err != nil || got["owner"] != "Ada,Bob" || !reflect.DeepEqual(got["tags"], []any{"张辽", "赵云", "刘备"}) {
+		t.Fatal("first write should normalize arrays only", got, err)
+	}
+	index := coresvc.BuildMetadataIndexName(owner)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Config.Elasticsearch.Hosts+"/"+index+"/_mapping", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mappings map[string]struct {
+		Mappings struct {
+			Dynamic    string
+			Properties map[string]struct {
+				Type       string
+				Store      bool
+				Properties map[string]struct{ Type string }
+			}
+		}
+	}
+	err = json.NewDecoder(res.Body).Decode(&mappings)
+	res.Body.Close()
+	// ES omits the implicit object type when returning populated properties.
+	m := mappings[index].Mappings
+	if err != nil || res.StatusCode != http.StatusOK || m.Dynamic != "runtime" || m.Properties["id"].Type != "keyword" || !m.Properties["id"].Store || m.Properties["kb_id"].Type != "keyword" || !m.Properties["kb_id"].Store || m.Properties["meta_fields"].Properties["tags"].Type != "text" || m.Properties["meta_fields"].Properties["owner"].Type != "text" {
+		t.Fatal("first write did not install document metadata mapping", m, err)
 	}
 	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"other": "concurrent"}); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := svc.GetDocumentMetadataByID(ctx, "a", owner); err != nil || len(got) != 1 || got["other"] != "concurrent" {
+		t.Fatal("complete replacement kept stale fields", got, err)
 	}
 	if err := svc.patchDocumentMetadata(ctx, &entity.Knowledgebase{ID: kb, TenantID: owner}, "a", map[string]any{"owner": "first"}, map[string]any{"changed": "new"}); err != nil {
 		t.Fatal(err)
@@ -146,19 +197,19 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 		t.Fatal(failed, err)
 	}
 	condition := map[string]any{"conditions": []any{map[string]any{"name": "owner", "comparison_operator": "is", "value": "Ada"}}}
-	apply := func(ids []string, cond map[string]any, updates []DocumentMetadataUpdate, deletes []DocumentMetadataDelete, want BatchUpdateDocumentMetadatasResponse) {
+	apply := func(ids []string, cond map[string]any, updates []MetadataUpdate, deletes []MetadataDelete, want BatchUpdateMetadatasResponse) {
 		t.Helper()
-		got, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &DocumentMetadataSelector{DocumentIDs: ids, MetadataCondition: cond}, updates, deletes)
+		got, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &MetadataSelector{DocumentIDs: ids, MetadataCondition: cond}, updates, deletes)
 		if err != nil || code != 0 || *got != want {
 			t.Fatal(got, code, err, "want", want)
 		}
 	}
-	apply([]string{}, nil, update, nil, BatchUpdateDocumentMetadatasResponse{})
-	apply([]string{"b"}, condition, update, nil, BatchUpdateDocumentMetadatasResponse{})
-	apply([]string{"a", "a", "b"}, condition, update, []DocumentMetadataDelete{{Key: "owner", Value: "Ada"}}, BatchUpdateDocumentMetadatasResponse{1, 1})
-	apply(nil, nil, []DocumentMetadataUpdate{{Key: "tags", Match: "missing", Value: "x"}}, nil, BatchUpdateDocumentMetadatasResponse{0, 3})
-	apply([]string{"b"}, nil, nil, []DocumentMetadataDelete{{Key: "owner"}}, BatchUpdateDocumentMetadatasResponse{1, 1})
-	apply([]string{"c"}, nil, update, nil, BatchUpdateDocumentMetadatasResponse{1, 1})
+	apply([]string{}, nil, update, nil, BatchUpdateMetadatasResponse{})
+	apply([]string{"b"}, condition, update, nil, BatchUpdateMetadatasResponse{})
+	apply([]string{"a", "a", "b"}, condition, update, []MetadataDelete{{Key: "owner", Value: "Ada"}}, BatchUpdateMetadatasResponse{1, 1})
+	apply(nil, nil, []MetadataUpdate{{Key: "tags", Match: "missing", Value: "x"}}, nil, BatchUpdateMetadatasResponse{0, 3})
+	apply([]string{"b"}, nil, nil, []MetadataDelete{{Key: "owner"}}, BatchUpdateMetadatasResponse{1, 1})
+	apply([]string{"c"}, nil, update, nil, BatchUpdateMetadatasResponse{1, 1})
 	rows, err := store.Search(ctx, &types.SearchRequest{IndexNames: []string{coresvc.BuildMetadataIndexName(owner)}, KbIDs: []string{kb}, Limit: 5, SelectFields: []string{"id", "meta_fields"}, IncludeUnavailable: true})
 	if err != nil || rows.Total != 2 {
 		t.Fatal(rows, err)
@@ -267,7 +318,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("unexpected existing Redis client")
 	}
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -300,7 +351,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		}
 	}
 	for key, body := range map[string][]byte{pdfName: []byte(strings.Repeat("/Type /Page ", 3)), csvName: []byte(strings.Repeat("a,b\n", 3001))} {
-		if err := f.Store.Put(kb, key, body); err != nil {
+		if err := f.Store.Put(t.Context(), kb, key, body); err != nil {
 			t.Fatal(err)
 		}
 		f.ReadObject(t, kb, key, body)
@@ -309,7 +360,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if err != nil || endpoint.Hostname() != "127.0.0.1" || endpoint.Scheme != "http" {
 		t.Fatal("scratch elasticsearch required")
 	}
-	es, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	es, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,9 +408,9 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	insert(pipeline, "sibling")
 	store := &deleteHistoryFailure{DocEngine: es}
 	svc := NewDocumentService(store)
-	svc.engineType = server.EngineElasticsearch
+	svc.engineType = serverconfig.EngineElasticsearch
 	chunks := NewDocumentService(store)
-	chunks.engineType = server.EngineElasticsearch
+	chunks.engineType = serverconfig.EngineElasticsearch
 	read := func(doc, status string, numTasks, numHistory, kbTokens int) {
 		t.Helper()
 		var run string
@@ -795,7 +846,7 @@ func TestUpdateDatasetDocumentImmutableZeroValues(t *testing.T) {
 			if err != nil || code != common.CodeSuccess {
 				t.Fatal(err, code)
 			}
-		} else if err == nil || code != common.CodeDataError || err.Error() != fmt.Sprintf("Can't change `%s`.", tc.changed) {
+		} else if err == nil || code != common.CodeDataError || err.Error() != fmt.Sprintf("can't change `%s`", tc.changed) {
 			t.Fatal(tc, err, code)
 		}
 		if code, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &doc, &UpdateDatasetDocumentRequest{}, present); code != common.CodeSuccess || err != nil {

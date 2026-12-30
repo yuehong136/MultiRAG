@@ -187,7 +187,7 @@ def verify(engine: sa.Engine, evidence: Path, config: Path, bases: list[str], en
         before = snapshot()
         for base, business_key in [((directory / "go-base").read_text(), "code"), (disabled_python, "retcode")]:
             config_response = requests.get(base + "/api/v1/system/config", timeout=10).json()
-            assert config_response["data"]["registerEnabled"] == 0
+            assert config_response["data"]["registerEnabled"] is False
             assert config_response["data"]["disablePasswordLogin"] is True
             response = requests.post(base + "/api/v1/auth/login", json={"username": emails[3], "password": encrypted}, timeout=10)
             assert response.json()[business_key] != 0

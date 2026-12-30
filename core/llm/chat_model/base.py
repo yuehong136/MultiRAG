@@ -17,6 +17,7 @@ from openai import OpenAI
 from common.exceptions import tool_failure_text
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
+from core.llm.model_policies import chat_template_request_options
 from core.nlp import is_chinese
 
 
@@ -51,6 +52,8 @@ class ToolCallSession(Protocol):
 
 
 class Base(ToolHistoryMixin, ABC):
+    native_qwen = False
+
     def __init__(self, key, model_name, base_url, **kwargs):
         timeout = int(os.environ.get("LM_TIMEOUT_SECONDS", 600))
         self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout)
@@ -89,9 +92,8 @@ class Base(ToolHistoryMixin, ABC):
 
         return LLMErrorCode.ERROR_GENERIC
 
-    def _clean_conf(self, gen_conf):
-        if "max_tokens" in gen_conf:
-            del gen_conf["max_tokens"]
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        gen_conf.pop("max_tokens", None)
 
         allowed_conf = {
             "temperature",
@@ -117,16 +119,24 @@ class Base(ToolHistoryMixin, ABC):
             "enable_thinking",
         }
 
+        if "qwen3" in self.model_name.lower():
+            allowed_conf.update({"thinking", "extra_body", "chat_template_kwargs"})
         gen_conf = {k: v for k, v in gen_conf.items() if k in allowed_conf}
 
         return gen_conf
 
+    def _request_options(self, config: dict[str, Any], kwargs: dict[str, Any]) -> dict[str, Any]:
+        options = {**config, **kwargs}
+        if "qwen3" not in self.model_name.lower():
+            return options
+        if kwargs.get("extra_body"):
+            options["extra_body"] = {**(config.get("extra_body") or {}), **kwargs["extra_body"]}
+        return chat_template_request_options(self.model_name, options, native_qwen=self.native_qwen)
+
     def _chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
         logging.info("Model request messages=%d", len(history))
-        if self.model_name.lower().find("qwen3") >= 0:
-            kwargs["extra_body"] = {"enable_thinking": False}
-        response = self.client.chat.completions.create(model=self.model_name, messages=history, **gen_conf, **kwargs)
+        response = self.client.chat.completions.create(model=self.model_name, messages=history, **self._request_options(gen_conf, kwargs))
 
         if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
             return "", 0
@@ -139,10 +149,9 @@ class Base(ToolHistoryMixin, ABC):
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
         logging.info("Model request messages=%d", len(history))
         reasoning_start = False
-        if kwargs.get("stop") or "stop" in gen_conf:
-            response = self.client.chat.completions.create(model=self.model_name, messages=history, stream=True, **gen_conf, stop=kwargs.get("stop"))
-        else:
-            response = self.client.chat.completions.create(model=self.model_name, messages=history, stream=True, **gen_conf)
+        keys = ("stop", "extra_body", "chat_template_kwargs") if "qwen3" in self.model_name.lower() else ("stop",)
+        overrides = {key: kwargs[key] for key in keys if key in kwargs}
+        response = self.client.chat.completions.create(model=self.model_name, messages=history, stream=True, **self._request_options(gen_conf, overrides))
         for resp in response:
             if not resp.choices:
                 continue
@@ -212,6 +221,7 @@ class Base(ToolHistoryMixin, ABC):
 
     def chat_with_tools(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
+        gen_conf = self._request_options(gen_conf, {})
         if system:
             history.insert(0, {"role": "system", "content": system})
 
@@ -304,6 +314,7 @@ class Base(ToolHistoryMixin, ABC):
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
         gen_conf = self._clean_conf(gen_conf)
         tools = self.tools
+        gen_conf = self._request_options(gen_conf, {})
         if system:
             history.insert(0, {"role": "system", "content": system})
 

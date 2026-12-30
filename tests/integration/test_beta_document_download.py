@@ -212,7 +212,7 @@ def test_missing_and_inaccessible_downloads_have_the_same_error(downloads: dict[
     ]:
         response = env["client"].get(env["base"] + "/api/v1" + path, headers={"Authorization": f"Bearer {token}"}, timeout=30)
         assert response.status_code == 200
-        assert response.json() == {"code": 102, "message": "Document not found!"}
+        assert response.json() == {"code": 102, "message": "document not found"}
     assert not env["reads"] and snapshot(env) == before
 
 

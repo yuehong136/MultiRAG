@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.provider_catalog import regional_provider
+from api.db.services.somark_settings import parser_credential
 from common import settings
 from common.constants import canonical_model_type
 
@@ -149,12 +150,12 @@ def model_config(model: TenantModel, instance: TenantModelInstance, provider: Te
     capability = canonical_model_type(capability)
     if not model.model_type & MODEL_TYPE_BITS.get(capability, 0):
         raise LookupError("Model does not support the requested capability")
-    if "max_tokens" in model.extra:
-        max_tokens = model.max_tokens
-    else:
-        info = _lookup_factory_llm_info(provider.provider_name, model.model_name, {"region": instance.region})
-        max_tokens = (info or {}).get("max_tokens", 8192)
+    info = _lookup_factory_llm_info(provider.provider_name, model.model_name, {"region": instance.region}) or {}
+    max_tokens = model.max_tokens if "max_tokens" in model.extra else info.get("max_tokens", 8192)
+    max_output = model.extra.get("max_output", info.get("max_completion_tokens"))
     credential = instance.api_key
+    if provider.provider_name == "SoMark" and capability == "ocr":
+        credential = parser_credential(credential, instance.base_url, model.extra)
     try:
         payload = json.loads(credential)
     except ValueError:
@@ -171,6 +172,7 @@ def model_config(model: TenantModel, instance: TenantModelInstance, provider: Te
         "model_types": types,
         "status": "1",
         "max_tokens": max_tokens,
+        **({"max_output": max_output} if max_output is not None and capability in {"chat", "image2text"} else {}),
         "used_tokens": model.used_tokens,
         "is_tools": model.is_tools,
         "api_key": credential,

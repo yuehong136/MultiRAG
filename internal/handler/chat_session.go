@@ -20,7 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
+	"multirag/internal/dao"
 	"strings"
 
 	"multirag/internal/common"
@@ -29,6 +29,8 @@ import (
 
 	"multirag/internal/service"
 )
+
+const malformedSessionBody = "Malformed JSON syntax: Missing commas/brackets or invalid encoding"
 
 // ChatSessionHandler chat session (conversation) handler
 type ChatSessionHandler struct {
@@ -62,15 +64,23 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	userID := user.ID
 
 	dialogID := c.Param("chat_id")
-	// Call service to list chat sessions
-	result, err := h.chatSessionService.ListChatSessions(c.Request.Context(), userID, dialogID)
+	order, desc, ok := chatOrder(c)
+	if !ok {
+		return
+	}
+	page, size, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
-		// Check if it's an authorization error
-		if err.Error() == "Only owner of dialog authorized for this operation" {
-			common.ResponseWithHttpCodeData(c, http.StatusForbidden, common.CodeForbidden, false, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
+	}
+	filter := dao.ChatSessionFilter{ID: c.Query("id"), Name: c.Query("name"), OrderBy: order, Desc: desc, Page: page, PageSize: size}
+	result, err := h.chatSessionService.ListChatSessions(c.Request.Context(), userID, dialogID, filter)
+	if err != nil {
+		if errors.Is(err, service.ErrChatSessionAccessDenied) {
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, service.ErrNoChatAuthorization.Error())
 			return
 		}
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to list sessions.")
 		return
 	}
 
@@ -88,7 +98,7 @@ type ChatCompletionsRequest struct {
 	AudioOutput       *string         `json:"audio_output,omitempty"`
 	FilterCondition   string          `json:"filter_condition,omitempty"`
 	Knowledge         *string         `json:"knowledge,omitempty"`
-	Thinking          *bool           `json:"thinking,omitempty"`
+	Thinking          *string         `json:"thinking,omitempty"`
 	Internet          any             `json:"internet,omitempty"`
 	MetadataCondition map[string]any  `json:"metadata_condition,omitempty"`
 
@@ -101,7 +111,6 @@ type ChatCompletionsRequest struct {
 	LLMID                  string                   `json:"llm_id,omitempty"`
 	StoreHistoryMessages   *bool                    `json:"store_history_messages,omitempty"`
 	PassAllHistoryMessages *bool                    `json:"pass_all_history_messages,omitempty"`
-	PassAllHistory         *bool                    `json:"pass_all_history,omitempty"`
 	Legacy                 bool                     `json:"legacy,omitempty"`
 	Stream                 *bool                    `json:"stream"`
 	Temperature            *float64                 `json:"temperature,omitempty"`
@@ -117,6 +126,16 @@ func (r *ChatCompletionsRequest) retrievalConfig() (map[string]any, error) {
 	// The Web client sends an empty placeholder. Real filters use metadata_condition.
 	if r.FilterCondition != "" {
 		return nil, errors.New("use metadata_condition for filters")
+	}
+	if r.Thinking != nil {
+		switch *r.Thinking {
+		case "enabled":
+			config["thinking"] = true
+		case "disabled", "default":
+			config["thinking"] = false
+		default:
+			return nil, errors.New("thinking must be enabled, disabled or default")
+		}
 	}
 	if r.Quote != nil {
 		config["quote"] = *r.Quote
@@ -172,9 +191,6 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	if req.Internet != nil {
 		config["internet"] = req.Internet
 	}
-	if req.Thinking != nil {
-		config["thinking"] = *req.Thinking
-	}
 	if req.MetadataCondition != nil {
 		config["metadata_condition"] = req.MetadataCondition
 	}
@@ -195,13 +211,10 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		}
 		config["max_tokens"] = *req.MaxTokens
 	}
-	passAll := req.PassAllHistory != nil && *req.PassAllHistory
-	if req.PassAllHistoryMessages != nil {
-		passAll = *req.PassAllHistoryMessages
-	}
-	storeHistory := req.StoreHistoryMessages == nil || *req.StoreHistoryMessages
-	if !storeHistory && (!passAll || req.SessionID != "") {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Temporary chats require full history and no session ID.")
+	passAll := req.PassAllHistoryMessages != nil && *req.PassAllHistoryMessages
+	storeHistory := req.StoreHistoryMessages == nil
+	if !storeHistory && (*req.StoreHistoryMessages || req.PassAllHistoryMessages != nil || req.SessionID != "" || len(req.Messages) == 0) {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Use store_history_messages=false with messages and no session or history override.")
 		return
 	}
 	var sender func(string) error
@@ -229,7 +242,13 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		}
 		if !c.Writer.Written() {
 			switch {
-			case errors.Is(err, service.ErrChatSessionAccessDenied), errors.Is(err, service.ErrDatasetAccessDenied), errors.Is(err, service.ErrAgentFileUnavailable):
+			case errors.Is(err, service.ErrCompletionChatRequired), errors.Is(err, service.ErrCompletionSessionMissing):
+				common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
+				return
+			case errors.Is(err, service.ErrChatSessionAccessDenied):
+				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, service.ErrNoChatAuthorization.Error())
+				return
+			case errors.Is(err, service.ErrDatasetAccessDenied), errors.Is(err, service.ErrAgentFileUnavailable):
 				common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization for the selected resources")
 				return
 			case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
@@ -277,16 +296,8 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 	chatID, sessionID := c.Param("chat_id"), c.Param("session_id")
 
 	req := map[string]any{}
-	if err := bindObjectJSONNullable(c, &req, map[string]bool{"name": true, "message": true, "messages": true, "reference": true, "id": true, "dialog_id": true, "chat_id": true, "user_id": true}); err != nil {
-		if c.Request.ContentLength == 0 {
-			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "request body cannot be empty")
-			return
-		}
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
-		return
-	}
-	if len(req) == 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "request body cannot be empty")
+	if err := bindJSONObject(c, &req, map[string]bool{"name": true, "message": true, "messages": true, "reference": true, "id": true, "dialog_id": true, "chat_id": true, "user_id": true}, true); err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, malformedSessionBody)
 		return
 	}
 
@@ -318,11 +329,9 @@ func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 	}
 
 	req := map[string]interface{}{}
-	if c.Request.ContentLength != 0 {
-		if err := bindObjectJSON(c, &req); err != nil {
-			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
-			return
-		}
+	if err := bindJSONObject(c, &req, nil, true); err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, malformedSessionBody)
+		return
 	}
 
 	result, code, err := h.chatSessionService.CreateSession(c.Request.Context(), userID, chatID, req)
@@ -362,11 +371,9 @@ func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 	}
 
 	req := map[string]interface{}{}
-	if c.Request.ContentLength != 0 {
-		if err := bindObjectJSON(c, &req); err != nil {
-			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
-			return
-		}
+	if err := bindJSONObject(c, &req, nil, true); err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, malformedSessionBody)
+		return
 	}
 
 	result, message, code, err := h.chatSessionService.DeleteSessions(c.Request.Context(), userID, chatID, req)

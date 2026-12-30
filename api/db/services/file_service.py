@@ -26,6 +26,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentDeletePrecondition, DocumentService
 from api.db.services.file2document_service import File2DocumentService
 from api.skills.file_guard import SKILL_SOURCES, file_folder_lock, ordinary_folders
+from api.utils.browser_fetch import async_browser_fetch_slot
 from api.utils.document_parser_mode import media_parser
 from api.utils.file_utils import filename_type, read_potential_broken_pdf, sanitize_path, thumbnail_img
 from api.utils.validation_utils import validate_upload_parser_config
@@ -102,12 +103,12 @@ class FileService(CommonService):
 
                 file["has_child_folder"] = any(child.to_dict()["type"] == FileType.FOLDER.value for child in children)
             else:
-                file["kbs_info"] = cls.get_kb_id_by_file_id(db, file["id"])
+                file["kbs_info"] = cls.get_kb_id_by_file_id(db, file["id"], viewer_id=tenant_id)
 
         return res_files, count
 
     @classmethod
-    def get_kb_id_by_file_id(cls, db: Session, file_id: str) -> list[dict]:
+    def get_kb_id_by_file_id(cls, db: Session, file_id: str, *, viewer_id: str | None = None) -> list[dict[str, Any]]:
         """
         根据文件ID获取关联的知识库信息
 
@@ -126,7 +127,12 @@ class FileService(CommonService):
             .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
             .where(cls.model.id == file_id)
         )
-        result = db.execute(stmt).all()
+        # Internal permission and cleanup checks need all links, even hidden ones.
+        if viewer_id is not None:
+            from api.db.services.knowledgebase_service import KnowledgebaseService
+
+            stmt = stmt.where(KnowledgebaseService._visibility_and_status_filter(viewer_id))
+        result = db.execute(stmt.order_by(Knowledgebase.id, File2Document.document_id)).all()
         if not result:
             return []
         return [{"kb_id": row.id, "kb_name": row.name, "document_id": row.document_id} for row in result]
@@ -618,7 +624,7 @@ class FileService(CommonService):
                 if not doc:
                     if delete_preconditions is not None:
                         continue
-                    raise Exception("Document not found!")
+                    raise Exception("document not found")
                 tenant_id = DocumentService.get_tenant_id(db, doc_id)
                 if not tenant_id:
                     raise Exception("Tenant not found!")
@@ -942,30 +948,31 @@ class FileService(CommonService):
             return FileService.store_runtime_file(user_id, filename, blob, content_type)
 
         if url:
-            current_url, host_pins = await asyncio.to_thread(FileService._resolve_safe_crawl_url, url)
+            async with async_browser_fetch_slot():
+                current_url, host_pins = await asyncio.to_thread(FileService._resolve_safe_crawl_url, url)
 
-            from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CrawlResult, DefaultMarkdownGenerator, PruningContentFilter
+                from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, DefaultMarkdownGenerator, PruningContentFilter
 
-            filename = re.sub(r"\?.*", "", url.split("/")[-1])
+                filename = re.sub(r"\?.*", "", url.split("/")[-1])
 
-            network = SafeCrawlNetwork(host_pins)
-            # Unrouted browser traffic (workers, sockets, background requests)
-            # falls back to an owned, bound but non-listening loopback socket.
-            # Python fulfills each HTTP request through its DNS-pinned relay.
-            with socket.socket() as denied_proxy:
-                denied_proxy.bind(("127.0.0.1", 0))
-                browser_config = BrowserConfig(
-                    headless=True,
-                    verbose=False,
-                    ignore_https_errors=False,
-                    proxy_config={"server": f"http://127.0.0.1:{denied_proxy.getsockname()[1]}"},
-                    extra_args=["--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
-                )
-                crawler = AsyncWebCrawler(config=browser_config)
-                crawler.crawler_strategy.set_hook("on_page_context_created", network.install)
-                async with crawler:
-                    crawler_config = CrawlerRunConfig(markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilter()), pdf=True, screenshot=False)
-                    page: CrawlResult = await crawler.arun(url=current_url, config=crawler_config)
+                network = SafeCrawlNetwork(host_pins)
+                # Unrouted browser traffic (workers, sockets, background requests)
+                # falls back to an owned, bound but non-listening loopback socket.
+                # Python fulfills each HTTP request through its DNS-pinned relay.
+                with socket.socket() as denied_proxy:
+                    denied_proxy.bind(("127.0.0.1", 0))
+                    browser_config = BrowserConfig(
+                        headless=True,
+                        verbose=False,
+                        ignore_https_errors=False,
+                        proxy_config={"server": f"http://127.0.0.1:{denied_proxy.getsockname()[1]}"},
+                        extra_args=["--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+                    )
+                    crawler = AsyncWebCrawler(config=browser_config)
+                    crawler.crawler_strategy.set_hook("on_page_context_created", network.install)
+                    async with crawler:
+                        crawler_config = CrawlerRunConfig(markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilter()), pdf=True, screenshot=False)
+                        page = await crawler.arun(url=current_url, config=crawler_config)
 
             if network.blocked:
                 raise ValueError("URL crawl blocked an unsafe or unavailable network request.")

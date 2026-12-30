@@ -75,7 +75,7 @@ func newAdminFixture(t *testing.T) *adminFixture {
 	old := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = old })
-	if err = server.InitVariables(tasksTestSecretStore{}); err != nil {
+	if err = server.InitVariables(t.Context(), tasksTestSecretStore{}); err != nil {
 		t.Fatal(err)
 	}
 	tokens := map[string]string{}

@@ -44,9 +44,9 @@ uv run mcp/server/server.py \
 
 工具与 resource：
 
-- `list_datasets` 默认列出当前凭据可见的全部数据集。传入 `page` 或 `page_size` 时按页返回，默认第 1 页、每页 100 条。
+- `list_datasets` 默认列出当前凭据可见的全部数据集。传入 `page` 或 `page_size` 时按页返回，默认第 1 页、每页 100 条。模型名称使用 `embedding_model`。
 - `list_chats` 列出当前凭据可见的聊天助手，仅返回 ID、名称和描述。默认第 1 页、每页 30 条。两项工具的页码从 1 开始，每页最多 100 条。
-- `multirag_retrieval`：对指定数据集执行检索；
+- `multirag_retrieval` 按首次出现的顺序去重指定的知识库 ID，每次最多查询 100 个。任一项不可见即中止检索。没有指定 ID 时才读取可见目录。
 - `datasets://list`：与 `list_datasets` 同源的数据集 resource；
 - 工具使用 Pydantic 返回模型，提供字段级 `outputSchema` 和 `structuredContent`；两个工具当前都标为
   read-only/idempotent hints。annotations 是客户端提示，不代替服务端授权。

@@ -66,13 +66,13 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private configuration load failed")
 	}
-	cfg := server.GetConfig().Database
+	cfg := server.GetConfig().Database()
 	if !strings.HasPrefix(cfg.Database, "multirag_afteraab_b_") || cfg.Host != "127.0.0.1" || cfg.Port <= 0 || cfg.Schema != "usr_ai" || cfg.Driver != "postgres" && cfg.Driver != "postgresql" {
 		t.Fatal("configuration must identify the exclusive B TCP PostgreSQL database")
 	}
@@ -140,7 +140,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 			}
 		}
 	})
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned B batch CLI acceptance")
@@ -280,7 +280,8 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 	}
 	count := 0
 	for rows.Next() {
-		var name, capability, extra, instanceID string
+		var name, extra, instanceID string
+		var capability entity.ModelType
 		if err := rows.Scan(&name, &capability, &extra, &instanceID); err != nil {
 			t.Fatal(err)
 		}
@@ -292,7 +293,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 		if err := json.Unmarshal([]byte(extra), &declaration); err != nil || declaration.Tokens == nil || *declaration.Tokens != 0 || instanceID == "" {
 			t.Fatal("invalid persisted model declaration", name, extra, err)
 		}
-		if name != "a-chat" && name != "b-embedding" || name == "a-chat" && (capability != "chat" || !reflect.DeepEqual(declaration.Types, []string{"chat", "image2text"}) || declaration.Thinking == nil || !*declaration.Thinking) || name == "b-embedding" && (capability != "embedding" || !reflect.DeepEqual(declaration.Types, []string{"embedding"}) || declaration.Thinking != nil) {
+		if name != "a-chat" && name != "b-embedding" || name == "a-chat" && (capability != (entity.ModelTypeChat|entity.ModelTypeImage2Text) || !reflect.DeepEqual(declaration.Types, []string{"chat", "image2text"}) || declaration.Thinking == nil || !*declaration.Thinking) || name == "b-embedding" && (capability != entity.ModelTypeEmbedding || !reflect.DeepEqual(declaration.Types, []string{"embedding"}) || declaration.Thinking != nil) {
 			t.Fatal("capabilities were not persisted", name, capability, extra)
 		}
 		count++

@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -17,6 +18,8 @@ from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantMod
 from api.db.model_contract import (
     DEFAULT_MODEL_FIELDS,
     MODEL_TYPE_BITS,
+    AddModelInput,
+    CatalogPreset,
     ConnectionCandidate,
     DiscoveredModel,
     DiscoveryInput,
@@ -30,6 +33,8 @@ from api.db.provider_catalog import model_ranks, provider_order, provider_transp
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
 from api.db.services.provider_balance import read_balance, supports_balance
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
+from api.db.services.somark_settings import public_model_extra, somark_options, validate_options
+from api.db.services.somark_settings import validate_connection as validate_somark_connection
 from common import settings
 from common.constants import StatusEnum, canonical_model_type
 from common.video_protocol import VIDEO_MODELS
@@ -87,10 +92,11 @@ def catalog(provider_name: str, region: str = "") -> list[ModelRegistration]:
     return sorted(merged.values(), key=lambda model: model.model_name)
 
 
-def public_catalog(provider_name: str, region: str = "") -> list[ModelRegistration]:
+def public_catalog(provider_name: str, region: str = "") -> list[CatalogPreset]:
     if provider_name not in {factory["name"] for factory in public_factories()}:
         raise LookupError("Provider not found")
-    return catalog(provider_name, region)
+    limits = {entry.model_name: raw["max_completion_tokens"] for entry, raw in catalog_entries(provider_name, region) if "max_completion_tokens" in raw}
+    return [CatalogPreset(**entry.model_dump(), max_output=limits.get(entry.model_name)) for entry in catalog(provider_name, region)]
 
 
 def supported_capabilities(provider_name: str) -> set[str]:
@@ -125,13 +131,17 @@ def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str
             raise ValueError("Invalid provider catalog features")
         features = list(dict.fromkeys(features))
         # Explicit feature declarations are authoritative for display and selection.
-        item = DiscoveredModel(**{**declaration.model_dump(), "is_tools": "is_tools" in features}, features=features, display_name=declaration.model_name, source="static")
+        item = DiscoveredModel(
+            **{**declaration.model_dump(), "is_tools": "is_tools" in features}, features=features, display_name=declaration.model_name, source="static", max_output=raw.get("max_completion_tokens")
+        )
         previous = merged.get(item.model_name)
         if previous is not None:
             item.model_types = list(dict.fromkeys(previous.model_types + item.model_types))
             item.features = list(dict.fromkeys(previous.features + item.features))
             item.is_tools = "is_tools" in item.features
             item.max_tokens = max(previous.max_tokens, item.max_tokens)
+            if item.max_output is None:
+                item.max_output = previous.max_output
         merged[item.model_name] = item
     if provider_name == "MinerU" and not merged:
         # MinerU's active adapter uses /file_parse, not an OpenAI model inventory.
@@ -141,7 +151,7 @@ def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str
 
 async def discover_models(provider_name: str, request: DiscoveryInput, *, preserve_presets: bool = False) -> list[DiscoveredModel]:
     """Discover declarations only; no SQL, registration, inference or credential cache."""
-    if provider_name in {"OpenAI-API-Compatible", "HuggingFace"} and request.region not in {"", "default"}:
+    if provider_name in {"OpenAI-API-Compatible", "HuggingFace", "Jina"} and request.region not in {"", "default"}:
         raise ValueError("Unsupported compatible endpoint region")
     factory = _catalog_factory(provider_name, request.region)
     merged = _static_discoveries(provider_name, factory)
@@ -152,20 +162,37 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
         if provider_name == "HuggingFace" and not request.base_url:
             raise ValueError("Supply a HuggingFace inference endpoint")
         base = request.base_url or factory.get("url", "")
+        if provider_name == "Tongyi-Qianwen":
+            _, base, _ = provider_transport(provider_name, request.api_key, request.base_url, request.region)
         remote = await adapter(request.api_key, base).get_model_list()
         # A local inference server exposes only the models it actually deployed.
         # Keep suggestions in the preset view, out of the live inventory.
         if provider_name in {"FunASR", "HuggingFace"}:
             merged.clear()
-        if provider_name == "NVIDIA":
-            # Presets describe capabilities but do not grant access to a NIM.
+        live_ids = provider_name in {"Gemini", "NVIDIA", "Jina", "Tongyi-Qianwen"}
+        if live_ids:
+            # Presets describe capabilities but do not grant access to a model.
             # The live ID set is authoritative even for saved connections.
             merged = {item.name: merged[item.name] for item in remote if item.name in merged}
         for metadata in remote:
+            if provider_name == "Gemini":
+                preset = merged.pop(metadata.name, None)
+                if preset is not None:
+                    supported = [
+                        kind
+                        for kind in preset.model_types
+                        if kind in {"chat", "image2text", "embedding"} and (not metadata.model_types or ("chat" if kind == "image2text" else kind) in metadata.model_types)
+                    ]
+                    if supported:
+                        merged[metadata.name] = preset.model_copy(update={"model_types": supported, "source": "remote", "display_name": metadata.display_name})
+                    continue
+                if not metadata.model_types:
+                    continue
             item = DiscoveredModel(
                 model_name=metadata.name,
                 model_types=metadata.model_types,
                 max_tokens=metadata.max_tokens,
+                max_output=metadata.max_output,
                 is_tools="is_tools" in metadata.features,
                 features=metadata.features,
                 display_name=metadata.display_name or metadata.name,
@@ -180,7 +207,7 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
                 item.features = list(dict.fromkeys([*item.features, *preset.features]))
                 item.is_tools = "is_tools" in item.features
                 item.max_tokens = max(item.max_tokens, preset.max_tokens)
-            elif provider_name == "NVIDIA" and (preset := merged.get(item.model_name)):
+            elif live_ids and (preset := merged.get(item.model_name)):
                 item = preset.model_copy(update={"source": "remote"})
             elif preserve_presets and item.model_name in merged:
                 continue
@@ -188,9 +215,72 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
     return sorted(merged.values(), key=lambda item: item.model_name)
 
 
+# Only these non-credential settings may leave the owner-scoped instance API.
+# Project IDs, account IDs and paired secrets are private even in the editor.
+_INSTANCE_FIELDS = {
+    "MiniMax": ("group_id",),
+    "Azure-OpenAI": ("api_version",),
+    "OpenRouter": ("provider_order",),
+    "Fish Audio": ("fish_audio_refid",),
+    "XunFei Spark": ("spark_app_id",),
+    "MinerU": ("mineru_apiserver", "mineru_output_dir", "mineru_backend", "mineru_server_url"),
+    "PaddleOCR": ("paddleocr_base_url", "paddleocr_api_url", "paddleocr_algorithm"),
+    "OpenDataLoader": ("opendataloader_apiserver", "opendataloader_timeout"),
+}
+_PRIVATE_INDICATORS = {
+    "Google Cloud": ("google_project_id", "has_project"),
+    "Tencent Cloud": ("TencentCloud_sid", "has_secret_id"),
+    "BaiduYiyan": ("yiyan_ak", "has_access_id"),
+    "XunFei Spark": ("spark_api_key", "has_speech_credentials"),
+    "PaddleOCR": ("paddleocr_access_token", "has_token"),
+    "OpenDataLoader": ("opendataloader_api_key", "has_token"),
+}
+
+
+def _instance_settings(provider: str, credential: str) -> dict[str, str | bool]:
+    if provider not in _INSTANCE_FIELDS and provider not in _PRIVATE_INDICATORS:
+        return {}
+    try:
+        envelope = json.loads(credential)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(envelope, dict):
+        return {}
+    values = envelope["api_key"] if isinstance(envelope.get("api_key"), dict) else envelope
+    result: dict[str, str | bool] = {}
+    for field in _INSTANCE_FIELDS.get(provider, ()):
+        value = values.get(field, values.get(field.upper()))
+        if field == "provider_order" and isinstance(value, list) and all(isinstance(item, str) for item in value):
+            value = ",".join(value)
+        if field == "opendataloader_timeout" and type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip() or len(value) > 2048 or any(ord(c) < 32 for c in value):
+            continue
+        if field.endswith(("_url", "_apiserver")):
+            try:
+                url = urlsplit(value)
+                if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment or "\\" in value:
+                    continue
+            except ValueError:
+                continue
+        result[field] = value.strip()
+    if provider == "MinerU":
+        delete = values.get("mineru_delete_output")
+        if isinstance(delete, (str, int)) and str(delete).lower() in {"true", "false", "0", "1"}:
+            result["mineru_delete_output"] = str(delete).lower() in {"true", "1"}
+    if provider in _PRIVATE_INDICATORS:
+        secret, indicator = _PRIVATE_INDICATORS[provider]
+        private = values.get(secret, values.get(secret.upper()))
+        if isinstance(private, str) and private.strip():
+            result[indicator] = True
+    return result
+
+
 def instance_projection(instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
     label = catalog_label(provider.provider_name)
+    fields = _instance_settings(label, instance.api_key)
     return {
+        **({"provider_settings": fields} if fields else {}),
         "id": instance.id,
         "provider_id": provider.id,
         "provider_name": provider.provider_name,
@@ -203,8 +293,15 @@ def instance_projection(instance: TenantModelInstance, provider: TenantModelProv
     }
 
 
+class InvalidModelCapabilities(ValueError):
+    """Reject unknown persisted bits instead of displaying a partial declaration."""
+
+
 def model_projection(model: TenantModel, instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
-    active = model.status == "active" and instance.status == "active" and provider.status == "active"
+    capabilities = model.model_types
+    if sum(MODEL_TYPE_BITS[name] for name in capabilities) != model.model_type:
+        raise InvalidModelCapabilities("Unsupported stored model capabilities")
+    active = bool(capabilities) and model.status == "active" and instance.status == "active" and provider.status == "active"
     return {
         "id": model.id,
         "name": model.model_name,
@@ -212,13 +309,13 @@ def model_projection(model: TenantModel, instance: TenantModelInstance, provider
         "provider_name": provider.provider_name,
         "instance_id": instance.id,
         "instance_name": instance.instance_name,
-        "model_types": list(model.model_types),
+        "model_types": capabilities,
         "status": model.status,
         "effective_status": "active" if active else "inactive",
         "max_tokens": model.max_tokens,
         "is_tools": model.is_tools,
         "reference": model.id,
-        "extra": {"verify": (model.extra or {}).get("verify", "unknown")},
+        "extra": public_model_extra(provider.provider_name, instance.api_key, model.extra or {}),
     }
 
 
@@ -320,22 +417,27 @@ def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) 
         raise ValueError("Unsupported video model for this provider")
 
 
-async def add_model(
-    db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
-) -> dict[str, Any]:
+async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration | AddModelInput, *, verified: bool | None = None) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    if isinstance(registration, AddModelInput) and not registration.model_types:
+        mask = _catalog_mask(provider.provider_name, instance.region, registration.model_name)
+        if mask:
+            registration = registration.model_copy(update={"model_types": [name for name, bit in MODEL_TYPE_BITS.items() if mask & bit]})
+        elif registration.is_tools or registration.extra.get("thinking"):
+            raise ValueError("Model options require a known capability")
     validate_video_model(provider.provider_name, registration.model_name, registration.model_types)
+    validate_options(provider.provider_name, registration.model_types, {**registration.extra, "is_tools": registration.is_tools})
     if await db.scalar(select(TenantModel.id).where(TenantModel.instance_id == instance.id, TenantModel.model_name == registration.model_name)):
         raise ModelConflict("Model already exists")
-    model = registered_model(provider, instance, registration, extra=extra, verified=verified)
+    model = registered_model(provider, instance, registration, verified=verified)
     db.add(model)
     await db.flush()
     return model_projection(model, instance, provider)
 
 
 def registered_model(
-    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
+    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration | AddModelInput, *, extra: dict[str, bool | int] | None = None, verified: bool | None = None
 ) -> TenantModel:
     return TenantModel(
         provider_id=provider.id,
@@ -343,7 +445,13 @@ def registered_model(
         model_name=registration.model_name,
         model_type=sum(MODEL_TYPE_BITS[capability] for capability in registration.model_types),
         status="active",
-        extra={**(extra or {}), **({"verify": "success" if verified else "fail"} if verified is not None else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
+        extra={
+            **registration.extra,
+            **(extra or {}),
+            **({"verify": "success" if verified else "fail"} if verified is not None else {}),
+            "max_tokens": registration.max_tokens,
+            "is_tools": registration.is_tools,
+        },
     )
 
 
@@ -405,9 +513,12 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
         raise LookupError("Provider not found")
     validate_key(provider_name, request.api_key)
     provider_transport(provider_name, request.api_key, request.base_url, request.region)
+    if provider_name == "SoMark":
+        validate_somark_connection(request.base_url, request.api_key)
     if isinstance(request, InstanceInput) and request.model_info is not None:
         for entry in request.model_info:
             validate_video_model(provider_name, entry.model_name, entry.model_type)
+            validate_options(provider_name, entry.model_type, entry.extra)
         return [entry.registration() for entry in request.model_info]
     models = catalog(provider_name, request.region)
     if request.model_ids is not None:
@@ -428,6 +539,7 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
     # Validate the entire candidate before any selected model can incur a charge.
     for model in models:
         validate_video_model(provider_name, model.model_name, model.model_types)
+        validate_options(provider_name, model.model_types, {**model.extra, "is_tools": model.is_tools})
     return models
 
 
@@ -671,14 +783,17 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     query = select(TenantModel).where(TenantModel.instance_id == instance.id, TenantModel.provider_id == provider.id, TenantModel.status == "active")
     if model_id is not None:
         query = query.where(TenantModel.id == model_id)
+    else:
+        query = query.where(TenantModel.model_type != 0)
     model = await db.scalar(query.order_by(TenantModel.registration_order).limit(1))
     if model is None and model_id is not None:
         raise LookupError("Model not found")
     if model is None or not model.model_types:
         raise ValueError("No active model to verify")
     validate_video_model(provider.provider_name, model.model_name, model.model_types)
-    probe = ModelRegistration(model_name=model.model_name, model_types=model.model_types, max_tokens=model.max_tokens, is_tools=model.is_tools)
     name = provider.provider_name
+    saved_options = somark_options(instance.api_key, model.extra) if name == "SoMark" else {}
+    probe = ModelRegistration(model_name=model.model_name, model_types=model.model_types, max_tokens=model.max_tokens, is_tools=model.is_tools, extra=saved_options)
     key, base, _region = provider_transport(name, instance.api_key, instance.base_url, instance.region, stored=True)
     # Bind the receipt to the exact tenant, instance credential and capability.
     # Release the read transaction before potentially slow provider I/O.
@@ -714,7 +829,7 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
         result = {}
         error = str(exc)
     current = await db.scalar(receipt)
-    if current is None:
+    if current is None or (name == "SoMark" and somark_options(key, current.extra) != saved_options):
         raise ModelConflict("Model configuration changed during verification")
     current.extra = {**current.extra, "verify": "fail" if error is not None else "success"}
     await db.flush()
@@ -769,9 +884,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     db.add(instance)
     await db.flush()
     verified = _verification_statuses(verification)
-    extras = {item.model_name: dict(item.extra) for item in request.model_info or []}
     for model in models:
-        await add_model(db, tenant_id, provider.id, instance.id, model, extra=extras.get(model.model_name), verified=verified.get(model.model_name))
+        await add_model(db, tenant_id, provider.id, instance.id, model, verified=verified.get(model.model_name))
     return instance_projection(instance, provider)
 
 
@@ -783,12 +897,12 @@ async def _replace_model_inventory(
     for entry in entries:
         model = existing.pop(entry.model_name, None)
         if model is None:
-            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), extra=dict(entry.extra), verified=verified.get(entry.model_name))
+            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), verified=verified.get(entry.model_name))
             continue
         mask = sum(MODEL_TYPE_BITS[kind] for kind in entry.model_type)
         if model.model_type & ~mask:
             await require_unreferenced(db, [(model, instance, provider)])
-        if mask != model.model_type:
+        if mask != model.model_type or (provider.provider_name == "SoMark" and any(model.extra.get(k) != v for k, v in entry.extra.items())):
             model.model_type = mask
             model.extra = {**model.extra, "verify": "unknown"}
         model.extra = {**model.extra, **entry.extra, "max_tokens": entry.max_tokens}
@@ -800,6 +914,13 @@ async def _replace_model_inventory(
 def _instance_credential(provider: str, instance: TenantModelInstance, patch: InstancePatch) -> str:
     if provider == "Mistral OCR" and patch.api_key:
         return _rotate_mistral_ocr_key(instance, patch)
+    if provider == "SoMark" and (patch.api_key or patch.clear_api_key or patch.base_url is not None or patch.model_info or patch.status == "active"):
+        endpoint = instance.base_url if patch.base_url is None else patch.base_url
+        key = "" if patch.clear_api_key else patch.api_key or instance.api_key
+        validate_somark_connection(endpoint, key, stored=not bool(patch.api_key))
+        if instance.api_key and not patch.clear_api_key and not patch.api_key and endpoint.rstrip("/") != instance.base_url.rstrip("/"):
+            raise ValueError("Enter a new SoMark API key for a different endpoint")
+        return key
     if provider not in {"Mistral", "StepFun", "HuggingFace"} or patch.clear_api_key:
         return patch.api_key or instance.api_key
 
@@ -863,13 +984,21 @@ def _rotate_mistral_ocr_key(instance: TenantModelInstance, patch: InstancePatch)
     return token if len(updated) == 1 else json.dumps(updated, separators=(",", ":"))
 
 
+async def _parser_inventory(db: AsyncSession, instance: TenantModelInstance) -> dict[str, tuple[str, dict[str, bool | str]]]:
+    """Recheck model identities and effective settings after releasing the probe transaction."""
+    rows = await db.execute(select(TenantModel.model_name, TenantModel.id, TenantModel.extra).where(TenantModel.instance_id == instance.id))
+    return {name: (model_id, somark_options(instance.api_key, extra)) for name, model_id, extra in rows}
+
+
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
     verified: dict[str, bool] = {}
     snapshot = None
+    saved_settings: dict[str, tuple[str, dict[str, bool | str]]] | None = None
     if request.model_info:
         provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
         for item in request.model_info:
             validate_video_model(provider.provider_name, item.model_name, item.model_type)
+            validate_options(provider.provider_name, item.model_type, item.extra)
         if request.verify:
             from api.db.services.provider_verification import verify_models
 
@@ -885,6 +1014,11 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
                 stored=not bool(request.api_key),
             )
             probes = [item.registration() for item in request.model_info]
+            if name == "SoMark":
+                saved_settings = await _parser_inventory(db, instance)
+                for probe in probes:
+                    defaults = saved_settings.get(probe.model_name, ("", {}))[1]
+                    probe.extra = {**defaults, **probe.extra}
             if db.new or db.dirty or db.deleted:
                 raise ValueError("Connection verification requires a clean transaction")
             await db.rollback()
@@ -896,6 +1030,8 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     if snapshot is not None and snapshot != (provider.id, instance.id, instance.api_key, instance.base_url, instance.region, instance.status, provider.status):
         raise ModelConflict("Instance changed during verification")
+    if saved_settings is not None and saved_settings != await _parser_inventory(db, instance):
+        raise ModelConflict("Model configuration changed during verification")
     previous = (instance.api_key, instance.base_url, instance.region)
     if request.instance_name is not None and request.instance_name != instance.instance_name:
         await require_available_instance_name(db, provider.id, request.instance_name, exclude_id=instance.id)
@@ -927,6 +1063,9 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
     if previous != (instance.api_key, instance.base_url, instance.region):
         models = await db.scalars(select(TenantModel).where(TenantModel.instance_id == instance.id).with_for_update())
         for model in models:
+            if provider.provider_name == "SoMark" and previous[0] != instance.api_key:
+                # Preserve legacy defaults before replacing the connection secret.
+                model.extra = {**somark_options(previous[0], {}), **model.extra}
             if "verify" in model.extra:
                 model.extra = {**model.extra, "verify": "unknown"}
     await db.flush()

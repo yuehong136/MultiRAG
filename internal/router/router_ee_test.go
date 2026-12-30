@@ -3,6 +3,7 @@ package router
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -19,11 +20,22 @@ func TestEnterpriseCallbackRegistration(t *testing.T) {
 	for _, route := range app.Routes() {
 		actual[route.Method+" "+route.Path] = route.Handler
 	}
+	login := map[string]string{
+		"GET /api/v1/auth/login/channels":          ".GetLoginChannels-fm",
+		"GET /api/v1/auth/login/:channel":          ".OAuthLogin-fm",
+		"GET /api/v1/auth/oauth/:channel/callback": ".OAuthCallback-fm",
+	}
 	for _, route := range group.Routes() {
 		key := route.Method + " " + route.Path
+		if suffix, exists := login[key]; exists && strings.HasSuffix(route.Handler, suffix) {
+			delete(login, key)
+		}
 		if actual[key] != route.Handler {
 			t.Error("missing or misrouted", key)
 		}
+	}
+	if len(login) != 0 {
+		t.Fatalf("missing public login routes: %v", login)
 	}
 	for _, channel := range []string{"github", "lark", "configured"} {
 		w := httptest.NewRecorder()

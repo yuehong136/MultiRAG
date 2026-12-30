@@ -35,8 +35,9 @@ from api.db.services.user_service import TenantService, UserTenantService
 from api.identity.principal import Principal
 from api.utils.api_utils import async_current_tenant_id, async_current_user, get_error_data_result, get_result
 from api.utils.dataset_search import validate_search_config
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
+from api.utils.search_generation import search_settings
 from common.constants import RetCode, StatusEnum
 from common.misc_utils import get_uuid
 
@@ -103,7 +104,9 @@ def _create_search(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
     req["created_by"] = tenant_id
 
     try:
-        req["search_config"] = validate_search_config(req.get("search_config"))
+        config = validate_search_config(req.get("search_config"))
+        config["llm_setting"] = search_settings(config.get("llm_setting", {}))
+        req["search_config"] = config
         resolve_reference_metadata_preferences(None, req.get("search_config"))
     except ValueError as exc:
         return False, str(exc), RetCode.DATA_ERROR
@@ -117,8 +120,8 @@ def _list_searches(
     tenant_id: str,
     *,
     keywords: str = "",
-    page: int = 0,
-    page_size: int = 0,
+    page: int = 1,
+    page_size: int = 30,
     orderby: str = "create_time",
     desc: bool = True,
     owner_ids: list[str],
@@ -179,6 +182,8 @@ def _update_search(
     if not isinstance(new_config, dict):
         return False, "search_config must be a JSON object", RetCode.DATA_ERROR
     try:
+        if "llm_setting" in new_config:
+            new_config = {**new_config, "llm_setting": search_settings(new_config["llm_setting"], previous=current_config.get("llm_setting"))}
         validate_search_config({**current_config, **new_config})
         resolve_reference_metadata_preferences(None, new_config)
     except ValueError as exc:
@@ -221,11 +226,11 @@ async def create_search(
         return get_error_data_result(retmsg="Internal server error")
 
 
-@router.get("/searches", summary="List search apps", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/searches", summary="List search apps", dependencies=[Depends(parse_pagination)])
 async def list_searches(
     keywords: str = Query("", description="Keyword filter"),
-    page: int = Query(0, description="Page number; 0 disables pagination"),
-    page_size: int = Query(0, description="Items per page; 0 disables pagination", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     owner_ids: list[str] | None = Query(None, description="Filter active member tenant IDs; omitted selects all authorized tenants"),

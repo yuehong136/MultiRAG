@@ -141,7 +141,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		if id == "template-old" {
 			created = 1
 		}
-		if err = db.Create(&entity.CanvasTemplate{ID: id, Title: entity.JSONMap{"zh": "标题", "en": "Title"}, Description: entity.JSONMap{"en": "Description"}, DSL: entity.JSONMap{"nodes": []any{"starter"}}, BaseModel: entity.BaseModel{CreateTime: &created}}).Error; err != nil {
+		if err = db.Create(&entity.CanvasTemplate{ID: id, Title: entity.JSONMap{"zh": "标题", "en": "Title"}, Description: entity.JSONMap{"en": "Description"}, DSL: entity.JSONMap{"nodes": []any{"starter"}, "llm_id": "", "tools": []any{map[string]any{"llm_id": "already-bound"}}}, BaseModel: entity.BaseModel{CreateTime: &created}}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -248,6 +248,9 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			}
 			return data["canvas"].([]any)
 		}
+		for _, query := range []string{"page=", "page=-1", "page_size=0", "page=1.0", "page_size=101", "page_size=1&page_size=10", "page=9223372036854775807&page_size=2"} {
+			assertCode(request("GET", base+"?"+query, "", "owner"), common.CodeArgumentError)
+		}
 		list("", 4)
 		assertCode(request("GET", base+"?canvas_category="+category, "", "owner"), common.CodeServerError)
 		if _, err := reader.Exec(`CREATE TABLE t_ai_compilation_template_groups (
@@ -323,6 +326,10 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		row := rows[i].(map[string]any)
 		if row["id"] != id || row["title"].(map[string]any)["zh"] != "标题" || row["dsl"] == nil {
 			t.Fatal("locale/DSL/order", row)
+		}
+		dsl := row["dsl"].(map[string]any)
+		if dsl["llm_id"] != "" || dsl["tools"].([]any)[0].(map[string]any)["llm_id"] != "already-bound" {
+			t.Fatalf("Template model fields were changed: %+v", dsl)
 		}
 	}
 	before := snapshot("t_ai_user_canvases", "owned")

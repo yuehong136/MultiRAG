@@ -2,12 +2,15 @@ package models
 
 import "strings"
 
-// NormalizeModelFamily normalizes model classes and names for shared response parsing.
-func NormalizeModelFamily(modelClass *string) string {
-	if modelClass == nil {
-		return ""
-	}
-	family := strings.ToLower(strings.TrimSpace(*modelClass))
+// RequiresQwen3Thinking identifies variants that reject non-reasoning requests.
+func RequiresQwen3Thinking(name string) bool {
+	name = strings.ToLower(name)
+	return strings.Contains(name, "qwen3") && (strings.Contains(name, "-preview") || strings.Contains(name, "2.4t-a95b"))
+}
+
+// ModelClassFromName derives the family used by inline-reasoning providers.
+func ModelClassFromName(name string) string {
+	family := strings.ToLower(strings.TrimSpace(name))
 	if separator := strings.LastIndex(family, "/"); separator >= 0 {
 		family = family[separator+1:]
 	}
@@ -18,14 +21,9 @@ func NormalizeModelFamily(modelClass *string) string {
 	return family
 }
 
-// ModelClassFromName derives a lowercase family from the model ID, excluding its namespace.
-func ModelClassFromName(name string) string {
-	return NormalizeModelFamily(&name)
-}
-
 func chatModelClass(name string, config *ChatConfig) string {
 	if config != nil && config.ModelClass != nil && strings.TrimSpace(*config.ModelClass) != "" {
-		return NormalizeModelFamily(config.ModelClass)
+		return ModelClassFromName(*config.ModelClass)
 	}
 	return ModelClassFromName(name)
 }
@@ -47,12 +45,9 @@ func normalizeChatConfig(config *ChatConfig) *ChatConfig {
 	return config
 }
 
-// GetThinkingAndAnswer separates provider-specific inline reasoning markup.
-func GetThinkingAndAnswer(modelClass *string, content *string) (*string, *string) {
-	if modelClass == nil || content == nil {
-		return nil, content
-	}
-	if NormalizeModelFamily(modelClass) == "qwen3" {
+// Only providers that declare inline tags and models in this family use this format.
+func splitInlineReasoning(family string, content *string) (*string, *string) {
+	if family == "qwen3" {
 		return extractThinkContent(content)
 	}
 	return nil, content

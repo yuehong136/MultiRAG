@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/service"
 )
 
@@ -63,7 +64,15 @@ func (h *AgentHandler) GetAgent(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	common.ResponseWithCodeData(c, code, row, "success")
+	published, err := h.agentService.GetLastPublishTime(c.Request.Context(), row)
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Unable to read agent publication.")
+		return
+	}
+	common.ResponseWithCodeData(c, code, struct {
+		*dao.AgentCanvas
+		LastPublishTime *int64 `json:"last_publish_time,omitempty"`
+	}{row, published}, "success")
 }
 func (h *AgentHandler) DeleteAgent(c *gin.Context) {
 	user, code, message := GetUser(c)

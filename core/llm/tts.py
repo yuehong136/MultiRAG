@@ -40,12 +40,12 @@ from pydantic import BaseModel, conint
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
-from common.http_client import sync_request
+from common import model_http
 from common.realtime_speech import BEST_VOICE, Reading, SpeechRefused, has_words, speaks_in_session
 from common.speech_audio import SoundEncoder
 from common.token_utils import num_tokens_from_string
 from common.url_utils import append_path_segment, ensure_api_version
-from core.llm.dashscope_transport import native_websocket_api_url
+from core.llm.dashscope_transport import native_http_api_url, native_websocket_api_url
 
 
 class ServeReferenceAudio(BaseModel):
@@ -115,7 +115,7 @@ class HTTPBasedTTS(Base):
         Send HTTP request to TTS service.
         """
         url = append_path_segment(self.base_url, endpoint)
-        response = requests.post(url, headers=self.headers, json=payload, stream=stream, timeout=60)
+        response = model_http.post(url, allow_private=model_http.local_driver(getattr(self, "_FACTORY_NAME", "")), headers=self.headers, json=payload, stream=stream, timeout=60)
 
         if response.status_code != 200:
             try:
@@ -179,7 +179,7 @@ class FishAudioTTS(Base):
         text = self.normalize_text(text)
         request = ServeTTSRequest(text=text, reference_id=self.ref_id)
 
-        with httpx.Client() as client:
+        with httpx.Client(transport=model_http.ModelTransport(), trust_env=False, follow_redirects=False) as client:
             try:
                 with client.stream(
                     method="POST",
@@ -202,12 +202,104 @@ class FishAudioTTS(Base):
 class QwenTTS(Base):
     _FACTORY_NAME = "Tongyi-Qianwen"
 
+    _NATIVE = re.compile(r"(?:qwen-tts|qwen3-tts-(?:instruct-)?flash)(?:-\d{4}-\d{2}-\d{2})?")
+
     def __init__(self, key: str, model_name: str, base_url: str = "") -> None:
         self.model_name = model_name
         self.api_key = key
+        self._native_url = native_http_api_url(base_url) or "https://dashscope.aliyuncs.com/api/v1"
         self._dashscope_websocket_api_url = native_websocket_api_url(base_url)
 
-    def tts(self, text: str) -> Iterator[bytes | int]:
+    @staticmethod
+    def _bounded(response: requests.Response, limit: int) -> bytes:
+        if response.status_code != 200 or int(response.headers.get("content-length", "0")) > limit:
+            raise ValueError("Unexpected DashScope response")
+        data = bytearray()
+        for part in response.iter_content(65536):
+            if len(part) > limit - len(data):
+                raise ValueError("DashScope response too large")
+            data.extend(part)
+        return bytes(data)
+
+    @staticmethod
+    def _playable_mp3(audio: bytes) -> bytes:
+        """Validate the complete PCM WAV before yielding anything to the chat MP3 stream."""
+        import io
+        import wave
+
+        import av
+
+        from common.realtime_speech import SAMPLE_RATE
+
+        if len(audio) < 44 or int.from_bytes(audio[4:8], "little") != len(audio) - 8:
+            raise ValueError("Invalid Qwen speech WAV")
+        encoder = SoundEncoder("mp3")
+        try:
+            with wave.open(io.BytesIO(audio), "rb") as wav:
+                rate, channels = wav.getframerate(), wav.getnchannels()
+                if not 8000 <= rate <= 48000 or channels not in {1, 2} or wav.getsampwidth() != 2 or not wav.getnframes():
+                    raise ValueError("Unsupported Qwen speech WAV")
+                samples = wav.readframes(wav.getnframes())
+                if len(samples) != wav.getnframes() * channels * 2:
+                    raise ValueError("Truncated Qwen speech WAV")
+            if rate != SAMPLE_RATE or channels != 1:
+                source = av.AudioFrame(format="s16", layout="mono" if channels == 1 else "stereo", samples=len(samples) // (channels * 2))
+                source.sample_rate = rate
+                source.planes[0].update(samples)
+                converter = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+                frames = converter.resample(source) + converter.resample(None)
+                samples = b"".join(bytes(frame.planes[0])[: frame.samples * 2] for frame in frames)
+            result = encoder.feed(samples) + encoder.finish()
+            if not result:
+                raise ValueError("Empty Qwen speech")
+            return result
+        except (wave.Error, EOFError, av.error.FFmpegError, ValueError):
+            raise ValueError("Invalid Qwen speech WAV") from None
+        finally:
+            encoder.close()
+
+    def _native_speech(self, text: str, voice: str, language_type: str | None) -> bytes:
+        if not self.api_key.strip() or not text.strip():
+            raise ValueError("Qwen speech requires credentials and text")
+        options = {"text": text, "voice": voice}
+        if language_type and language_type.strip():
+            options["language_type"] = language_type.strip()
+        try:
+            with model_http.post(
+                self._native_url + "/services/aigc/multimodal-generation/generation",
+                json={"model": self.model_name, "input": options},
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=60,
+                stream=True,
+            ) as response:
+                result = json.loads(self._bounded(response, 1024 * 1024))
+            if not isinstance(result, dict) or result.get("error") is not None or result.get("code"):
+                raise ValueError
+            location = result["output"]["audio"]["url"]
+            if not isinstance(location, str) or not location.strip():
+                raise ValueError
+            # A fresh request must not forward the instance's key or cookies.
+            with model_http.get(location, timeout=60, stream=True) as download:
+                mime = download.headers.get("content-type", "").split(";")[0].strip().lower()
+                if mime not in {"audio/wav", "audio/x-wav", "application/octet-stream"}:
+                    raise ValueError
+                audio = self._bounded(download, 20 * 1024 * 1024)
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            # Signed URLs, upstream response bodies and credentials are private.
+            raise ValueError("Qwen speech request failed") from None
+        return self._playable_mp3(audio)
+
+    def tts(self, text: str, voice: str | None = None, *, language_type: str | None = None) -> Iterator[bytes | int]:
+        text = self.normalize_text(text)
+        if self._NATIVE.fullmatch(self.model_name):
+            yield self._native_speech(text, (voice or "").strip() or "Cherry", language_type)
+            yield num_tokens_from_string(text)
+            return
+        if not self.model_name.startswith("sambert-"):
+            raise ValueError("Select a supported non-realtime Qwen speech or Sambert model")
+        yield from self._sambert(text)
+
+    def _sambert(self, text: str) -> Iterator[bytes | int]:
         from collections import deque
 
         from dashscope.api_entities.dashscope_response import SpeechSynthesisResponse
@@ -244,7 +336,6 @@ class QwenTTS(Base):
                 if result.get_audio_frame() is not None:
                     self.dque.append(result.get_audio_frame())
 
-        text = self.normalize_text(text)
         callback = Callback()
         SpeechSynthesizer.call(model=self.model_name, api_key=self.api_key, base_address=self._dashscope_websocket_api_url, text=text, callback=callback, format="mp3")
         try:
@@ -347,7 +438,7 @@ class MistralTTS(HTTPBasedTTS):
             raise ValueError("Mistral speech requires a model and text")
         payload = {"model": self.model_name.strip(), "input": text, "voice_id": voice, "response_format": "mp3", "stream": False}
         try:
-            with requests.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, timeout=60, stream=True, allow_redirects=False) as response:
+            with model_http.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, timeout=60, stream=True, allow_redirects=False) as response:
                 if response.status_code != 200:
                     raise ValueError("Mistral speech request failed")
                 data = bytearray()
@@ -386,7 +477,10 @@ class OpenAICompatibleTTS(HTTPBasedTTS):
         if not text.strip() or (voice is not None and not voice.strip()):
             raise ValueError("A non-empty speech request is required")
         payload = {**self._build_payload(text, voice or self._default_voice()), "response_format": "mp3", "stream": False}
-        with httpx.Client(timeout=60, follow_redirects=False, trust_env=False) as client, client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response:
+        with (
+            httpx.Client(timeout=60, follow_redirects=False, trust_env=False, transport=model_http.ModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME))) as client,
+            client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response,
+        ):
             if response.status_code != 200 or not response.headers.get("content-type", "").lower().startswith(("audio/", "application/octet-stream")):
                 raise ValueError("Invalid compatible speech response")
             audio = bytearray()
@@ -411,7 +505,10 @@ class NewAPITTS(OpenAITTS):
 
     def tts(self, text: str, voice: str = "alloy") -> Iterator[bytes]:
         payload = self._build_payload(self.normalize_text(text), voice)
-        with httpx.Client(timeout=60, follow_redirects=False, trust_env=False) as client, client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response:
+        with (
+            httpx.Client(timeout=60, follow_redirects=False, trust_env=False, transport=model_http.ModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME))) as client,
+            client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response,
+        ):
             if response.status_code != 200 or not response.headers.get("content-type", "").startswith(("audio/", "application/octet-stream")):
                 raise ValueError("Invalid New API speech response")
             yield from response.iter_bytes()
@@ -635,7 +732,7 @@ class StepFunTTS(OpenAITTS):
         self.default_voice = os.environ.get("STEPFUN_TTS_VOICE") or "cixingnansheng"
         super().__init__(key, model_name, base_url, **kwargs)
 
-    def tts(self, text, voice=None, response_format: Literal["wav", "mp3", "flac", "opus", "pcm"] = "mp3"):
+    def tts(self, text: str, voice: str | None = None, response_format: Literal["wav", "mp3", "flac", "opus", "pcm"] = "mp3") -> Iterator[bytes | int]:
         text = self.normalize_text(text)
         if response_format not in self._SUPPORTED_RESPONSE_FORMATS:
             raise ValueError(f"Unsupported response_format={response_format!r}. Supported: {sorted(self._SUPPORTED_RESPONSE_FORMATS)}")
@@ -647,14 +744,15 @@ class StepFunTTS(OpenAITTS):
             "response_format": response_format,
         }
 
-        response = sync_request("POST", append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload)
-
-        if response.status_code != 200:
-            raise Exception(f"**Error**: {response.status_code}, {response.text}")
-
-        for chunk in response.iter_bytes():
-            if chunk:
-                yield chunk
+        with (
+            httpx.Client(transport=model_http.ModelTransport(), trust_env=False, timeout=60, follow_redirects=False) as client,
+            client.stream("POST", append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload) as response,
+        ):
+            if response.status_code != 200:
+                raise RuntimeError(f"StepFun TTS request failed (HTTP {response.status_code})")
+            for chunk in response.iter_bytes():
+                if chunk:
+                    yield chunk
 
         yield num_tokens_from_string(text)
 
@@ -685,7 +783,7 @@ class RAGconTTS(Base):
 
         payload = {"model": self.model_name, "input": text, "voice": voice}
 
-        response = requests.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, stream=stream, timeout=60)
+        response = model_http.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, stream=stream, timeout=60)
 
         try:
             if response.status_code != 200:

@@ -27,7 +27,7 @@ type documentFileObjects struct {
 	after func()
 }
 
-func (s *documentFileObjects) Get(bucket, key string, tenantID ...string) ([]byte, error) {
+func (s *documentFileObjects) Get(ctx context.Context, bucket, key string, tenantID ...string) ([]byte, error) {
 	s.reads = append(s.reads, documentFileRead{bucket, key})
 	if s.after != nil {
 		s.after()

@@ -14,7 +14,7 @@ import pytest
 
 from api.db.model_contract import ModelRegistration
 from api.db.services import model_provider_service, provider_verification
-from common import settings
+from common import model_http, settings
 from common.exceptions import ModelException
 from common.token_utils import num_tokens_from_string
 from core.llm import ChatModel, EmbeddingModel
@@ -38,6 +38,8 @@ class SDKHTTP:
 
         def build(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
             assert args[0] is httpx.AsyncClient
+            assert isinstance(kwargs.pop("transport"), model_http.AsyncModelTransport)
+            assert not kwargs["trust_env"] and not kwargs["follow_redirects"]
             client = original(*args, **kwargs, transport=httpx.MockTransport(handle))
             self.clients.append(client)
             return client

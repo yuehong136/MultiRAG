@@ -37,7 +37,7 @@ func TestAgentSharedDownloadScratch(t *testing.T) {
 		}
 	}
 	blob := []byte("{\"code\":124,\"result\":\"accepted\"}")
-	if err := f.Store.Put(f.owner, doc, blob); err != nil {
+	if err := f.Store.Put(t.Context(), f.owner, doc, blob); err != nil {
 		t.Fatal(err)
 	}
 	f.ReadObject(t, f.owner, doc, blob)

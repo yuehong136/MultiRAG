@@ -178,7 +178,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 		c.Header("Cache-Control", "no-store")
 		auth := c.GetHeader("Authorization")
 		if auth == "" || len(c.Request.Header.Values("Authorization")) != 1 {
-			common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Authorization required")
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Authorization is not valid!")
 			c.Abort()
 			return
 		}
@@ -190,7 +190,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 			}
 		}
 		if err != nil || code != common.CodeSuccess || u == nil || u.ID == "" || u.IsSuperuser != nil && *u.IsSuperuser {
-			common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Invalid auth credentials")
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Authorization is not valid!")
 			c.Abort()
 			return
 		}

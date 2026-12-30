@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Discriminator, Field, field_validator, model_validator
 
 from api.db.model_contract import ModelID
+from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_pagination
 from api.utils.reference_metadata import ReferenceMetadata
 from common.constants import DEFAULT_FUSION_WEIGHTS
 
@@ -105,8 +106,8 @@ class SearchDatasetRequest(BaseModel):
     # When supplied, the path dataset must be part of this complete selection.
     dataset_ids: list[str] | None = Field(default=None, min_length=1)
     doc_ids: list[str] | None = None
-    page: int = Field(default=1, ge=1)
-    size: int = Field(default=30, ge=1)
+    page: int = Field(default=1, ge=1, strict=True)
+    size: int = Field(default=30, ge=1, le=REST_API_MAX_PAGE_SIZE, strict=True)
     top_k: int = Field(default=1024, ge=1)
     similarity_threshold: float = Field(default=0, ge=0, le=1)
     vector_similarity_weight: float = Field(default=0.3, ge=0, le=1)
@@ -131,7 +132,8 @@ class SearchDatasetRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def validate_question(self) -> "SearchDatasetRequest":
+    def validate_search(self) -> "SearchDatasetRequest":
+        validate_pagination(self.page, self.size)
         self.question = self.question.strip()
         if not self.question:
             raise ValueError("question cannot be blank")

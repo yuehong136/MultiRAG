@@ -269,6 +269,11 @@ def main(argv: list[str] | None = None) -> int:
             for key in folded:
                 del os.environ[key]
             hosts = service_hosts(CONFIGS)
+            if "serenedb" in required:
+                from psycopg.conninfo import conninfo_to_dict
+
+                if host := conninfo_to_dict(os.environ["SERENEDB_TEST_DSN"]).get("host"):
+                    hosts.extend(str(host).split(","))
             if options.suite == "eval-generation" and os.environ.get("MULTIRAG_EVAL_BASE_URL"):
                 host = urlsplit(os.environ["MULTIRAG_EVAL_BASE_URL"]).hostname
                 if host:

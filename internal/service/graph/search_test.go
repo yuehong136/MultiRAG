@@ -18,7 +18,8 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/testsupport"
 	"multirag/tests/support"
 
@@ -196,7 +197,7 @@ func TestKGSearchRealElasticsearchHTTP(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"total": map[string]any{"value": 1}, "hits": []any{map[string]any{"_id": "kg", "_score": 0.0, "_source": source}}}})
 	}))
-	store, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: fixture.URL})
+	store, err := elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: fixture.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

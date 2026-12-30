@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -163,17 +164,13 @@ func collectLinkFiles(tx *gorm.DB, actor string, ids []string) (map[string]entit
 type linkObject struct{ bucket, key string }
 
 func copyLinkSource(ctx context.Context, store storage.Storage, bucket, key string, data []byte, created *[]linkObject) error {
-	checker, ok := store.(coresvc.AgentUploadObjectChecker)
-	if !ok {
-		return errors.New("conversion object verification unavailable")
-	}
-	if _, ok = store.(ContextRemover); !ok {
-		return errors.New("conversion object compensation unavailable")
+	if store == nil {
+		return errors.New("conversion object storage unavailable")
 	}
 	if !SafeStorageAddress(bucket, key) {
 		return coresvc.ErrLinkUnavailable
 	}
-	exists, err := checker.ObjectExistsContext(ctx, bucket, key)
+	exists, err := store.ObjectExists(ctx, bucket, key)
 	if err != nil {
 		return err
 	}
@@ -181,36 +178,21 @@ func copyLinkSource(ctx context.Context, store storage.Storage, bucket, key stri
 		return coresvc.ErrLinkChanged
 	}
 	*created = append(*created, linkObject{bucket, key})
-	if err = store.Put(bucket, key, data); err != nil {
+	if err = store.Put(ctx, bucket, key, data); err != nil {
 		return err
 	}
-	reader, ok := store.(storage.ContextReader)
-	if !ok {
-		return errors.New("conversion object reads cannot be canceled")
+	read, err := store.Get(ctx, bucket, key)
+	if err != nil {
+		return fmt.Errorf("read converted source: %w", err)
 	}
-	read, err := reader.GetContext(ctx, bucket, key)
-	if err != nil || !bytes.Equal(read, data) {
+	if !bytes.Equal(read, data) {
 		return errors.New("converted source bytes could not be verified")
 	}
 	return ctx.Err()
 }
 
-func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string, req coresvc.LinkToDatasetsRequest, mode string, expectedLeaves []string) (resultErr error) {
-	fileIDs, err := linkIDs(req.FileIDs)
-	if err != nil || len(fileIDs) == 0 {
-		return coresvc.ErrLinkArgument
-	}
-	targets, err := linkIDs(req.KBIDs)
-	if err != nil || (mode != "replace" && mode != "add") {
-		return coresvc.ErrLinkArgument
-	}
-	if actor == "" {
-		return coresvc.ErrLinkUnavailable
-	}
-	if s == nil || s.db == nil {
-		return errors.New("file conversion SQL unavailable")
-	}
-	if err = ctx.Err(); err != nil {
+func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string, fileIDs, expectedLeaves, targets []string, removed map[string]bool, replaceAll bool) (resultErr error) {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	store := s.objects
@@ -225,22 +207,16 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		checker, ok := store.(coresvc.AgentUploadObjectChecker)
-		remover, canRemove := store.(ContextRemover)
-		if !ok || !canRemove {
-			resultErr = errors.Join(resultErr, errors.New("conversion object cleanup unavailable"))
-			return
-		}
 		for _, object := range created {
-			removeErr := remover.RemoveContext(cleanupCtx, object.bucket, object.key)
-			present, readErr := checker.ObjectExistsContext(cleanupCtx, object.bucket, object.key)
+			removeErr := store.Remove(cleanupCtx, object.bucket, object.key)
+			present, readErr := store.ObjectExists(cleanupCtx, object.bucket, object.key)
 			if removeErr != nil || readErr != nil || present {
 				resultErr = errors.Join(resultErr, errors.New("conversion object cleanup could not be confirmed"))
 			}
 		}
 	}()
 	var removals []entity.Document
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		files, leaves, err := collectLinkFiles(tx, actor, fileIDs)
 		if err != nil {
 			return err
@@ -264,6 +240,9 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		sort.Strings(docIDs)
 		docs := map[string]entity.Document{}
 		kbIDs := append([]string(nil), targets...)
+		for id := range removed {
+			kbIDs = append(kbIDs, id)
+		}
 		for _, id := range docIDs {
 			var doc entity.Document
 			if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", id).Take(&doc).Error; err != nil {
@@ -340,8 +319,11 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		for _, id := range targets {
 			selected[id] = true
 		}
+		retiring := func(kbID string) bool {
+			return removed[kbID] || (replaceAll && !selected[kbID])
+		}
 		for _, doc := range docs {
-			if mode == "replace" && !selected[doc.KbID] {
+			if retiring(doc.KbID) {
 				if _, err = AuthorizeDocumentDelete(tx, doc.KbID, actor, false); err != nil {
 					return err
 				}
@@ -354,11 +336,13 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		for _, id := range leaves {
 			file := files[id]
 			existing := map[string]bool{}
+			keepLinked := len(targets) != 0
 			var origin *entity.Document
 			for _, link := range links {
 				if *link.FileID == id {
 					doc := docs[*link.DocumentID]
 					existing[doc.KbID] = true
+					keepLinked = keepLinked || !retiring(doc.KbID)
 					if origin == nil {
 						copy := doc
 						origin = &copy
@@ -368,10 +352,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 			// Clearing all links must leave a readable source file. Materialize
 			// dataset-sourced bytes in the already-authorized parent namespace
 			// before retiring the last document that names the original bucket.
-			if len(targets) == 0 && mode == "replace" && file.SourceType == "knowledgebase" {
-				if origin == nil {
-					return coresvc.ErrLinkUnavailable
-				}
+			if !keepLinked && origin != nil && file.SourceType == "knowledgebase" {
 				source, err := (&DocumentFileService{db: tx, store: store}).readDocument(ctx, origin)
 				if err != nil {
 					return err
@@ -407,9 +388,6 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 						return err
 					}
 				} else {
-					if _, ok := store.(storage.ContextReader); !ok {
-						return errors.New("conversion object reads cannot be canceled")
-					}
 					if !SafeStorageAddress(file.ParentID, location) {
 						return coresvc.ErrLinkUnavailable
 					}

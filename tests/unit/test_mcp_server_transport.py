@@ -110,7 +110,7 @@ async def test_tools_are_read_only_annotated_and_retrieval_is_structured(monkeyp
     monkeypatch.setattr(server.MultiRAGConnector, "list_chats", fake_list_chats)
 
     async def fake_list_datasets(self, api_key):
-        return [{"id": "ds-1", "name": "kb-1", "description": "", "embedding_model": "bge", "embd_id": "bge"}]
+        return [{"id": "ds-1", "name": "kb-1", "description": "", "embedding_model": "bge"}]
 
     monkeypatch.setattr(server.MultiRAGConnector, "retrieval", fake_retrieval)
     monkeypatch.setattr(server.MultiRAGConnector, "list_datasets_structured", fake_list_datasets)

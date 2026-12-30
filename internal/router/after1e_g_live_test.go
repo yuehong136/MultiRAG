@@ -1,7 +1,9 @@
 package router
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
+	"multirag/internal/testsupport/configtest"
 
 	"context"
 	"crypto/rand"
@@ -56,7 +58,7 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	ctx := context.Background()
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(os.Getenv("TMPDIR"), "after1e-g.yaml")
@@ -64,10 +66,10 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("multirag:\n  secret_key: "+strings.Repeat("t", 36)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(cfgPath); err != nil {
+	if err := server.Init(cfgPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -305,18 +307,31 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	// SQL reader takes a full before/after snapshot, including login tokens.
 	before := snapshot()
 	// No Redis means no state bypass and no provider request.
-	config := server.GetConfig()
-	config.OAuth = map[string]server.OAuthConfig{"test": {Type: "oauth2", ClientID: "client", AuthorizationURL: "https://example.invalid/auth", TokenURL: "https://example.invalid/token", UserinfoURL: "https://example.invalid/user", RedirectURI: "https://app.invalid/callback"}}
+	listChannels := func(want int) {
+		t.Helper()
+		resp, payload := request("/api/v1/auth/login/channels", "", "")
+		var channels struct {
+			Code *int
+			Data []struct{ Channel string }
+		}
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(payload, &channels) != nil || channels.Code == nil || *channels.Code != 0 || channels.Data == nil || len(channels.Data) != want || (want == 1 && channels.Data[0].Channel != "test") {
+			t.Fatal("channel discovery routed to login or returned unexpected channels")
+		}
+	}
+	listChannels(0)
+	providers := map[string]serverconfig.OAuthConfig{"test": {Type: "oauth2", ClientID: "client", AuthorizationURL: "https://example.invalid/auth", TokenURL: "https://example.invalid/token", UserinfoURL: "https://example.invalid/user", RedirectURI: "https://app.invalid/callback"}}
+	configtest.Override(t, func(v *serverconfig.Settings) { v.OAuth = providers })
+	listChannels(1)
 	res, _ := request("/api/v1/auth/login/test", "", "")
 	if res.Header.Get("Location") != "/?error=oauth_unavailable" {
 		t.Fatal("nil Redis bypass")
 	}
-	var redisCfg server.RedisConfig
+	var redisCfg serverconfig.RedisConfig
 	if json.Unmarshal([]byte(os.Getenv("MULTIRAG_AFTER1E_G_REDIS")), &redisCfg) != nil || redisCfg.DB != 15 {
 		t.Fatal("owned Redis DB required")
 	}
 	j.Event("reserve-redis-database", map[string]any{"host": redisCfg.Host, "port": redisCfg.Port, "db": 15, "prefix": "oauth:state:", "requireEmpty": true})
-	if err := redisengine.Init(&redisCfg); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), redisCfg); err != nil {
 		t.Fatal("Redis connect")
 	}
 	store := redisengine.Get().GetClient()
@@ -386,15 +401,16 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	oldTransport := http.DefaultTransport
 	http.DefaultTransport = provider.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = oldTransport })
-	cfg := config.OAuth["test"]
+	cfg := providers["test"]
 	cfg.AuthorizationURL = providerURL + "/auth"
 	cfg.TokenURL = providerURL + "/token"
 	cfg.UserinfoURL = providerURL + "/userinfo"
-	config.OAuth["test"] = cfg
+	providers["test"] = cfg
 	oidc := cfg
 	oidc.Type = "oidc"
 	oidc.Issuer = providerURL
-	config.OAuth["oidc"] = oidc
+	providers["oidc"] = oidc
+	configtest.Override(t, func(v *serverconfig.Settings) { v.OAuth = providers })
 	begin := func(channel string) (string, string) {
 		t.Helper()
 		res, _ := request("/api/v1/auth/login/"+channel, "", "")

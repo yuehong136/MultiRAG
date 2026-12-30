@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Any
 
@@ -11,7 +12,7 @@ command: sql_command | meta_command
 sql_command: login_user
            | list_services
            | show_service
-           | startup_service
+           | start_service
            | shutdown_service
            | restart_service
            | list_users
@@ -125,7 +126,7 @@ SHOW: "SHOW"i
 CREATE: "CREATE"i
 SERVICE: "SERVICE"i
 SHUTDOWN: "SHUTDOWN"i
-STARTUP: "STARTUP"i
+START: "START"i
 RESTART: "RESTART"i
 USERS: "USERS"i
 DROP: "DROP"i
@@ -216,10 +217,10 @@ CHAT: "CHAT"i
 COMMA.2: ","
 
 list_services: LIST SERVICES ";"
-show_service: SHOW SERVICE NUMBER ";"
-startup_service: STARTUP SERVICE NUMBER ";"
-shutdown_service: SHUTDOWN SERVICE NUMBER ";"
-restart_service: RESTART SERVICE NUMBER ";"
+show_service: SHOW SERVICE QUOTED_STRING ";"
+start_service: START SERVICE QUOTED_STRING ";"
+shutdown_service: SHUTDOWN SERVICE QUOTED_STRING ";"
+restart_service: RESTART SERVICE QUOTED_STRING ";"
 
 list_users: LIST USERS ";"
 ingestion_tasks: LIST "INGESTION"i "TASKS"i ";"
@@ -353,6 +354,12 @@ NUMBER: /[0-9]+/
 """
 
 
+def service_name(value: object) -> str:
+    if not isinstance(value, str) or value.isdecimal() or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}", value):
+        raise ValueError("Expected a quoted service name")
+    return value
+
+
 class MultiRAGCLITransformer(Transformer):
     def start(self, items):
         return items[0]
@@ -364,21 +371,17 @@ class MultiRAGCLITransformer(Transformer):
         result = {"type": "list_services"}
         return result
 
-    def show_service(self, items):
-        service_id = int(items[2])
-        return {"type": "show_service", "number": service_id}
+    def show_service(self, items: list[Any]) -> dict[str, str]:
+        return {"type": "show_service", "service_name": service_name(str(items[2])[1:-1])}
 
-    def startup_service(self, items):
-        service_id = int(items[2])
-        return {"type": "startup_service", "number": service_id}
+    def start_service(self, items: list[Any]) -> dict[str, str]:
+        return {"type": "start_service", "service_name": service_name(str(items[2])[1:-1])}
 
-    def shutdown_service(self, items):
-        service_id = int(items[2])
-        return {"type": "shutdown_service", "number": service_id}
+    def shutdown_service(self, items: list[Any]) -> dict[str, str]:
+        return {"type": "shutdown_service", "service_name": service_name(str(items[2])[1:-1])}
 
-    def restart_service(self, items):
-        service_id = int(items[2])
-        return {"type": "restart_service", "number": service_id}
+    def restart_service(self, items: list[Any]) -> dict[str, str]:
+        return {"type": "restart_service", "service_name": service_name(str(items[2])[1:-1])}
 
     def ingestion_tasks(self, items: list[Any]) -> dict[str, Any]:
         if str(items[0]).upper() == "LIST":

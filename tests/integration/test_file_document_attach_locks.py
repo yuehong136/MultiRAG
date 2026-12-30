@@ -297,6 +297,23 @@ def test_active_producer_failure_rolls_back_only_new_rows_and_counter(attach_row
     env["report"]["events"].append({"producer": producer, "unchanged_existing_and_no_new_rows": True})
 
 
+def test_convert_checks_all_files_and_removals_before_writing(attach_rows: dict[str, Any]) -> None:
+    env, ids = attach_rows, attach_rows["ids"]
+
+    def snapshot() -> list[list[dict[str, Any]]]:
+        with env["engine"].connect() as reader:
+            return [
+                [dict(row) for row in reader.execute(sa.select(model.__table__, sa.literal_column("xmin::text").label("xmin")).order_by(model.id)).mappings()]
+                for model in (File, Document, File2Document, Knowledgebase)
+            ]
+
+    original = snapshot()
+    for files, remove in [(["member_file", "foreign_file"], []), (["member_file"], ["foreign"])]:
+        with Session(env["engine"]) as db, pytest.raises(PermissionError):
+            convert_files(db, [ids[key] for key in files], [ids["team"]], ids["member"], "replace", [ids[key] for key in remove])
+        assert snapshot() == original
+
+
 def test_convert_waiting_for_shared_source_delete_has_no_orphan_or_count_drift(attach_rows: dict[str, Any]) -> None:
     env, ids = attach_rows, attach_rows["ids"]
 

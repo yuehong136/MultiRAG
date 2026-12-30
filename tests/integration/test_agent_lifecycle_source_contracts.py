@@ -71,7 +71,7 @@ def test_canvas_settings_write_requires_owner_even_for_shared_agents(source_env:
         db.add(UserTenant(id=uuid4().hex, user_id=member, tenant_id=owner, role="normal", invited_by=owner))
         db.commit()
 
-    created = client.post("/api/v1/agents", json={"title": "Shared", "dsl": message_dsl("original"), "permission": "team", "release": True}).json()
+    created = client.post("/api/v1/agents", json={"title": "Shared", "dsl": message_dsl("original"), "permission": " TEAM ", "release": True}).json()
     assert created["retcode"] == 0
     canvas_id = created["data"]["id"]
     source_env["canvas_ids"].append(canvas_id)
@@ -85,21 +85,29 @@ def test_canvas_settings_write_requires_owner_even_for_shared_agents(source_env:
             row = db.get(UserCanvas, canvas_id)
             assert row is not None
             versions = db.scalars(sa.select(UserCanvasVersion.id).where(UserCanvasVersion.user_canvas_id == canvas_id).order_by(UserCanvasVersion.id)).all()
-            return row.permission, row.title, row.avatar, row.dsl, row.user_id, row.release, versions
+            return row.permission, row.title, row.avatar, row.dsl, row.user_id, row.release, versions, row.update_time, row.description
 
     initial = state()
     assert initial[:2] == ("team", "Shared") and initial[4:6] == (owner, True)
     settings = {"permission": "me", "title": "Private", "avatar": "new"}
     for auth in [member_auth, foreign_auth]:
-        for change in [{"permission": "me"}, {"permission": "team"}, settings, {"title": "Renamed"}, {"dsl": message_dsl("changed")}]:
+        for change in [{"permission": "me"}, {"permission": "team"}, {"permission": " TEAM ", "description": "must be rejected"}, settings, {"title": "Renamed"}, {"dsl": message_dsl("changed")}]:
             response = client.put(path, headers=auth, json=change)
             assert response.status_code == 200 and response.json()["retcode"] != 0
             assert state() == initial
 
-    assert client.put(path, json={"permission": "team"}).json()["retcode"] == 0
-    assert state() == initial
-    assert client.put(path, json=settings).json()["retcode"] == 0
-    assert state() == ("me", "Private", "new", *initial[3:])
+    for permission in ("team", " TEAM "):
+        unchanged = client.put(path, json={"permission": permission}).json()
+        assert unchanged["retcode"] == 0 and unchanged["data"] == {"update_time": initial[7]}
+        assert state() == initial
+    for invalid in ("", "  ", "public", None, 1):
+        assert client.put(path, json={**settings, "permission": invalid}).status_code == 422
+        assert state() == initial
+    updated = client.put(path, json={**settings, "permission": " Me "}).json()
+    saved = state()
+    assert updated["retcode"] == 0 and updated["data"] == {"update_time": saved[7]}
+    assert saved[:7] == ("me", "Private", "new", *initial[3:7])
+    assert saved[8] == initial[8]
     assert client.get(path, headers=member_auth).json()["retcode"] != 0
     assert client.get(path).json()["data"]["permission"] == "me"
 
@@ -253,7 +261,10 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
 
     async def run(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         calls.append(kwargs["webhook_payload"]["input"])
+        node = {"component_id": "Message:answer", "component_name": "Status", "component_type": "Message"}
+        yield {"event": "node_started", "message_id": "reply", "data": {**node, "inputs": {"private": object()}}}
         yield {"event": "message", "data": {"content": "verified"}}
+        yield {"event": "node_finished", "message_id": "reply", "data": {**node, "outputs": {"private": float("nan")}}}
         yield {"event": "workflow_finished", "data": {}}
 
     monkeypatch.setattr(Canvas, "run", run)
@@ -264,7 +275,9 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
         assert response.json()["retcode"] == 400, response.text
         if (policy or {}).get("auth_type", "none") == "none":
             denials.add(response.json()["retmsg"])
-    assert len(denials) == 1 and "allow_anonymous" in denials.pop()
+        else:
+            assert response.json()["retmsg"] == "invalid token authentication"
+    assert denials == {"webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks"}
     assert not calls
     configure({"auth_type": "none", "allow_anonymous": "YES"})
     assert client.post(url + "/test", json={}).status_code == 401
@@ -279,11 +292,21 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
 
     configure({"auth_type": "basic", "basic_auth": {"username": "u", "password": "p"}})
     assert client.post(url + "/test", json={}, headers=owner).json()["retcode"] == 400
+    denied = client.post(url + "/test", json={}, headers={**owner, "X-Webhook-Authorization": "Basic dTpx"}).json()
+    assert denied["retcode"] == 400 and denied["retmsg"] == "invalid basic auth credentials"
+    assert len(calls) == 1
     response = client.post(url + "/test", json={}, headers={**owner, "X-Webhook-Authorization": "Basic dTpw", "X-Public": "ok", "Cookie": "secret"})
     assert response.json()["success"] is True, response.text
     assert len(calls) == 2 and calls[-1]["headers"]["x-public"] == "ok"
     assert not {"authorization", "x-webhook-authorization", "cookie"}.intersection(calls[-1]["headers"])
-    assert client.get(url + "/logs", params={"since_ts": 0}, headers=owner).json()["data"]["webhook_id"]
+    first = client.get(url + "/logs", params={"since_ts": 0}, headers=owner).json()["data"]
+    assert first["webhook_id"]
+    trace = client.get(url + "/logs", params={"since_ts": first["next_since_ts"], "webhook_id": first["webhook_id"]}, headers=owner).json()["data"]
+    assert trace["finished"] and trace["events"][-1]["success"] is True
+    nodes = [event for event in trace["events"] if event["event"].startswith("node_")]
+    assert [event["event"] for event in nodes] == ["node_started", "node_finished"]
+    assert all(event["data"] == {"component_id": "Message:answer", "component_name": "Status", "component_type": "Message"} for event in nodes)
+    assert all(event["message_id"] == "reply" and event["run_id"] and event["task_id"] == event["session_id"] for event in nodes)
     assert client.get(url + "/logs", params={"since_ts": 0}, headers=peer).json()["retcode"] == 103
 
     configure({"auth_type": "none", "allow_anonymous": True, "max_body_size": "1KB"})
@@ -396,12 +419,17 @@ def test_canvas_type_filters_visible_rows_before_count_and_pagination(source_env
     assert query(**common) == (2, ["Quarter A", "Quarter B"])
     assert query(**common, owner_ids=team) == (1, ["Quarter B"])
     assert query(**common, owner_ids=owner) == (1, ["Quarter A"])
-    # The Python selection view returns the complete selected owners list.
-    assert query(**common, owner_ids=f"{owner},{team}", page=2, page_size=1) == (2, ["Quarter A", "Quarter B"])
+    # An explicit owner filter must still page the authorized results in title order.
+    selected = f"{team},{owner}"
+    assert query(**common, owner_ids=selected) == (2, ["Quarter A", "Quarter B"])
+    assert query(**common, owner_ids=selected, page=1, page_size=1) == (2, ["Quarter A"])
+    assert query(**common, owner_ids=selected, page=2, page_size=1) == (2, ["Quarter B"])
+    assert query(**common, owner_ids=selected, page=3, page_size=1) == (2, [])
     assert query(**common, owner_ids="", page=2, page_size=1) == (2, ["Quarter B"])
     assert client.get("/api/v1/agents", params={**common, "owner_ids": f"{owner},{other}"}).json()["retcode"] != 0
     with source_env["sessions"]() as db:
         db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == team, UserTenant.user_id == owner).values(status="0"))
         db.commit()
     assert query(**common) == (1, ["Quarter A"])
+    assert client.get("/api/v1/agents", params={**common, "owner_ids": selected}).json()["retcode"] != 0
     assert client.get("/api/v1/agents", params={**common, "owner_ids": team}).json()["retcode"] != 0

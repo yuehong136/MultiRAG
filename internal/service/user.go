@@ -101,7 +101,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	if req == nil || strings.TrimSpace(req.Nickname) == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("nickname is required")
 	}
-	if cfg.RegisterEnabled == 0 {
+	if !cfg.EnableRegister() {
 		return nil, common.CodeOperatingError, fmt.Errorf("user registration is disabled")
 	}
 
@@ -134,10 +134,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	status := "1"
 	loginChannel := "password"
 	isSuperuser := false
-	language, colorSchema, timezone := "English", "Bright", "UTC+8\tAsia/Shanghai"
-	if strings.Contains(common.GetEnv(common.EnvLang), "zh_CN") {
-		language = "Chinese"
-	}
+	language, colorSchema, timezone := cfg.Language(), "Bright", "UTC+8\tAsia/Shanghai"
 	now := time.Now().Truncate(time.Second)
 
 	user := &entity.User{
@@ -193,7 +190,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 				return err
 			}
 		}
-		if err := InitializeTenantModels(tx, tenant, cfg.UserDefaultLLM.DefaultModels); err != nil {
+		if err := InitializeTenantModels(tx, tenant, cfg.UserDefaultLLM().DefaultModels); err != nil {
 			return err
 		}
 		return tx.Create(rootFile).Error
@@ -206,7 +203,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 
 // Login user login
 func (s *UserService) Login(ctx context.Context, req *LoginRequest) (*entity.User, common.ErrorCode, error) {
-	if server.GetConfig().Authentication.DisablePasswordLogin {
+	if server.GetConfig().Authentication().DisablePasswordLogin {
 		return nil, common.CodeForbidden, fmt.Errorf("password login is disabled")
 	}
 	// Get user by email (using username field as email)
@@ -261,7 +258,7 @@ func (s *UserService) startSession(ctx context.Context, user *entity.User) (*ent
 // - CodeServerError (500): Password decryption failure
 // - CodeForbidden (403): Account disabled
 func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
-	if server.GetConfig().Authentication.DisablePasswordLogin {
+	if server.GetConfig().Authentication().DisablePasswordLogin {
 		return nil, common.CodeForbidden, fmt.Errorf("password login is disabled")
 	}
 	user, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
@@ -529,7 +526,7 @@ func (s *UserService) GetLoginChannels() ([]*LoginChannel, common.ErrorCode, err
 	cfg := server.GetConfig()
 	channels := make([]*LoginChannel, 0)
 
-	for channel, oauthCfg := range cfg.OAuth {
+	for channel, oauthCfg := range cfg.OAuth() {
 		displayName := oauthCfg.DisplayName
 		if displayName == "" {
 			displayName = strings.Title(channel)
@@ -710,8 +707,8 @@ func (s *UserService) GetUserByAPIToken(ctx context.Context, authorization strin
 
 	// Query API token from database
 	apiTokenDAO := dao.NewAPITokenDAO()
-	userToken, err := apiTokenDAO.GetUserByAPIToken(ctx, dao.DB, token)
-	if err != nil {
+	userToken, err := apiTokenDAO.GetByAPIToken(ctx, dao.DB, token)
+	if err != nil || userToken == nil {
 		return nil, common.CodeUnauthorized, fmt.Errorf("invalid access token")
 	}
 

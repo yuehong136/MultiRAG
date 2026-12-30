@@ -103,7 +103,7 @@ func TestAgentExecutionIntegrationNestedLoopResume(t *testing.T) {
 		t.Fatal("denied resumes modified the checkpoint")
 	}
 
-	code, err := resumed.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited draft")})
+	_, code, err := resumed.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited draft")})
 	assertAgentSuccess(t, code, err)
 	secondID := pause(f.run(t, resumed, f.owner, row.ID, &AgentRunRequest{
 		RunID: runID, InterruptID: firstID, Resume: "continue",

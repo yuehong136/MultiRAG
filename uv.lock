@@ -15,6 +15,7 @@ constraints = [
     { name = "accelerate", git = "https://github.com/huggingface/accelerate?rev=a35af225361fe0097900680e850c84bae97340b7" },
     { name = "datasets", specifier = ">=5.0.1,<6.0.0" },
     { name = "fastmcp-slim", specifier = ">=4.2.11,<5", index = "https://pypi.org/simple" },
+    { name = "httplib2", specifier = ">=0.32.0" },
     { name = "lxml", specifier = ">=6.1.1" },
     { name = "lxml-html-clean", specifier = ">=0.4.5" },
     { name = "nltk", specifier = ">=3.10.0" },
@@ -4530,6 +4531,7 @@ dependencies = [
     { name = "spacy" },
     { name = "sqladmin" },
     { name = "sqlalchemy" },
+    { name = "sqlglot" },
     { name = "sse-starlette" },
     { name = "tavily-python" },
     { name = "tencentcloud-sdk-python" },
@@ -4579,7 +4581,7 @@ eval = [
 [package.metadata]
 requires-dist = [
     { name = "agentrun-sdk", specifier = ">=0.0.51,<1.0.0" },
-    { name = "aiohttp", specifier = ">=3.14.1,<4.0.0" },
+    { name = "aiohttp", specifier = ">=3.14.3,<4.0.0" },
     { name = "akshare", specifier = ">=1.15.78,<2.0.0" },
     { name = "alembic", specifier = ">=1.13.2" },
     { name = "alibabacloud-dingtalk", specifier = ">=2.0.0" },
@@ -4722,6 +4724,7 @@ requires-dist = [
     { name = "spacy", specifier = "==3.8.14" },
     { name = "sqladmin", specifier = ">=0.21.0" },
     { name = "sqlalchemy", specifier = ">=2.0.40" },
+    { name = "sqlglot", specifier = ">=28.1,<29" },
     { name = "sse-starlette", specifier = ">=3.0.0" },
     { name = "tavily-python", specifier = "==0.5.4" },
     { name = "tencentcloud-sdk-python", specifier = "==3.0.1478" },

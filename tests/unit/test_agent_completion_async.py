@@ -18,10 +18,13 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from agent import canvas as agent_canvas
+from api.db import CanvasCategory
+from api.db.db_models import UserCanvas
 from api.db.services import canvas_service
 from api.db.services.api_service import API4ConversationService
 from api.db.services.canvas_service import UserCanvasService
@@ -87,14 +90,15 @@ class _RecordingAsyncSession(AsyncSession):
         super().__init__()
         self.calls: list[str] = []
         self._conv_row = conv_row
-        self.owner_id = owner_id
+        self.canvas = UserCanvas(id="agent-1", user_id=owner_id, canvas_category=CanvasCategory.Agent)
 
     async def run_sync(self, fn, *args, **kwargs):
         self.calls.append("run_sync")
         return fn(Session(), *args, **kwargs)
 
-    async def scalar(self, statement: Any, **kwargs: Any) -> str:
-        return self.owner_id
+    async def scalar(self, statement: Any, **kwargs: Any) -> str | None:
+        lookup = select(UserCanvas.canvas_category).where(UserCanvas.id == self.canvas.id, UserCanvas.user_id == self.canvas.user_id)
+        return self.canvas.canvas_category if statement.compare(lookup) else None
 
     async def get(self, entity: Any, ident: Any, **kwargs: Any) -> Any:
         return API4ConversationService.get_by_id(Session(), ident)
@@ -233,6 +237,27 @@ async def test_completed_workflow_keeps_existing_terminal_contract(completion_st
     assert "runtime_pause" not in payload["message"][-1]
 
 
+@pytest.mark.parametrize(
+    ("tenant", "agent", "category", "reason"),
+    [
+        ("foreign", "agent-1", CanvasCategory.Agent, "does not belong to the authenticated tenant"),
+        ("tenant-unit", "other", CanvasCategory.Agent, "does not belong to the authenticated tenant"),
+        ("tenant-unit", "agent-1", CanvasCategory.DataFlow, "requires a dataflow preview"),
+    ],
+)
+async def test_completion_rejects_ineligible_canvas_before_reading_session(
+    completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tenant: str, agent: str, category: CanvasCategory, reason: str
+) -> None:
+    db = _RecordingAsyncSession({})
+    db.canvas.canvas_category = category
+    get_session = AsyncMock()
+    monkeypatch.setattr(db, "get", get_session)
+    with pytest.raises(PermissionError, match=reason):
+        [frame async for frame in canvas_service.completion(db, tenant, agent, session_id="sess-1", query="hi")]
+    get_session.assert_not_awaited()
+    assert not db.calls and not _FakeCanvas.task_ids and "payload" not in completion_stubs
+
+
 async def test_completion_raises_when_session_missing(monkeypatch):
     monkeypatch.setattr(API4ConversationService, "get_by_id", classmethod(lambda cls, s, sid: None))
     db = _RecordingAsyncSession({})
@@ -351,7 +376,8 @@ def agent_route_stubs(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> Te
 
     client.app.dependency_overrides[async_token_required] = lambda: "tenant-unit"
     client.app.dependency_overrides[async_beta_token_required] = lambda: "tenant-unit"
-    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value="tenant-unit"))
+    canvas = UserCanvas(id="agent-1", user_id="tenant-unit", canvas_category=CanvasCategory.Agent, dsl={})
+    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value=canvas))
     return client
 
 
@@ -498,7 +524,6 @@ def test_canvas_run_rejects_non_owner(client, monkeypatch):
 def test_restful_agent_delegation_refusal_is_not_an_unhandled_error(
     agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, release: bool, openai_compatible: bool, stream: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from api.db import CanvasCategory
     from api.db.db_models import get_async_db
     from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
     from api.utils.api_utils import async_current_user
@@ -550,7 +575,6 @@ def test_restful_agent_delegation_refusal_is_not_an_unhandled_error(
 async def test_registered_debug_response_owns_bound_runtime(client: TestClient, monkeypatch: pytest.MonkeyPatch, window: str) -> None:
     from starlette.requests import ClientDisconnect
 
-    from api.db import CanvasCategory
     from api.utils.api_utils import async_current_user
 
     module = _route_module("api.apps.restful_apis.agent")
@@ -945,7 +969,6 @@ async def test_completion_rejects_invalid_template_before_database(monkeypatch: 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("value", [{}, {"enable_thinking": False, "limit": 0}, None])
 def test_restful_agent_template_object_reaches_execution(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, mode: str, stream: bool, value: dict[str, Any] | None) -> None:
-    from api.db import CanvasCategory
     from api.db.db_models import get_async_db
     from api.utils.api_utils import async_current_user
 
@@ -1029,7 +1052,6 @@ def test_restful_agent_rejects_template_strings_and_scalars_before_sql(client: T
     ],
 )
 def test_draft_session_name_uses_first_query(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], expected: str) -> None:
-    from api.db import CanvasCategory
     from api.db.db_models import get_async_db
     from api.utils.api_utils import async_current_user
 

@@ -62,15 +62,13 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if expected[0].MaxTokens == nil || expected[0].ModelTypes == nil {
 		t.Fatal("known model metadata unavailable")
 	}
-	expected[0].Name += "@owner"
 	var zero modelModule.Model
 	if err := json.Unmarshal([]byte(`{"name":"controlled-zero","max_tokens":0,"max_dimension":0,"model_types":[],"thinking":{"default_value":false,"clear_thinking":false}}`), &zero); err != nil {
 		t.Fatal(err)
 	}
 	provider.Models = append(provider.Models, &zero)
 	zeroRow := pm.DescribeSupportedModels("SiliconFlow", []string{zero.Name})[0]
-	zeroRow.Name += "@owner"
-	expected = append(expected, modelModule.SupportedModel{Name: "unknown@owner"}, zeroRow)
+	expected = append(expected, modelModule.SupportedModel{Name: "unknown@original"}, zeroRow)
 	var mode atomic.Int32
 	var calls atomic.Int32
 	upstream := deepSeekDiscoveryServer(t, j, "siliconflow-provider", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +84,7 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		case 2:
 			fmt.Fprint(w, `{"data":[]}`)
 		default:
-			if err := json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": knownID, "owned_by": "owner"}, {"id": "unknown", "owned_by": "owner"}, {"id": zero.Name, "owned_by": "owner"}}}); err != nil {
+			if err := json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": knownID, "owned_by": "owner"}, {"id": "unknown@original", "owned_by": "owner"}, {"id": zero.Name, "owned_by": "owner"}}}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -118,7 +116,7 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
 	rows, err := svc.ListSupportedModels(t.Context(), "SiliconFlow", "primary", "owner")
 	if err != nil || !sameDiscoveryRows(t, rows, expected) {
-		t.Fatal("driver to service lost owned-ID metadata", rows, expected, err)
+		t.Fatal("driver to service lost exact-ID metadata", rows, expected, err)
 	}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()

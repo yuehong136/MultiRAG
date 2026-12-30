@@ -84,7 +84,7 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 	}
 	write("configs/private.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	write("configs/public.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&key.PublicKey)}))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	path := os.Getenv("MULTIRAG_GO_ADMIN_NATS_CONFIG")
@@ -92,10 +92,10 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.Ingestor.MQType != "nats" {
+	if cfg.NATS().Host != "127.0.0.1" || cfg.Ingestor().MQType != "nats" {
 		t.Fatal("owned loopback NATS required")
 	}
-	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()
@@ -103,7 +103,7 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 	if err := queue.InitConsumer(common.IngestionTaskSubject); err != nil {
 		t.Fatal(err)
 	}
-	nc, err := nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", cfg.Nats.Port))
+	nc, err := nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", cfg.NATS().Port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,8 +148,12 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		{"SHOW CURRENT", "admin", 0},
 		{"LIST CONFIGS", "nats", 0},
 		{"LIST SERVICES", "nats", 0},
-		{"SHOW SERVICE 0", "service_name", 0},
-		{"SHOW SERVICE 9999", "404", 1},
+		{"SHOW SERVICE 'nats'", "message_queue", 0},
+		{"SHOW SERVICE 0", "quoted service name", 1},
+		{"SHOW SERVICE 'unknown'", "404", 1},
+		{"SHUTDOWN SERVICE 'nats'", "admin_shutdown_service is not supported", 1},
+		{"RESTART SERVICE 'nats'", "admin_restart_service is not supported", 1},
+		{"START SERVICE 'nats'", "admin_start_service is not supported", 1},
 		{"LIST ENVS", "DOC_ENGINE", 0},
 		{"SET VAR g.check 7", "success", 0},
 		{"LIST VARS", "g.check", 0},
@@ -184,9 +188,9 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		{"ALTER ROLE 'staff' SET DESCRIPTION 'test'", "not supported", 1},
 		{"GRANT 'read,write' ON 'docs' TO ROLE 'staff'", "not supported", 1},
 		{"REVOKE 'read' ON 'docs' FROM ROLE 'staff'", "not supported", 1},
-		{"START SERVICE 0", "implemented", 1},
-		{"RESTART SERVICE 0", "implemented", 1},
-		{"SHUTDOWN SERVICE 0", "implemented", 1},
+		{"START SERVICE 0", "quoted service name", 1},
+		{"RESTART SERVICE 0", "quoted service name", 1},
+		{"SHUTDOWN SERVICE 0", "quoted service name", 1},
 		{"MQ PUBLISH 'g-job'", "SUCCESS", 0},
 		{"MQ LIST", "g-job", 0},
 		{"MQ PULL 1 NOACK", "nack", 0},

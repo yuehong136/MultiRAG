@@ -136,8 +136,6 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListAgents()
 	case TokenKeys:
 		return p.parseAPIKeyCommand("api_list_api_keys", false)
-	case TokenConfigs:
-		return p.parseAPIListConfigs()
 	case TokenModels:
 		return p.parseAPIListAllModels()
 	case TokenProvider:
@@ -1756,11 +1754,6 @@ func (p *Parser) parseAPIListSearches() (*Command, error) {
 func (p *Parser) parseAPIListDatasets() (*Command, error) {
 	p.nextToken()
 	return NewCommand("api_list_datasets"), p.finishParseCommand()
-}
-
-func (p *Parser) parseAPIListConfigs() (*Command, error) {
-	p.nextToken()
-	return NewCommand("api_list_configs"), p.finishParseCommand()
 }
 
 func (p *Parser) parseAPIListDatasetCommands() (*Command, error) {

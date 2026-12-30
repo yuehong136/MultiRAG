@@ -11,12 +11,12 @@ func TestRenameTagInSharedIndex(t *testing.T) {
 	f := scratch.New(t)
 	t.Chdir("../../..")
 	ctx := t.Context()
-	store, err := NewEngine(&f.Config.Elasticsearch)
+	store, err := NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	reader, err := NewEngine(&f.Config.Elasticsearch)
+	reader, err := NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}

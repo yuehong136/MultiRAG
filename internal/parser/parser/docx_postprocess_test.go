@@ -73,3 +73,33 @@ func TestDOCXMarkdownContentsFallbackKeepsBody(t *testing.T) {
 		}
 	}
 }
+
+func TestDOCXTOCSamplesDocumentOutsideMatchingWindow(t *testing.T) {
+	const para = "<w:p><w:r><w:t>"
+	const end = "</w:t></w:r></w:p>"
+	paragraphs := strings.Repeat(para+"Introduction"+end, 20)
+	for _, text := range []string{"Contents", "Chapter One", "Chapter Two", "Chapter One", "尾注", "附录"} {
+		paragraphs += para + text + end
+	}
+	file := officeFixture(t, map[string]string{
+		"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` + paragraphs + `</w:body></w:document>`,
+	})
+	for _, format := range []string{"json", "markdown"} {
+		for _, enabled := range []bool{false, true} {
+			p := NewDOCXParser()
+			p.libType = Builtin
+			p.ConfigureFromSetup(map[string]any{"remove_toc": enabled, "output_format": format})
+			out := p.ParseWithResult(t.Context(), "report.docx", file)
+			if out.Err != nil {
+				t.Fatal(out.Err)
+			}
+			text := out.Markdown
+			for _, item := range out.JSON {
+				text += itemText(item) + "\n"
+			}
+			if strings.Contains(text, "Chapter Two") == enabled || strings.Contains(text, "Contents") == enabled || !strings.Contains(text, "Chapter One") || !strings.Contains(text, "附录") {
+				t.Errorf("output %s remove_toc=%v: %s", format, enabled, text)
+			}
+		}
+	}
+}

@@ -17,13 +17,11 @@ import (
 )
 
 type InstanceModelInfo struct {
-	Name      string   `json:"model_name"`
-	Types     []string `json:"model_type"`
-	MaxTokens *int     `json:"max_tokens"`
-	Extra     struct {
-		Tools    *bool `json:"is_tools"`
-		Thinking *bool `json:"thinking"`
-	} `json:"extra"`
+	Name      string               `json:"model_name"`
+	Types     []string             `json:"model_type"`
+	MaxTokens *int                 `json:"max_tokens"`
+	Extra     instanceModelOptions `json:"extra"`
+	maxOutput *int                 // Catalog metadata, never accepted as a registration argument.
 }
 
 type InstanceChange struct {
@@ -181,7 +179,19 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 	if change.Clear {
 		row.APIKey = ""
 	}
-	if strings.TrimSpace(row.APIKey) == "" && !providerAllowsEmptyModelKey(provider) && (create || change.Clear || len(change.Models) > 0) {
+	if provider == "SoMark" && (create || change.Key != nil || change.BaseURL != nil || change.Clear || len(change.Models) > 0) {
+		current, err := decodeProviderInstanceExtra(row.Extra)
+		if err != nil {
+			return errInvalidModelChange
+		}
+		endpoint := current.BaseURL
+		if change.BaseURL != nil {
+			endpoint = *change.BaseURL
+		}
+		if !validSoMarkConnection(endpoint, row.APIKey, change.Key != nil && *change.Key != "") {
+			return errInvalidModelChange
+		}
+	} else if strings.TrimSpace(row.APIKey) == "" && !providerAllowsEmptyModelKey(provider) && (create || change.Clear || len(change.Models) > 0) {
 		return errInvalidModelChange
 	}
 	if create || change.Key != nil && *change.Key != "" || len(change.Models) > 0 {
@@ -194,7 +204,7 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		}
 		// Editing a regional or private destination requires a credential for that location,
 		// even when the request skips verification or changes no model rows.
-		if (provider == "StepFun" || provider == "HuggingFace") && !create && row.APIKey != "" && (change.Key == nil || *change.Key == "") {
+		if (provider == "StepFun" || provider == "HuggingFace" || provider == "SoMark") && !create && row.APIKey != "" && (change.Key == nil || *change.Key == "") {
 			moved := change.Region != nil && normalizeModelRegion(*change.Region) != extra.Region
 			if moved || (change.BaseURL != nil && strings.TrimRight(strings.TrimSpace(*change.BaseURL), "/") != strings.TrimRight(extra.BaseURL, "/")) {
 				return errInvalidModelChange
@@ -248,7 +258,11 @@ func (m *ModelProviderService) ProviderPresets(ctx context.Context, userID, sele
 		if len(types) == 0 {
 			continue
 		}
-		rows = append(rows, map[string]any{"model_name": entry.Name, "max_tokens": *entry.MaxTokens, "model_types": types, "is_tools": entry.Extra.Tools != nil && *entry.Extra.Tools})
+		row := map[string]any{"model_name": entry.Name, "context_length": *entry.MaxTokens, "model_types": types, "is_tools": entry.Extra.Tools != nil && *entry.Extra.Tools}
+		if entry.maxOutput != nil {
+			row["max_output"] = *entry.maxOutput
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -278,7 +292,7 @@ func (m *ModelProviderService) catalogInventory(providerName, region string) ([]
 		if err != nil {
 			return nil, err
 		}
-		entry := InstanceModelInfo{Name: preset.Name, Types: types, MaxTokens: &preset.MaxTokens}
+		entry := InstanceModelInfo{Name: preset.Name, Types: types, MaxTokens: &preset.MaxTokens, maxOutput: preset.MaxOutput}
 		if preset.Tools != nil {
 			entry.Extra.Tools = &preset.Tools.Support
 		}
@@ -416,7 +430,7 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 		}
 		changed := !create && (row.APIKey != before.APIKey || row.Extra != before.Extra)
 		if change.Models != nil || changed {
-			if err := replaceInstanceModels(tx, provider, &row, change.Models, verified, changed); err != nil {
+			if err := replaceInstanceModels(tx, provider, &row, change.Models, verified, changed, before.APIKey); err != nil {
 				return err
 			}
 		}
@@ -439,9 +453,15 @@ func (m *ModelProviderService) registeredModelProjection(provider *entity.Tenant
 	if instance.ProviderID != provider.ID || model.ProviderID != provider.ID || model.InstanceID != instance.ID {
 		return nil, errModelSelectorMismatch
 	}
-	types, err := storedModelTypes(model)
-	if err != nil {
-		return nil, err
+	// Zero is a manageable, unclassified registration. Execution still uses
+	// storedModelTypes, which rejects both zero and unsupported nonzero bits.
+	types := []string{}
+	if model.ModelType != 0 {
+		var err error
+		types, err = storedModelTypes(model)
+		if err != nil {
+			return nil, err
+		}
 	}
 	maxTokens, tools, rank := 0, false, 500
 	if m.providerManager != nil {
@@ -451,6 +471,12 @@ func (m *ModelProviderService) registeredModelProjection(provider *entity.Tenant
 		}
 	}
 	properties := map[string]any{}
+	options := map[string]any{}
+	if provider.ProviderName == "SoMark" {
+		_, defaults, _ := soMarkCredential(instance.APIKey)
+		maps.Copy(options, defaults)
+		maps.Copy(options, soMarkModelOptions(model.Extra))
+	}
 	verify := "unknown"
 	if model.Extra != "" && model.Extra != "{}" {
 		extra, err := decodeCustomModelExtra(model.Extra)
@@ -460,15 +486,18 @@ func (m *ModelProviderService) registeredModelProjection(provider *entity.Tenant
 		maxTokens = extra.MaxTokens
 		if extra.Tools != nil {
 			tools = *extra.Tools
+			options["is_tools"] = tools
 		}
 		properties["max_dimension"], properties["dimensions"] = extra.MaxDimension, extra.Dimensions
 		if extra.Thinking != nil {
 			properties["thinking"] = *extra.Thinking
+			options["thinking"] = *extra.Thinking
 		}
 		if extra.Verify == "success" || extra.Verify == "fail" {
 			verify = extra.Verify
 		}
 	}
+	options["verify"] = verify
 	features := []string{}
 	if tools {
 		features = append(features, "is_tools")
@@ -477,7 +506,7 @@ func (m *ModelProviderService) registeredModelProjection(provider *entity.Tenant
 		features = append(features, "thinking")
 	}
 	effective := "inactive"
-	if instance.Status == "active" && model.Status == "active" {
+	if len(types) > 0 && instance.Status == "active" && model.Status == "active" {
 		effective = "active"
 	}
 	maps.Copy(properties, map[string]any{
@@ -485,7 +514,7 @@ func (m *ModelProviderService) registeredModelProjection(provider *entity.Tenant
 		"tenant_id": provider.TenantID, "provider_name": provider.ProviderName, "provider_id": provider.ID,
 		"instance_name": instance.InstanceName, "instance_id": instance.ID,
 		"status": model.Status, "effective_status": effective, "model_types": types, "verify": verify, "features": features,
-		"max_tokens": maxTokens, "is_tools": tools, "rank": rank, "extra": map[string]string{"verify": verify},
+		"max_tokens": maxTokens, "is_tools": tools, "rank": rank, "extra": options,
 	})
 	return properties, nil
 }
@@ -508,13 +537,33 @@ func protectDefaultModels(tx *gorm.DB, tenantID string, models []entity.TenantMo
 	return nil
 }
 
-func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, row *entity.TenantModelInstance, entries []InstanceModelInfo, verified map[string]string, changed bool) error {
+func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, row *entity.TenantModelInstance, entries []InstanceModelInfo, verified map[string]string, changed bool, previousKey string) error {
+	var defaults map[string]any
+	if provider.ProviderName == "SoMark" && previousKey != row.APIKey {
+		_, defaults, _ = soMarkCredential(previousKey)
+	}
 	var rows []entity.TenantModel
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_id = ?", provider.ID, row.ID).Find(&rows).Error; err != nil {
 		return err
 	}
 	existing := map[string]entity.TenantModel{}
 	for _, model := range rows {
+		if len(defaults) > 0 {
+			saved := make(map[string]any)
+			if model.Extra != "" && (json.Unmarshal([]byte(model.Extra), &saved) != nil || saved == nil) {
+				return errInvalidModelChange
+			}
+			for name, value := range defaults {
+				if _, ok := saved[name]; !ok {
+					saved[name] = value
+				}
+			}
+			data, err := json.Marshal(saved)
+			if err != nil {
+				return errInvalidModelChange
+			}
+			model.Extra = string(data)
+		}
 		if entries == nil && changed {
 			var extra map[string]any
 			if model.Extra == "" {
@@ -523,11 +572,14 @@ func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, ro
 			if err := json.Unmarshal([]byte(model.Extra), &extra); err != nil {
 				return err
 			}
-			if _, ok := extra["verify"]; ok {
+			if _, ok := extra["verify"]; ok || len(defaults) > 0 {
 				extra["verify"] = "unknown"
 				raw, err := json.Marshal(extra)
 				if err != nil {
 					return err
+				}
+				if len(raw) > 1024 {
+					return errInvalidModelChange
 				}
 				if err := tx.Model(&model).Update("extra", string(raw)).Error; err != nil {
 					return err
@@ -556,6 +608,15 @@ func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, ro
 				}
 			}
 		}
+		if !entry.Extra.valid(provider.ProviderName, entry.Types) {
+			return errInvalidModelChange
+		}
+		parser := soMarkModelOptions(model.Extra)
+		for name, value := range entry.Extra.parser {
+			if parser[name] != value {
+				extra.Verify = "unknown"
+			}
+		}
 		if changed || mask != model.ModelType || extra.Verify == "" {
 			extra.Verify = "unknown"
 		}
@@ -569,7 +630,7 @@ func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, ro
 		if entry.Extra.Tools != nil {
 			extra.Tools = entry.Extra.Tools
 		}
-		raw, err := json.Marshal(extra)
+		raw, err := encodeModelOptions(extra, entry.Extra.parser)
 		if err != nil {
 			return err
 		}
@@ -584,6 +645,9 @@ func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, ro
 			if err != nil {
 				return err
 			}
+		}
+		if len(raw) > 1024 {
+			return errInvalidModelChange
 		}
 		model.ModelType, model.Extra = mask, string(raw)
 		if ok {

@@ -37,6 +37,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/router"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/service/nlp"
@@ -92,21 +93,6 @@ func after10bbeServer(t *testing.T, j *testsupport.CaseJournal, role string, h h
 		}
 	})
 	return "http://" + address
-}
-
-type attachmentTestStore struct{ storage.Storage }
-
-func (store attachmentTestStore) GetContext(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return store.Get(bucket, key, tenant...)
-}
-func (store attachmentTestStore) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return store.ObjExist(bucket, key), nil
 }
 
 // TestAfter10bbeAskChatRAGJWTSQL drives the production Router, JWT middleware,
@@ -184,7 +170,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		t.Fatal("scratch schema migration", err)
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Reserve the private signing configuration before creation, including its hash.
@@ -206,11 +192,11 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	})
 	oldKey := server.GetSecretKey()
 	t.Cleanup(func() { server.SetSecretKey(oldKey) })
-	if err := server.FromConfigFile(signing); err != nil {
+	if err := server.Init(signing); err != nil {
 		t.Fatal("load signing config")
 	}
 	server.SetSecretKey("")
-	if err := server.InitVariables(nil); err != nil || server.GetSecretKey() != secret {
+	if err := server.InitVariables(t.Context(), nil); err != nil || server.GetSecretKey() != secret {
 		t.Fatal("initialize owned signing key")
 	}
 	oldAdmin := local.GetAdminStatus()
@@ -303,6 +289,20 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 				return
 			}
 			msgs, _ := body["messages"].([]interface{})
+			if current == "recommendation" || current == "saved-summary" {
+				if body["temperature"] != 0.0 || body["top_p"] != 0.0 || body["frequency_penalty"] != 0.7 || body["presence_penalty"] != -1.25 || body["frequency_penalty_enabled"] != nil || body["parameter"] != nil {
+					t.Error("saved generation settings did not reach provider", body["temperature"], body["top_p"], body["frequency_penalty"], body["presence_penalty"])
+					w.WriteHeader(400)
+					return
+				}
+				if current == "recommendation" {
+					if len(msgs) != 2 || !strings.Contains(fmt.Sprint(msgs[1]), "manual question") {
+						t.Error("recommendation prompt lost question")
+					}
+					fmt.Fprint(w, `{"choices":[{"message":{"content":"1. More details?"}}]}`)
+					return
+				}
+			}
 			if current == "direct" {
 				if len(msgs) != 1 || msgs[0].(map[string]any)["role"] != "user" || msgs[0].(map[string]any)["content"] != "direct question" {
 					t.Error("direct request changed history")
@@ -474,7 +474,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"hits":{"total":{"value":1},"hits":[{"_id":"source-physical","_source":{"id":"s-chunk","kb_id":"s-kb","doc_id":"s-doc","docnm_kwd":"Report, Q1.pdf","content_with_weight":"Grounded manual passage.","content_ltks":"grounded manual passage","q_2_vec":[1,0],"available_int":1,"position_int":[[1,2,3,4,5]]},"highlight":{"content_with_weight":["<em>Grounded</em> manual passage."]}}]}}`)
 	}))
-	store, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: engineBase})
+	store, err := elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: engineBase})
 	if err != nil {
 		t.Fatal("construct real ES adapter", err)
 	}
@@ -543,7 +543,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	}
 	name := "Report, Q1.pdf"
 	create(t, &entity.Document{ID: "s-doc", KbID: "s-kb", Name: &name, Status: &active, ParserConfig: entity.JSONMap{}})
-	saved := entity.JSONMap{"chat_id": json.Number(fmt.Sprint(chatID)), "tenant_rerank_id": json.Number(fmt.Sprint(rerankID)), "similarity_threshold": 0, "vector_similarity_weight": 0.3, "top_k": 0, "keyword": false, "cross_languages": []string{}, "llm_setting": map[string]interface{}{"temperature": 0, "top_p": 0, "thinking": true}}
+	saved := entity.JSONMap{"chat_id": json.Number(fmt.Sprint(chatID)), "tenant_rerank_id": json.Number(fmt.Sprint(rerankID)), "similarity_threshold": 0, "vector_similarity_weight": 0.3, "top_k": 0, "keyword": false, "cross_languages": []string{}, "llm_setting": map[string]interface{}{"temperature": 0, "top_p": 0, "frequency_penalty_enabled": false, "frequency_penalty": 0, "presence_penalty": -1.25, "parameter": "custom", "thinking": true}}
 	for _, row := range []struct {
 		id, owner, status string
 		config            entity.JSONMap
@@ -569,8 +569,11 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil, handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&chat.ChatPipelineService)), nil, handler.NewBotHandler(service.NewBotService(nil, chat)))
-	routes.SetSearchbotHandler(handler.NewSearchbotHandlerWithAsk(service.NewSearchbotService(provider), chunks, ask))
+	questionService := service.NewSearchbotService(provider)
+	chatHandler := handler.NewChatHandler(nil, service.NewUserService())
+	chatHandler.SetMindMapDependencies(service.NewSearchService(), chunks, questionService)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, chatHandler, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil, handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&chat.ChatPipelineService)), nil, handler.NewBotHandler(service.NewBotService(nil, chat)))
+	routes.SetSearchbotHandler(handler.NewSearchbotHandlerWithAsk(questionService, chunks, ask))
 	routes.Setup(app)
 	base := after10bbeServer(t, j, "actual-Router.Setup-JWT", app)
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
@@ -676,23 +679,50 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			}
 			zeroCalls(t, before)
 		}
-		for _, actor := range []string{"", "s-inactive", "s-member", "s-other-member", "s-foreign"} {
-			before := counts()
-			_, raw := do(t, "/api/v1/chat/completions", completionBody("s-auth-session", false), actor)
-			wantCode := 403
-			if actor == "" || actor == "s-inactive" {
-				wantCode = 401
+		// Active members can see the dialog but not another user's private
+		// conversation. Its response must match a genuinely missing session.
+		for _, tc := range []struct {
+			actor   string
+			status  int
+			code    common.ErrorCode
+			message string
+			data    string
+		}{
+			{"", http.StatusUnauthorized, common.CodeUnauthorized, "Missing Authorization header", "null"},
+			{"s-inactive", http.StatusUnauthorized, common.CodeUnauthorized, "Invalid access token", "null"},
+			{"s-member", http.StatusOK, common.CodeDataError, "Session not found!", "null"},
+			{"s-other-member", http.StatusOK, common.CodeDataError, "Session not found!", "null"},
+			{"s-invite", http.StatusOK, common.CodeAuthenticationError, "no authorization", "false"},
+			{"s-foreign", http.StatusOK, common.CodeAuthenticationError, "no authorization", "false"},
+		} {
+			for _, id := range []string{"s-auth-session", "s-missing-session"} {
+				for _, stream := range []bool{false, true} {
+					before := counts()
+					status, raw := do(t, "/api/v1/chat/completions", completionBody(id, stream), tc.actor)
+					var got struct {
+						Code    common.ErrorCode `json:"code"`
+						Message string           `json:"message"`
+						Data    json.RawMessage  `json:"data"`
+					}
+					if err := json.Unmarshal([]byte(raw), &got); err != nil {
+						t.Fatalf("expected a JSON denial before any SSE output: %v", err)
+					}
+					if status != tc.status || got.Code != tc.code || got.Message != tc.message || string(got.Data) != tc.data {
+						t.Fatalf("conversation denial missed intended boundary: actor=%q session=%s stream=%t status=%d body=%s", tc.actor, id, stream, status, raw)
+					}
+					if finalAnswer(t, raw) != nil {
+						t.Fatal("foreign session succeeded", raw)
+					}
+					zeroCalls(t, before)
+				}
 			}
-			if !strings.Contains(raw, fmt.Sprintf(`"code":%d`, wantCode)) {
-				t.Fatal("conversation denial missed intended boundary", actor, raw)
-			}
-			if finalAnswer(t, raw) != nil {
-				t.Fatal("foreign session succeeded", raw)
-			}
-			zeroCalls(t, before)
 		}
 		if readSession(t, "s-auth-session") != beforeSQL {
 			t.Fatal("denial changed conversation")
+		}
+		var created bool
+		if err := reader.QueryRow("SELECT EXISTS (SELECT 1 FROM t_ai_conversations WHERE id = $1)", "s-missing-session").Scan(&created); err != nil || created {
+			t.Fatal("denial created a conversation", created, err)
 		}
 		j.Event("auth-denials-independent-readback", map[string]any{"conversation": "s-auth-session", "unchanged": true, "model_and_store_calls": 0})
 	})
@@ -720,7 +750,64 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		j.Event("chat-KB-denial-independent-readback", map[string]any{"conversation": "s-kb-denied", "sync_stream": true, "no_SSE_started": true, "zero_model_store_calls": true, "unchanged": true})
 	})
+	t.Run("saved-search-generation", func(t *testing.T) {
+		defer mode.Store("success")
+		read := func() string {
+			t.Helper()
+			var value string
+			if err := reader.QueryRow(`SELECT search_config::text FROM t_ai_search WHERE id='s-search'`).Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+		before := read()
+		// Shared credentials require a live account session even after the
+		// owner and tenant membership checks succeed.
+		setSession := func(value any) {
+			t.Helper()
+			if err := db.Model(&entity.User{}).Where("id = ?", "s-owner").Update("access_token", value).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		setSession(utility.GenerateUUID())
+		defer setSession(nil)
+		beta, source := utility.GenerateUUID(), "none"
+		j.Event("reserve-search-read-token", map[string]any{"tenant": "s-owner", "scope": "search"})
+		create(t, &entity.APIToken{Token: utility.GenerateUUID(), TenantID: "s-owner", Source: &source, Beta: &beta})
+		tokens["s-search-beta"] = beta
+		mode.Store("recommendation")
+		for _, route := range []struct{ path, actor string }{
+			{"/api/v1/chat/recommendation", "s-member"},
+			{"/api/v1/searchbots/related_questions", "s-search-beta"},
+		} {
+			calls := chatCalls.Load()
+			status, raw := do(t, route.path, map[string]any{"question": "manual question", "search_id": "s-search"}, route.actor)
+			if status != 200 || !strings.Contains(raw, `"More details?"`) || chatCalls.Load() != calls+1 || read() != before {
+				t.Fatal(route.path, status, raw, chatCalls.Load()-calls)
+			}
+			_, raw = do(t, route.path, map[string]any{"question": "manual question", "search_id": "s-deleted"}, route.actor)
+			if strings.Contains(raw, `"code":0`) || chatCalls.Load() != calls+1 || read() != before {
+				t.Fatal("deleted search reached provider", raw)
+			}
+		}
+		mode.Store("saved-summary")
+		calls := chatCalls.Load()
+		status, raw := do(t, "/api/v1/searchbots/ask", askBody("s-search", []string{"s-kb"}), "s-search-beta")
+		if status != 200 || !strings.Contains(raw, `"data":true`) || chatCalls.Load() != calls+1 || read() != before {
+			t.Fatal(status, raw, chatCalls.Load()-calls)
+		}
+		assertAnswer(t, raw)
+		setSession(nil)
+		calls = chatCalls.Load()
+		status, _ = do(t, "/api/v1/searchbots/related_questions", map[string]any{"question": "manual question", "search_id": "s-search"}, "s-search-beta")
+		if status != 401 || chatCalls.Load() != calls || read() != before {
+			t.Fatal("revoked session did not stop related questions")
+		}
+		j.Event("verified-search-generation", map[string]any{"jwt": true, "beta": true, "preserved_sql": true, "defaults_and_zero": true})
+	})
 	t.Run("Ask-actual-automatic-citations", func(t *testing.T) {
+		mode.Store("saved-summary")
+		defer mode.Store("success")
 		before := counts()
 		status, raw := do(t, "/api/v1/searchbots/ask", askBody("s-search", []string{"s-kb"}), "s-member")
 		if status != 200 || !strings.Contains(raw, `"data":true`) {
@@ -758,15 +845,22 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		temporary := func(stream bool) map[string]any {
 			body := completionBody("", stream)
 			delete(body, "session_id")
+			delete(body, "pass_all_history_messages")
 			body["store_history_messages"] = false
 			return body
 		}
 		for _, bad := range []map[string]any{
 			{"session_id": "s-original"}, {"conversation_id": "s-original"}, {"pass_all_history_messages": false},
-			{"store_history_messages": "false"}, {"store_history_messages": nil}, {"store_history_messages": 0},
+			{"store_history_messages": "false"}, {"store_history_messages": nil}, {"store_history_messages": 0}, {"store_history_messages": true},
+			{"pass_all_history_messages": true}, {"pass_all_history": true}, {"store_history": false},
+			{"messages": []any{}}, {"messages": []any{map[string]any{"role": "assistant", "content": "answer"}}},
+			{"question": "missing history"},
 			{"llm_id": fmt.Sprint(otherEmbedID)}, {"files": []any{map[string]any{"id": "unknown"}}},
 		} {
 			body := temporary(false)
+			if _, onlyQuestion := bad["question"]; onlyQuestion {
+				delete(body, "messages")
+			}
 			for key, v := range bad {
 				body[key] = v
 			}
@@ -808,7 +902,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		mode.Store("success")
 		failure := errors.New("comparison aborted")
-		_, err := chat.ChatCompletions(context.Background(), "s-owner", "s-dialog", "", temporary(true)["messages"].([]map[string]any), "", nil, "", nil, true, false, false, func(string) error { return failure })
+		_, err := chat.ChatCompletions(context.Background(), "s-owner", "s-dialog", "", temporary(true)["messages"].([]map[string]any), "", nil, "", nil, false, false, false, func(string) error { return failure })
 		if !errors.Is(err, failure) || snapshot() != before {
 			t.Fatal("aborted comparison", err)
 		}
@@ -949,7 +1043,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		defer mode.Store("success")
 		factory := storage.GetStorageFactory()
 		previous := factory.GetStorage()
-		store := attachmentTestStore{storage.NewMemoryStorage()}
+		store := storage.NewMemoryStorage()
 		factory.SetStorage(store)
 		t.Cleanup(func() { factory.SetStorage(previous) })
 		const bucket = "s-member-downloads"
@@ -961,15 +1055,17 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = store.Put(bucket, id, []byte(content)); err != nil {
+			if err = store.Put(t.Context(), bucket, id, []byte(content)); err != nil {
 				t.Fatal(err)
 			}
-			if err = store.Put(bucket, id+".upload.json", b); err != nil {
+			if err = store.Put(t.Context(), bucket, id+".upload.json", b); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+				defer cancel()
 				for _, key := range []string{id, id + ".upload.json"} {
-					if err := store.Remove(bucket, key); err != nil || store.ObjExist(bucket, key) {
+					if err := store.Remove(cleanup, bucket, key); err != nil || store.ObjExist(cleanup, bucket, key) {
 						t.Error("test upload cleanup failed", err)
 					}
 				}

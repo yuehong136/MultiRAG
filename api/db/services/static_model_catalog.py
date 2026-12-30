@@ -15,7 +15,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, TypeAdapter
 
 from api.db.provider_catalog import catalog_regions, provider_order, public_factories
-from api.db.services.model_provider_service import catalog, catalog_entries
+from api.db.services.model_provider_service import catalog_entries, public_catalog
 from common.file_utils import get_project_base_directory
 
 Limit = Annotated[int, Field(strict=True, ge=0)]
@@ -39,9 +39,10 @@ class CatalogEntry(BaseModel):
 
     name: StrictStr
     alias: list[StrictStr] = Field(default_factory=list)
-    model_types: list[StrictStr] = Field(min_length=1)
-    max_tokens: Limit | None = None
-    max_completion_tokens: Limit | None = None
+    # Internal specs may record a name and aliases without claiming a capability.
+    model_types: list[StrictStr]
+    max_tokens: Limit | None = Field(default=None, serialization_alias="context_length")
+    max_completion_tokens: Limit | None = Field(default=None, serialization_alias="max_output")
     max_dimension: Limit | None = None
     dimensions: list[Limit] | None = None
     max_documents: Limit | None = None
@@ -58,11 +59,13 @@ class ProviderOffer(BaseModel):
     region: str
     model_name: str
     model_types: list[str]
-    max_tokens: int
+    max_tokens: int = Field(serialization_alias="context_length")
+    max_output: Limit | None = None
     is_tools: bool
 
 
 class CatalogModel(CatalogEntry):
+    model_types: list[StrictStr] = Field(min_length=1)
     is_tools: bool
     providers: list[ProviderOffer]
 
@@ -73,6 +76,8 @@ def _load_specs() -> dict[str, CatalogEntry]:
     rows = TypeAdapter(list[CatalogEntry]).validate_json(path.read_bytes())
     index: dict[str, CatalogEntry] = {}
     for row in rows:
+        if row.public_spec and not row.model_types:
+            raise ValueError("A public specification needs at least one capability")
         for name in (row.name, *row.alias):
             key = name.lower()
             if not name or name.strip() != name or key in index:
@@ -90,7 +95,7 @@ def _offers() -> list[ProviderOffer]:
             position: dict[str, int] = {}
             for index, (model, _raw) in enumerate(catalog_entries(provider, region)):
                 position.setdefault(model.model_name, index)
-            for model in sorted(catalog(provider, region), key=lambda item: position[item.model_name]):
+            for model in sorted(public_catalog(provider, region), key=lambda item: position[item.model_name]):
                 offers.append(ProviderOffer(provider_name=provider, region=region, **model.model_dump()))
     return offers
 
@@ -134,10 +139,10 @@ def _catalog() -> list[CatalogModel]:
 def list_all_models(page: int, size: int) -> tuple[list[dict[str, Any]], int]:
     rows = _catalog()
     selected = rows[page * size : (page + 1) * size] if size else rows
-    return [row.model_dump(exclude_none=True) for row in selected], len(rows)
+    return [row.model_dump(by_alias=True, exclude_none=True) for row in selected], len(rows)
 
 
 def get_model_by_name_or_alias(name: str) -> dict[str, Any] | None:
     key = name.lower()
     row = next((row for row in _catalog() if key in {spelling.lower() for spelling in (row.name, *row.alias)}), None)
-    return row.model_dump(exclude_none=True) if row else None
+    return row.model_dump(by_alias=True, exclude_none=True) if row else None

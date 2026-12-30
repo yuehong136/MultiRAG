@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
 import xxhash
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,12 +16,13 @@ from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
 from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
 from api.db.services import wiki_sources
 from api.db.services.compilation_task_service import NavigationConflict, last_shard, publish
-from api.db.services.compilation_template_group_service import resolve_templates
+from api.db.services.compilation_template_group_service import resolve_templates, template_mode
 from api.db.services.task_service import has_canceled
 from common import settings
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
-from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
+from common.raptor_config import TreeRaptorSettings
+from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki, wiki_incremental
 from core.advanced_rag.knowlege_compile._common import bounded_map, encode, stable_row_id
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.advanced_rag.knowlege_compile.runner import StructureInput, run_structure_compile_over_batches
@@ -36,8 +38,9 @@ def check_task(task: Row) -> None:
         raise TaskCanceledException("Compilation cancelled")
 
 
-def load_chunks(tenant: str, kb: str, doc: str) -> list[Row]:
+def load_chunks(tenant: str, kb: str, doc: str, vector_fields: tuple[str, ...] = ()) -> list[Row]:
     fields = ["doc_id", "content_with_weight", "available_int", "knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "compile_kwd"]
+    fields.extend(vector_fields)
     rows = settings.retriever.chunk_list(doc, tenant, [kb], fields=fields, sort_by_position=True, retrieve_all=True)
     chunks = []
     for row in rows:
@@ -48,7 +51,7 @@ def load_chunks(tenant: str, kb: str, doc: str) -> list[Row]:
             or any(row.get(k) for k in ("knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "compile_kwd"))
         ):
             continue
-        chunks.append({"id": row["id"], "doc_id": doc, "content_with_weight": row["content_with_weight"]})
+        chunks.append({"id": row["id"], "doc_id": doc, "content_with_weight": row["content_with_weight"], **{field: row[field] for field in vector_fields if row.get(field) is not None}})
     if not chunks:
         raise ValueError("No available source chunks for compilation")
     return chunks
@@ -178,7 +181,7 @@ async def synthesize_graph(store: CompilationStore, source: Row, task: Row, temp
 async def compile_structure(store: CompilationStore, source: Row, task: Row, bundles: dict[str, Any], embedding: Any, progress: Callable[[str], None] | None = None) -> None:
     jobs: list[StructureInput] = []
     for template in source["templates"]:
-        if template["kind"] == "artifacts":
+        if template["kind"] == "wiki":
             continue
         check_task(task)
         config = template["config"]
@@ -191,26 +194,42 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                 raise TaskCanceledException("Pipeline source chunks changed")
             chunks = [indexed[cid] for cid in template["pipeline_chunk_ids"]]
         if template["kind"] == "tree":
+            chunks = [row for row in chunks if row["content_with_weight"].strip()]
             texts = {row["id"]: row["content_with_weight"] for row in chunks}
-            cfg = config.get("raptor", {})
+            if not chunks or len(texts) != len(chunks):
+                raise ValueError("Tree requires distinct, non-empty source chunks")
+            controls = TreeRaptorSettings.model_validate(config.get("raptor", {}))
             raptor = Raptor(
-                cfg.get("max_cluster", 64),
                 chat,
                 embedding,
-                cfg.get("prompt", "Summarize the following:\n{cluster_content}"),
-                cfg.get("max_token", 512),
-                cfg.get("threshold", 0.1),
-                clustering_method="ahc",
+                controls.prompt,
+                controls.max_token,
+                clustering_threshold=controls.clustering_threshold,
+                clustering_ratio=controls.clustering_ratio,
+                max_errors=controls.max_errors,
             )
-            vectors = await encode(embedding, list(texts.values()))
+            vectors = []
+            for row in chunks:
+                keys = [k for k in row if re.fullmatch(r"q_[0-9]+_vec", k) and row[k] is not None]
+                if len(keys) > 1:
+                    raise ValueError("Multiple tree source embedding models")
+                if keys:
+                    vector = np.asarray(row[keys[0]], dtype=np.float64)
+                    if vector.ndim != 1 or not len(vector) or keys[0] != f"q_{len(vector)}_vec" or not np.isfinite(vector).all():
+                        raise ValueError("Invalid tree source embedding")
+                    if vectors and len(vectors[0]) != len(vector):
+                        raise ValueError("Inconsistent tree source dimensions")
+                    vectors.append(vector)
+            if len(vectors) != len(chunks):
+                vectors = await encode(embedding, list(texts.values()))
             inputs = [(text, vector, [cid]) for (cid, text), vector in zip(texts.items(), vectors, strict=True)]
-            tree = await raptor(inputs, cfg.get("random_seed", 0), task_id=task["id"], is_tree=True)
+            tree = await raptor(inputs, task_id=task["id"], is_tree=True)
             if len(inputs) == 1:
                 tree = {"title": inputs[0][0], "description": inputs[0][0], "source_chunk_ids": [inputs[0][2][0]]}
             if not isinstance(tree, dict):
                 raise ValueError("Tree compilation did not produce a root")
             tree = await project_tree(tree, chat)
-            await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
+            await tree_derivatives(store, source, tree, key, controls.rechunk, embedding)
             graph = tree_graph(tree)
             await structure._struct_upsert_tree_graph_rows(graph, store.tenant_id, store.kb_id, source["id"], embedding, key)
             check_task(task)
@@ -221,7 +240,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
     await run_structure_compile_over_batches(jobs, embedding, store.tenant_id, store.kb_id, source["id"], lambda: has_canceled(task["id"]), progress)
     page_summaries: list[tuple[str, str]] = []
     for order, template in enumerate(source["templates"]):
-        if template["kind"] == "artifacts":
+        if template["kind"] == "wiki":
             continue
         check_task(task)
         key = template["id"]
@@ -236,12 +255,12 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                     row.update(content_with_weight=json.dumps(graph, ensure_ascii=False), page_index_ordered=True)
                     if summary := dataset_nav.page_index_summary(graph):
                         page_summaries.append((key, summary))
-    if page_summaries:
+    if page_summaries and "navigation" not in source:
         source["navigation"] = (page_summaries[0][0], "\n\n".join(text for _, text in page_summaries))
         source["navigation_templates"] = [key for key, _ in page_summaries]
 
 
-WIKI_PAGE_TOPIC_COMPILE_KWD = "artifact_page_topic"
+WIKI_PAGE_TOPIC_COMPILE_KWD = "wiki_page_topic"
 
 
 def _wiki_topic_from_page(page: Row, fallback: str = "") -> str:
@@ -259,34 +278,54 @@ def _wiki_topic_slug(topic: str) -> str:
     return f"topic/{slug[:80]}"
 
 
-def artifact_template(doc: Row) -> Row:
-    return next(t for t in doc["templates"] if t["kind"] == "artifacts")
+def wiki_template(doc: Row) -> Row:
+    return next(t for t in doc["templates"] if t["kind"] == "wiki")
 
 
 WIKI_MODEL_CONCURRENCY = 20
 WIKI_MODEL_PENDING = 25
 
 
-async def compile_artifacts(store: CompilationStore, sources: list[Row], task: Row, bundles: dict[str, Any], embedding: Any, name: str, description: str) -> None:
+async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, bundles: dict[str, Any], embedding: Any, name: str, description: str) -> None:
     if not sources:
         raise ValueError("No Wiki source documents")
     pool = structure.LLMCallPool(WIKI_MODEL_CONCURRENCY, max_pending=WIKI_MODEL_PENDING)
-    first = artifact_template(sources[0])
+    first = wiki_template(sources[0])
+    mode = template_mode(first["config"])
+    if any(template_mode(wiki_template(doc)["config"]) != mode for doc in sources):
+        raise ValueError("All documents in a Wiki must use the same mode")
+    writers: dict[str, wiki_incremental.Writer] = {}
+    for doc in sources:
+        config = wiki_template(doc)["config"]
+        writer = pool.wrap(bundles[doc["id"]], priority=10)
+        for chunk in doc["chunks"]:
+            cid = chunk["id"]
+            if not cid or cid in writers:
+                raise ValueError("Missing or ambiguous Wiki chunk")
+            writers[cid] = (writer, config.get("example"), config.get("instruction"))
+    active = {doc["id"] for doc in sources}
+    stale = [row["id"] for row in store.rows.values() if row["compile_kwd"] == wiki.WIKI_MAP_COMPILE_KWD and row["doc_id"] not in active]
+    if stale:
+        store.delete({"id": stale}, store.kb_id, store.kb_id)
+    space = wiki_incremental.model_identity(embedding)
 
     async def map_document(doc: Row) -> None:
         check_task(task)
-        template = artifact_template(doc)
+        template = wiki_template(doc)
+        chat = bundles[doc["id"]]
+        stamp = wiki_incremental.fingerprint(template["id"], mode, template.get("pipeline_model"), doc.get("llm_id"), wiki_incremental.model_identity(chat), space)
         # Compare all chunks of a document once. A partial input would cause
         # the resume sweep to drop this document's other batches.
         await wiki.wiki_map_from_chunks(
             doc["chunks"],
-            pool.wrap(bundles[template["id"]], priority=20),
+            pool.wrap(chat, priority=20),
             embedding,
             doc["id"],
             store.tenant_id,
             store.kb_id,
             language=task["language"],
             parser_config=template["config"],
+            template_signature=stamp,
             batch_size_cap=8,
             window_fraction=0.5,
             max_workers=6,
@@ -294,33 +333,46 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
         check_task(task)
 
     await bounded_map(sources, WIKI_MODEL_CONCURRENCY, map_document)
-    args = (pool.wrap(bundles[first["id"]], priority=10), embedding, store.tenant_id, store.kb_id)
+    args = (pool.wrap(bundles[sources[0]["id"]], priority=10), embedding, store.tenant_id, store.kb_id)
     check_task(task)
-    prior_hash = await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id)
-    await wiki.wiki_reduce_from_extracts(*args)
-    retained = {}
-    if prior_hash and prior_hash == await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id):
-        retained = {r["slug_kwd"]: r for r in store.rows.values() if r.get("manual_edit") and r["compile_kwd"] == "artifact_page"}
+    await wiki.wiki_reduce_from_extracts(*args, mode=mode)
     check_task(task)
-    plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description)
+    plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description, mode=mode, writers=writers)
     check_task(task)
-    pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, example=first["config"].get("example"))
+    pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, writers=writers)
     slugs = {page["slug"] for page in pages}
     if not pages or len(slugs) != len(pages) or len(slugs) != len(plan.get("pages", [])) or slugs != {p.get("slug") for p in plan["pages"]}:
-        raise ValueError("Incomplete artifact compilation")
-    vectors = await encode(embedding, [p["title"] + " " + p.get("summary", "") for p in pages])
-    store.delete({"compile_kwd": "artifact_page"}, store.kb_id, store.kb_id)
+        raise ValueError("Incomplete Wiki compilation")
+    prior = {r.get("slug_kwd"): r for r in store.rows.values() if r["compile_kwd"] == "wiki_page"}
+    stale = [r["id"] for r in store.rows.values() if r["compile_kwd"] == wiki.WIKI_DRAFT_COMPILE_KWD and r["wiki_slug_kwd"] not in slugs]
+    if stale:
+        store.delete({"id": stale}, store.kb_id, store.kb_id)
+    retained: dict[str, Row] = {}
+    titles = {p["slug"]: p["title"] for p in pages}
+    for page in pages:
+        old = prior.get(page["slug"])
+        if not old or not page.get("_stamp") or old.get("input_hash_kwd") != page["_stamp"]:
+            continue
+        if old.get("manual_edit"):
+            body, links = wiki._wiki_transform_links(old["content_with_weight"], store.kb_id, page_titles=titles, valid_slugs=slugs)
+            page.update(content_md_rendered=body, outlinks=links, summary=wiki._wiki_extract_summary(body), manual_edit=True)
+        if old["content_with_weight"] == page["content_md_rendered"] and old["outlinks_kwd"] == page["outlinks"]:
+            retained[page["slug"]] = old
+    changed = [p for p in pages if p["slug"] not in retained]
+    vectors = await encode(embedding, [p["title"] + " " + p.get("summary", "") for p in changed])
+    check_task(task)
+    store.delete({"compile_kwd": "wiki_page"}, store.kb_id, store.kb_id)
     store.delete({"compile_kwd": WIKI_PAGE_TOPIC_COMPILE_KWD}, store.kb_id, store.kb_id)
     topics: set[str] = set()
-    for page, vector in zip(pages, vectors, strict=True):
+    for page, vector in zip(changed, vectors, strict=True):
         slug = page["slug"]
         if not slug or not page["content_md_rendered"] or not len(vector):
-            raise ValueError("Missing artifact page data")
+            raise ValueError("Missing Wiki page data")
         links = page.get("outlinks", [])
         row = {
             "id": stable_row_id(store.kb_id, slug),
             "doc_id": store.kb_id,
-            "compile_kwd": "artifact_page",
+            "compile_kwd": "wiki_page",
             "slug_kwd": slug,
             "title_kwd": page["title"],
             "page_type_kwd": page["page_type"],
@@ -334,7 +386,13 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
             "source_doc_ids": page.get("source_doc_ids", []),
             f"q_{len(vector)}_vec": [float(x) for x in vector],
         }
-        row = retained.get(slug, row)
+        row["input_hash_kwd"] = page.get("_stamp", "")
+        if page.get("manual_edit"):
+            row["manual_edit"] = True
+        retained[slug] = row
+    for page in pages:
+        slug = page["slug"]
+        row = retained[slug]
         row["topic_kwd"] = _wiki_topic_from_page(page, slug)
         topics.add(row["topic_kwd"])
         store.insert([row], store.kb_id, store.kb_id)
@@ -362,20 +420,20 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         raise TaskCanceledException("Dataset binding no longer valid")
     ids = [task["doc_id"]] if domain == "structure" else task["doc_ids"]
     docs = list(db.scalars(select(Document).where(Document.kb_id == kb_id, Document.id.in_(ids), Document.status == "1").order_by(Document.id)))
-    selected = wiki_sources.bindings(db, kb, docs) if domain == "artifact" else {}
-    if domain == "artifact":
+    selected = wiki_sources.bindings(db, kb, docs) if domain == "wiki" else {}
+    if domain == "wiki":
         current = db.get(Task, task["id"])
         if current is None or set(selected) != set(ids) or (current.digest and current.digest != wiki_sources.digest(selected)):
             raise TaskCanceledException("Wiki inputs no longer current")
-    sources = []
+    sources: list[Row] = []
     for doc in docs:
-        templates = [selected[doc.id].template] if domain == "artifact" else resolve_templates(db, tenant, doc.parser_config) if domain == "structure" else []
+        templates = [selected[doc.id].template] if domain == "wiki" else resolve_templates(db, tenant, doc.parser_config) if domain == "structure" else []
         sources.append({"id": doc.id, "name": doc.name, "update_time": doc.update_time, "templates": templates, "llm_id": doc.parser_config.get("llm_id")})
     if len(sources) != len(ids) or not ids:
         raise ValueError("Invalid or unavailable document selection")
     name, description, embedding_id = kb.name, kb.description or "", kb.tenant_embd_id or kb.embd_id
-    previous = []
-    if domain == "artifact":
+    previous: list[Row] = []
+    if domain == "wiki":
         previous = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain)))
     db.commit()
     if domain == "structure" and pipeline_templates:
@@ -384,26 +442,40 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         by_id = {template["id"]: template for template in source["templates"]}
         by_id.update({template["id"]: template for template in pipeline_templates})
         source["templates"] = list(by_id.values())
-    if domain == "structure" and all(t["kind"] == "artifacts" for t in sources[0]["templates"]):
+    if domain == "structure" and all(t["kind"] == "wiki" for t in sources[0]["templates"]):
         return
+    from core.utils.compilation_index import CompilationIndex
+
+    index = CompilationIndex(tenant, kb_id, name)
     for source in sources:
-        source["chunks"] = await thread_pool_exec(load_chunks, tenant, kb_id, source["id"])
+        vector_fields: tuple[str, ...] = ()
+        if index.native and any(t["kind"] == "tree" for t in source["templates"]):
+
+            def source_vectors() -> tuple[str, ...]:
+                schema = index.store.get_client().describe_collection(index.collection)
+                return tuple(f["name"] for f in schema["fields"] if re.fullmatch(r"q_[0-9]+_vec", f["name"]))
+
+            vector_fields = await thread_pool_exec(source_vectors)
+        source["chunks"] = await thread_pool_exec(load_chunks, tenant, kb_id, source["id"], vector_fields)
     embedding = (
         await build_named_bundle_async(tenant, "embedding", embedding_id, lang=task["language"]) if embedding_id else await build_default_bundle_async(tenant, "embedding", lang=task["language"])
     )
     bundles: dict[str, Any] = {}
+    resolved: dict[str, Any] = {}
     for source in sources:
         for template in source["templates"]:
-            if (domain == "artifact") != (template["kind"] == "artifacts") or template["id"] in bundles:
+            if (domain == "wiki") != (template["kind"] == "wiki"):
                 continue
             ref = template["config"].get("llm_id") or template.get("pipeline_model") or source["llm_id"]
             options = {"lang": template.get("pipeline_language") or task["language"], **template.get("pipeline_options", {})}
-            bundles[template["id"]] = await build_named_bundle_async(tenant, "chat", ref, **options) if ref else await build_default_bundle_async(tenant, "chat", **options)
+            key = wiki_incremental.fingerprint(template["id"], ref, options)
+            if key not in resolved:
+                resolved[key] = await build_named_bundle_async(tenant, "chat", ref, **options) if ref else await build_default_bundle_async(tenant, "chat", **options)
+            bundles[source["id"] if domain == "wiki" else template["id"]] = resolved[key]
     signature = stable_row_id(json.dumps([task["language"], embedding_id, name, description, [(s["id"], s["llm_id"], s["templates"]) for s in sources]], sort_keys=True))
-    from core.utils.compilation_index import CompilationIndex
-
-    index = CompilationIndex(tenant, kb_id, name)
-    previous = await thread_pool_exec(index.read, [r for r in previous if r.get("input_signature") == signature])
+    if previous:
+        complete = await thread_pool_exec(index.reusable, previous)
+        previous = await thread_pool_exec(index.read, [r for r in previous if r["id"] in complete])
     store = CompilationStore(tenant, kb_id, [chunk for s in sources for chunk in s["chunks"]], previous, index=index)
     with store.activate():
         if domain == "structure":
@@ -412,7 +484,7 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
             chat = await build_default_bundle_async(tenant, "chat", lang=task["language"])
             store.insert(await generate_skills(kb_id, sources, chat, embedding, lambda: has_canceled(task["id"])), kb_id, kb_id)
         else:
-            await compile_artifacts(store, sources, task, bundles, embedding, name, description)
+            await compile_wiki(store, sources, task, bundles, embedding, name, description)
     check_task(task)
     rows = [{**row, "input_signature": signature} for row in store.rows.values()]
     if domain != "structure" or "navigation" not in sources[0]:

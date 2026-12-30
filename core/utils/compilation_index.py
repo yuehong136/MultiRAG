@@ -126,7 +126,7 @@ class CompilationIndex:
                 doc = {k: doc[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "scope_kwd") if k in doc}
             # Split by Unicode code points at a worst-case four UTF-8 bytes
             # each, preserving large graphs and Markdown without truncation.
-            sources = {k: doc.pop(k) for k in _WIKI_SOURCES if k in doc} if doc["compile_kwd"].startswith("artifact_") else {}
+            sources = {k: doc.pop(k) for k in _WIKI_SOURCES if k in doc} if doc["compile_kwd"].startswith(("wiki_", "artifact_")) else {}
             encoded = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             parts = []
             for start in range(0, len(encoded), 16000):
@@ -198,7 +198,16 @@ class CompilationIndex:
             row = json.loads("".join(p["compile_payload"] for p in parts))
             if row["id"] != m["id"] or row["kb_id"] != self.kb_id or any(p["compile_kwd"] != row["compile_kwd"] for p in parts):
                 raise ValueError("Mismatched compiled record")
-            if row["compile_kwd"].startswith("artifact_"):
+            # The SQL migration only renames approved Wiki manifests. Their
+            # immutable bodies can still use the previous name. Session graph
+            # synthesis keeps artifact_page under its original manifest.
+            if row["compile_kwd"] != m["compile_kwd"]:
+                if not m["compile_kwd"].startswith("wiki_") or row["compile_kwd"] != "artifact_" + m["compile_kwd"][5:]:
+                    raise ValueError("Mismatched compilation kind")
+                row["compile_kwd"] = m["compile_kwd"]
+                if "artifact_slug_kwd" in row:
+                    row["wiki_slug_kwd"] = row.pop("artifact_slug_kwd")
+            if row["compile_kwd"].startswith(("wiki_", "artifact_")):
                 row.update({k: m[k] for k in _WIKI_SOURCES if k in m})
             if vec := m.get("vector_field"):
                 row[vec] = [float(n) for n in parts[0][vec]]

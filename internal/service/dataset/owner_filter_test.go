@@ -96,7 +96,7 @@ func TestDatasetOwnerFilterHTTP(t *testing.T) {
 	}
 	check("self", 4, []entity.DatasetOwnerFilter{{ID: "team", Label: "Owner team", Count: 2}, {ID: "missing", Count: 1}, {ID: "self", Label: "Owner self", Count: 1}})
 	check("stranger", 0, []entity.DatasetOwnerFilter{})
-	for _, query := range []string{"owner_ids=team&owner_ids=stranger&page_size=1&page=2", "ext=%7B%22owner_ids%22%3A%5B%22team%22%5D%7D&page_size=1"} {
+	for _, query := range []string{"owner_ids=team&owner_ids=stranger&page_size=1&page=2", "owner_ids=team%2Cstranger&page_size=1"} {
 		var page struct {
 			Data  []map[string]any
 			Total int64 `json:"total_datasets"`

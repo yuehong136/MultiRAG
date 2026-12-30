@@ -34,13 +34,13 @@ func TestGoogleEmbeddingLiveHTTPAndSQL(t *testing.T) {
 	}
 	recordOwnedOptInTestBinary(t)
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal("load scratch config failed")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_google_embed_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_google_embed_") {
 		t.Fatal("owned Google embedding scratch database required")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -51,7 +51,7 @@ func TestGoogleEmbeddingLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

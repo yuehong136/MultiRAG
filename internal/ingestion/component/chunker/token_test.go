@@ -395,21 +395,21 @@ func TestTokenChunker_FromTitleChunker(t *testing.T) {
 }
 
 func TestMergeByTokenSizeFromJSON_OverlapStripsTags(t *testing.T) {
-	aText := strings.Repeat("word ", 20) + "@@1\t2.3## tail"
+	aText := strings.Repeat("word ", 126) + "@@1\t2.3## tail"
 	items := [][]schema.ChunkDoc{
 		{
 			{Text: aText, DocType: "text", CKType: "text", TKNums: intPtr(100)},
 			{Text: "body", DocType: "text", CKType: "text", TKNums: intPtr(5)},
 		},
 	}
-	got := mergeByTokenSizeFromJSON(items, 128, 30)
+	got := mergeByTokenSizeFromJSON(items, 128, 30, nil)
 	merged := got[0]
 	if len(merged) != 2 {
 		t.Fatalf("want 2 merged chunks (overlap path), got %d", len(merged))
 	}
-	// The overlap prefix is prepended to the SECOND chunk. The original
-	// first chunk legitimately keeps its own parser tag; only the overlap
-	// region (merged[1]) must be tag-free (diff Chunker-2.2).
+	if !strings.HasSuffix(merged[1].Text, "tail\nbody") || intValue(merged[1].TKNums) > 128 {
+		t.Fatalf("unbounded or missing overlap: %q", merged[1].Text)
+	}
 	if strings.Contains(merged[1].Text, "@@") || strings.Contains(merged[1].Text, "##") {
 		t.Errorf("overlap prefix leaked parser tag into chunk 1: %q", merged[1].Text)
 	}
@@ -427,7 +427,7 @@ func TestMergeByTokenSizeFromJSON_EmptyPrevKeepsChunk(t *testing.T) {
 			{Text: "keepme", DocType: "text", CKType: "text", TKNums: intPtr(5)},
 		},
 	}
-	got := mergeByTokenSizeFromJSON(items, 128, 0)
+	got := mergeByTokenSizeFromJSON(items, 128, 0, nil)
 	merged := got[0]
 	if len(merged) != 1 {
 		t.Fatalf("want 1 merged chunk, got %d", len(merged))
@@ -488,7 +488,7 @@ func TestTokenChunkerOverlapUnits(t *testing.T) {
 		raw  any
 		want float64
 	}{
-		{0.2, 20}, {20, 20}, {" 20 ", 20}, {0.29, 29}, {0.125, 13}, {0.285, 28}, {1, 1}, {0.95, 90}, {95, 90}, {-0.2, 0}, {1e300, 90}, {"-1e300", 0}, {nil, 0}, {"", 0}, {"wrong", 0}, {true, 0}, {math.NaN(), 0}, {math.Inf(1), 0},
+		{0.2, 20}, {20, 20}, {" 20 ", 20}, {0.29, 29}, {0.57, 57}, {33.5, 34}, {"0.93", 90}, {0.125, 13}, {0.285, 28}, {1, 1}, {0.95, 90}, {95, 90}, {-0.2, 0}, {1e300, 90}, {"-1e300", 0}, {nil, 0}, {"", 0}, {"wrong", 0}, {true, 0}, {math.NaN(), 0}, {math.Inf(1), 0},
 	} {
 		c, err := NewTokenChunker(map[string]any{"overlapped_percent": sample.raw})
 		if err != nil {
@@ -522,7 +522,7 @@ func TestTokenChunkerOverlapTextAndMedia(t *testing.T) {
 	for _, sample := range []struct {
 		raw  any
 		want int
-	}{{0, 0}, {0.2, 20}, {20, 20}, {"20", 20}, {90, 90}} {
+	}{{0, 0}, {0.2, 20}, {20, 20}, {"20", 20}, {"0.29", 29}, {0.57, 57}, {0.93, 90}, {90, 90}} {
 		c, err := NewTokenChunker(map[string]any{"delimiter_mode": "token_size", "chunk_token_size": 8, "overlapped_percent": sample.raw})
 		if err != nil {
 			t.Errorf("%v: %v", sample.raw, err)
@@ -530,37 +530,46 @@ func TestTokenChunkerOverlapTextAndMedia(t *testing.T) {
 		}
 		for _, format := range []string{"text", "json"} {
 			var value any = a + "\r\n \r\n" + b
-			prev, next := "\n"+a, "\n"+b
 			if format == "json" {
 				value = []any{map[string]any{"text": a}, map[string]any{"text": b}, map[string]any{"doc_type_kwd": "image", "text": "img", "img_id": "source"}, map[string]any{"text": "after"}, map[string]any{"doc_type_kwd": "table", "text": "tbl"}, map[string]any{"text": "last"}}
-				prev, next = a, b
 			}
 			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "sample", "output_format": format, format: value})
 			if err != nil {
 				t.Fatal(err)
 			}
 			rows, _ := out["chunks"].([]map[string]any)
-			cut := len([]rune(prev)) * (100 - sample.want) / 100
-			if len(rows) < 2 || rows[0]["text"] != strings.TrimSpace(prev) || rows[1]["text"] != strings.TrimSpace(string([]rune(prev)[cut:])+next) {
-				t.Errorf("%s %v: %#v", format, sample.raw, out)
-				continue
+			if len(rows) < 3 || int(c.(*TokenChunkerComponent).param.OverlappedPercent) != sample.want {
+				t.Fatalf("%s: missing capped output for %v", format, sample.raw)
 			}
-			if format == "json" && (len(rows) != 6 || rows[2]["img_id"] != "source" || rows[3]["text"] != "after" || rows[4]["text"] != "tbl" || rows[5]["text"] != "last") {
-				t.Errorf("lost media boundaries: %#v", rows)
+			if format == "json" {
+				last := len(rows) - 4
+				if last < 2 || rows[last]["img_id"] != "source" || rows[last+1]["text"] != "after" || rows[last+2]["text"] != "tbl" || rows[last+3]["text"] != "last" {
+					t.Fatalf("lost media for %v", sample.raw)
+				}
+				rows = rows[:last]
+			}
+			var combined strings.Builder
+			for _, row := range rows {
+				body := row["text"].(string)
+				if tokenizeStr(body) > 8 {
+					t.Fatalf("over budget %q", body)
+				}
+				combined.WriteString(body)
+			}
+			got := strings.Join(strings.Fields(combined.String()), "")
+			if sample.want == 0 && got != a+b || sample.want != 0 && len(got) <= len(a+b) {
+				t.Errorf("%s: unexpected coverage at %v: %q", format, sample.raw, got)
 			}
 		}
 	}
 }
 
 func TestMergeByTokenSizeFromJSONBounds(t *testing.T) {
-	for _, sample := range []struct {
-		raw  float64
-		want string
-	}{{-40, "z"}, {101, "甲🌟z"}, {20, "🌟z"}} {
-		docs := [][]schema.ChunkDoc{{{CKType: "text", Text: "甲🌟", TKNums: intPtr(100)}, {CKType: "text", Text: "z", TKNums: intPtr(10)}}}
-		got := mergeByTokenSizeFromJSON(docs, 64, sample.raw)[0]
-		if len(got) != 2 || got[1].Text != sample.want {
-			t.Errorf("%v: got %#v", sample.raw, got)
+	docs := [][]schema.ChunkDoc{{{CKType: "text", Text: "甲🌟", TKNums: intPtr(100)}, {CKType: "text", Text: "z", TKNums: intPtr(10)}}}
+	for _, percent := range []float64{-40, 101, 20} {
+		got := mergeByTokenSizeFromJSON(docs, 64, percent, nil)[0]
+		if len(got) != 1 || got[0].Text != "甲🌟\nz" || intValue(got[0].TKNums) != tokenizeStr(got[0].Text) || intValue(docs[0][0].TKNums) != 100 {
+			t.Errorf("stale input counts trusted or input mutated at %v: %#v", percent, got)
 		}
 	}
 }
@@ -576,49 +585,43 @@ func TestTokenChunkerOverlapPreservesChaptersAndThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, _ := out["chunks"].([]map[string]any)
-	if len(rows) != 2 || rows[0]["text"] != first || rows[1]["text"] != second {
-		t.Errorf("copied text across chapters: %#v", out)
+	if len(rows) <= 2 {
+		t.Fatal("oversized chapters were not split")
 	}
-	// At exactly 80 percent of the budget the next row still joins the current one.
+	for _, row := range rows {
+		body := row["text"].(string)
+		if tokenizeStr(body) > 8 || (strings.Contains(body, "甲") && strings.Contains(body, "乙")) {
+			t.Fatalf("unbounded or mixed chapters: %q", body)
+		}
+	}
 	docs := [][]schema.ChunkDoc{{{CKType: "text", Text: "12345", TKNums: intPtr(80)}, {CKType: "text", Text: "abc", TKNums: intPtr(3)}, {CKType: "text", Text: "z", TKNums: intPtr(1)}}}
-	got := mergeByTokenSizeFromJSON(docs, 100, 20)[0]
-	if len(got) != 2 || got[0].Text != "12345\nabc" || got[1].Text != "bcz" {
+	got := mergeByTokenSizeFromJSON(docs, tokenizeStr("12345\nabc"), 20, nil)[0]
+	if len(got) != 2 || got[0].Text != "12345\nabc" || got[1].Text != "bc\nz" {
 		t.Errorf("threshold: %#v", got)
 	}
 }
 
-// A 130-token prefix remains separate at the zero threshold (128), but
-// would merge if a negative percentage raised that threshold to 134.4.
 func TestTokenChunkerClampsOverlapBeforeMerging(t *testing.T) {
-	prefix := strings.Repeat("word ", 20)
-	for _, tt := range []struct {
-		percent, wantEffective float64
-		wantTail               string
-	}{
-		{-1e300, 0, "body"}, {-5, 0, "body"}, {0, 0, "body"},
-		{90, 90, prefix[10:] + "body"}, {100, 90, prefix + "body"}, {150, 90, prefix + "body"}, {1e300, 90, prefix + "body"},
+	prefix := strings.Repeat("word ", 127) + "tail"
+	for _, tt := range []struct{ percent, wantEffective float64 }{
+		{-1e300, 0}, {-5, 0}, {0, 0}, {90, 90}, {100, 90}, {150, 90}, {1e300, 90},
 	} {
-		// mergeByTokenSizeFromJSON rewrites its input. Give each invocation its own
-		// backing array so no comparison can accidentally read a previous result.
 		merge := func(percent float64) string {
-			docs := [][]schema.ChunkDoc{{{CKType: "text", Text: prefix, TKNums: intPtr(130)}, {CKType: "text", Text: "body", TKNums: intPtr(5)}}}
-			rows := mergeByTokenSizeFromJSON(docs, 128, percent)[0]
-			if len(rows) != 2 || rows[0].Text != prefix {
+			docs := [][]schema.ChunkDoc{{{CKType: "text", Text: prefix}, {CKType: "text", Text: "body"}}}
+			rows := mergeByTokenSizeFromJSON(docs, 128, percent, nil)[0]
+			if len(rows) != 2 || rows[0].Text != prefix || intValue(rows[1].TKNums) > 128 {
 				t.Fatalf("percent %g: %#v", percent, rows)
 			}
 			return rows[1].Text
-		}
-		if got := merge(tt.percent); got != tt.wantTail {
-			t.Fatalf("percent %g: %q, want %q", tt.percent, got, tt.wantTail)
 		}
 		c, err := NewTokenChunker(map[string]any{"overlapped_percent": tt.percent, "chunk_token_size": 128})
 		if err != nil {
 			t.Fatal(err)
 		}
 		effective := c.(*TokenChunkerComponent).param.OverlappedPercent
-		want := prefix[100-int(tt.wantEffective):] + "body"
-		if effective != tt.wantEffective || merge(effective) != want {
-			t.Fatalf("public percent %g normalized to %g", tt.percent, effective)
+		tail := merge(tt.percent)
+		if effective != tt.wantEffective || merge(effective) != tail || (effective == 0 && tail != "body") || (effective > 0 && !strings.HasSuffix(tail, "tail\nbody")) {
+			t.Fatalf("public percent %g normalized to %g: %q", tt.percent, effective, tail)
 		}
 	}
 }
@@ -645,8 +648,17 @@ func TestTokenChunkerBoundariesAndParserPositions(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("U.S. and U.K. 中文", 200) + "tail"
-	if rows := invoke("text", long, 8); len(rows) != 1 || rows[0]["text"] != long {
-		t.Error("unbroken text was split or truncated")
+	longRows := invoke("text", long, 8)
+	var unbroken strings.Builder
+	for _, row := range longRows {
+		body := row["text"].(string)
+		if tokenizeStr(body) > 8 {
+			t.Fatalf("over budget: %q", body)
+		}
+		unbroken.WriteString(body)
+	}
+	if len(longRows) <= 1 || unbroken.String() != long {
+		t.Error("long unbroken text was truncated or not split")
 	}
 	text := strings.Repeat("A!?乙；丙！丁。", 80) + "end"
 	rows := invoke("text", text, 8)

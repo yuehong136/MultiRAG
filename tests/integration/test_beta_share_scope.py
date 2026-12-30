@@ -179,7 +179,8 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
                 ("POST", "/api/v1/searchbots/mindmap", {"question": "q", "kb_ids": [datasets["owner"]]}),
             ]:
                 response = client.request(method, path, json=body, headers=headers)
-                assert response.status_code == 401 and response.json()["retcode"] == 109, (label, response.text)
+                assert response.status_code == 200 and response.json() == {"code": 102, "message": "Authorization is not valid!"}, (label, response.text)
+                assert response.headers["cache-control"] == "no-store"
                 assert readback() == before and not writes and not business_reads
                 mindmap.assert_not_awaited()
                 ask.assert_not_called()

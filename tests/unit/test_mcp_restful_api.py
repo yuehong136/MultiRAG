@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from api.db.db_models import get_async_db, get_db
@@ -51,15 +52,17 @@ def _assert_sync_facades(sessions):
     assert all(isinstance(session, Session) for session in sessions)
 
 
-def test_mcp_list_uses_rest_query_contract_and_sync_facade(client, monkeypatch):
+def test_mcp_list_uses_rest_query_contract_and_sync_facade(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     sessions = []
 
-    def _get_servers(cls, session, tenant_id, ids, page, page_size, orderby, desc, keywords):
+    def _get_servers(
+        cls: type[MCPServerService], session: Session, tenant_id: str, ids: list[str], page: int, page_size: int, orderby: str, desc: bool, keywords: str
+    ) -> tuple[list[dict[str, str]], int]:
         sessions.append(session)
         assert tenant_id == "user-unit"
         assert ids == ["mcp-1", "mcp-2", "mcp-3"]
-        assert (page, page_size, orderby, desc, keywords) == (0, 0, "name", False, "demo")
-        return [{"id": "mcp-1"}, {"id": "mcp-2"}, {"id": "mcp-3"}]
+        assert (page, page_size, orderby, desc, keywords) == (2, 1, "name", False, "demo")
+        return [{"id": "mcp-2"}], 3
 
     monkeypatch.setattr(MCPServerService, "get_servers", classmethod(_get_servers))
 

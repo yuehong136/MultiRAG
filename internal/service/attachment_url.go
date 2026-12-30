@@ -136,7 +136,7 @@ func (s *AttachmentService) checkUploadInfoHealth(ctx context.Context, userID, f
 				return errors.New("Unable to check upload quota.")
 			}
 			if count >= limit {
-				return errors.New("Exceed the maximum file number of a free user!")
+				return errors.New("exceed the maximum file number of a free user")
 			}
 		}
 	}

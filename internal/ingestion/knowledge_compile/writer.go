@@ -12,12 +12,14 @@ import (
 	"gorm.io/gorm/clause"
 
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/knowledge_compiler"
 	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 )
 
 type chunkStore interface {
+	Search(context.Context, *types.SearchRequest) (*types.SearchResult, error)
 	InsertChunks(context.Context, []map[string]any, string, string) ([]string, error)
 	DeleteChunks(context.Context, map[string]any, string, string) (int64, error)
 }
@@ -41,7 +43,7 @@ func manifest(key scope, data string) ([]map[string]any, error) {
 	return rows, nil
 }
 
-func datasetRows(key scope, products []kc.Product) (string, error) {
+func datasetRows(key scope, products []kc.Product, retained []map[string]any) (string, error) {
 	if err := datasetIDs(key, products); err != nil {
 		return "", err
 	}
@@ -49,7 +51,7 @@ func datasetRows(key scope, products []kc.Product) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(retained) == 0 {
 		return "[]", nil
 	}
 	for i, row := range rows {
@@ -62,7 +64,7 @@ func datasetRows(key scope, products []kc.Product) (string, error) {
 		row["available_int"], row["scope_kwd"], row["kc_merged"] = 1, "dataset", 1
 		delete(row, "text")
 	}
-	data, err := json.Marshal(rows)
+	data, err := json.Marshal(append(retained, rows...))
 	if err != nil {
 		return "", err
 	}
@@ -182,30 +184,38 @@ func (c claim) fenced(ctx context.Context, db *gorm.DB, fn func(*gorm.DB, *entit
 	})
 }
 
+func (w writer) restorePending(ctx context.Context, kb *entity.Knowledgebase, key scope, job entity.KnowledgeCompileJob) error {
+	old, err := manifest(key, job.Published)
+	if err != nil {
+		return err
+	}
+	pending, err := manifest(key, job.Pending)
+	if err != nil {
+		return err
+	}
+	if err := w.put(ctx, kb, difference(old, pending)); err != nil {
+		return err
+	}
+	if err := w.remove(ctx, kb, difference(pending, old)); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (w writer) recover(ctx context.Context, db *gorm.DB, c claim) error {
 	return c.fenced(ctx, db, func(tx *gorm.DB, kb *entity.Knowledgebase, job entity.KnowledgeCompileJob) error {
 		if job.PendingRevision == 0 {
 			return nil
 		}
-		old, err := manifest(c.scope, job.Published)
-		if err != nil {
-			return err
-		}
-		pending, err := manifest(c.scope, job.Pending)
-		if err != nil {
-			return err
-		}
-		if err := w.put(ctx, kb, difference(old, pending)); err != nil {
-			return err
-		}
-		if err := w.remove(ctx, kb, difference(pending, old)); err != nil {
+		if err := w.restorePending(ctx, kb, c.scope, job); err != nil {
 			return err
 		}
 		return updated(c.owned(tx).Updates(map[string]any{"pending": "[]", "pending_revision": 0}))
 	})
 }
 
-func (w writer) publish(ctx context.Context, db *gorm.DB, c claim, data string) error {
+func (w writer) publish(ctx context.Context, db *gorm.DB, c claim, plan preparedPublication) error {
+	data := plan.data
 	next, err := manifest(c.scope, data)
 	if err != nil {
 		return err
@@ -215,6 +225,10 @@ func (w writer) publish(ctx context.Context, db *gorm.DB, c claim, data string) 
 	if err := updated(c.owned(db.WithContext(ctx)).Where("pending_revision=0").Updates(map[string]any{"pending": data, "pending_revision": c.revision})); err != nil {
 		return err
 	}
+	return w.finish(ctx, db, c, plan, next, WikiEdit{}, nil)
+}
+
+func (w writer) finish(ctx context.Context, db *gorm.DB, c claim, plan preparedPublication, next []map[string]any, edit WikiEdit, verify func(*gorm.DB) error) error {
 	return c.fenced(ctx, db, func(tx *gorm.DB, kb *entity.Knowledgebase, job entity.KnowledgeCompileJob) error {
 		if job.PendingRevision != c.revision {
 			return errClaimLost
@@ -223,11 +237,33 @@ func (w writer) publish(ctx context.Context, db *gorm.DB, c claim, data string) 
 		if err != nil {
 			return err
 		}
+		if verify != nil {
+			if err := verify(tx); err != nil {
+				return err
+			}
+		}
+		var task *entity.Task
+		if plan.wiki != nil {
+			task, err = plan.wiki.verify(ctx, tx, c.scope, kb, job)
+			if err != nil {
+				return err
+			}
+		}
 		return w.swap(ctx, kb, old, next, func() error {
-			return updated(c.owned(tx).Updates(map[string]any{
-				"applied": c.revision, "published": data, "pending": "[]", "pending_revision": 0,
+			if err := recordWikiVersions(tx, c.scope, old, next, edit); err != nil {
+				return err
+			}
+			fields := map[string]any{
+				"applied": c.revision, "published": plan.data, "pending": "[]", "pending_revision": 0,
 				"claim_token": "", "claim_until": 0, "retry_at": 0,
-			}))
+			}
+			if plan.wiki != nil {
+				if err := plan.wiki.complete(tx, c.scope, task); err != nil {
+					return err
+				}
+				fields["wiki_state"] = plan.wiki.state
+			}
+			return updated(c.owned(tx).Updates(fields))
 		})
 	})
 }

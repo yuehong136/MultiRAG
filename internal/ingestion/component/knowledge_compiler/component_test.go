@@ -114,10 +114,19 @@ func (mockChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatRes
 }
 
 // proseChat returns generic, non-empty prose for the non-structure variants
-// (wiki/raptor/mindmap/datasetnav), which all just need a summary/outline text.
+// (wiki/tree/mindmap), which all just need a summary/outline text.
 type proseChat struct{}
 
 func (proseChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	if req.JSONMode && strings.Contains(req.UserPrompt, "Extract all knowledge") {
+		chunks := regexp.MustCompile(`\[CHUNK_ID ([^\]]+)\]\n`).FindAllStringSubmatch(req.UserPrompt, -1)
+		var ids []string
+		for _, m := range chunks {
+			ids = append(ids, m[1])
+		}
+		body, _ := json.Marshal(map[string]any{"concepts": []any{map[string]any{"term": "Corpus", "source_chunk_ids": ids}}})
+		return &common.ChatResponse{Content: string(body)}, nil
+	}
 	if req.JSONMode {
 		return &common.ChatResponse{Content: `{"ok":true}`}, nil
 	}
@@ -170,11 +179,30 @@ func installMockDeps(t *testing.T) {
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 }
 
+// Each fixture uses a saved template with a test ID equal to its kind.
+func newFixtureCompiler(t *testing.T, params map[string]any) (*KnowledgeCompilerComponent, error) {
+	t.Helper()
+	common.SetTemplateResolver(func(_ context.Context, _ *gorm.DB, _ string, selector common.Selector) ([]common.Template, error) {
+		kind := selector.TemplateID
+		variant, err := common.KindToVariant(kind)
+		if err != nil {
+			return nil, err
+		}
+		return []common.Template{{ID: kind, Kind: kind, Variant: variant}}, nil
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(nil) })
+	component, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", params)
+	if err != nil {
+		return nil, err
+	}
+	return component.(*KnowledgeCompilerComponent), nil
+}
+
 func TestKnowledgeCompiler_Structure_EndToEnd(t *testing.T) {
 	installMockDeps(t)
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "structure", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "structure", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -231,8 +259,8 @@ func TestKnowledgeCompiler_Structure_EndToEnd(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompiler_UnknownVariant(t *testing.T) {
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{"variant": "nope"})
+func TestKnowledgeCompiler_UnknownKind(t *testing.T) {
+	c, err := newFixtureCompiler(t, map[string]any{"compilation_template_id": "nope"})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
 	}
@@ -242,12 +270,12 @@ func TestKnowledgeCompiler_UnknownVariant(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompiler_Alias_Mindmap(t *testing.T) {
+func TestKnowledgeCompiler_MindmapTemplate(t *testing.T) {
 	installMockDeps(t)
 	// "mind_map" is the deprecated alias for "mindmap"; both resolve to the
 	// implemented mindmap variant and must run (not ErrUnknownVariant / stub).
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "mind_map", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "mind_map", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -271,11 +299,11 @@ func TestKnowledgeCompiler_Alias_Mindmap(t *testing.T) {
 // chunk list (upstream input chunks + compiled knowledge-unit chunks).
 func runVariant(t *testing.T, variant string, extra map[string]any) []map[string]any {
 	t.Helper()
-	params := map[string]any{"variant": variant, "llm_id": "llm1", "embedding_model": "emb1"}
+	params := map[string]any{"compilation_template_id": variant, "llm_id": "llm1", "embedding_model": "emb1"}
 	for k, v := range extra {
 		params[k] = v
 	}
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", params)
+	c, err := newFixtureCompiler(t, params)
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent(%s): %v", variant, err)
 	}
@@ -339,10 +367,10 @@ func TestKnowledgeCompiler_Wiki_EndToEnd(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompiler_Raptor_EndToEnd(t *testing.T) {
+func TestKnowledgeCompiler_Tree_EndToEnd(t *testing.T) {
 	installProseDeps(t)
-	// Psi builder (default): zero clustering dependency.
-	chunks := runVariant(t, "raptor", map[string]any{"extra": map[string]any{"clustering_method": "PSI"}})
+	// watershed (default percentile and ratio): zero external clustering dependency.
+	chunks := runVariant(t, "tree", nil)
 	foundRoot := false
 	for _, c := range chunks {
 		if kind, _ := c["kc_kind"].(string); kind == "root" {
@@ -350,29 +378,23 @@ func TestKnowledgeCompiler_Raptor_EndToEnd(t *testing.T) {
 		}
 	}
 	if !foundRoot {
-		t.Fatalf("raptor(PSI): no 'root' chunk; got %d chunks", len(chunks))
+		t.Fatalf("tree(default): no 'root' chunk; got %d chunks", len(chunks))
 	}
 
-	// AHC builder must also run (PCA + Ward).
-	chunksAHC := runVariant(t, "raptor", map[string]any{"extra": map[string]any{"clustering_method": "AHC"}})
-	if len(chunksAHC) == 0 {
-		t.Fatalf("raptor(AHC): produced no chunks")
+	// A higher cutoff (more, smaller clusters) must also run and still
+	// produce a well-formed tree (root present, chunks non-empty).
+	chunksCoarse := runVariant(t, "tree", map[string]any{"extra": map[string]any{"clustering_threshold": 0.5, "clustering_ratio": 1.0}})
+	if len(chunksCoarse) == 0 {
+		t.Fatalf("tree(clustering_threshold=0.5): produced no chunks")
 	}
-
-	// GMM backend (diagonal-GMM EM + BIC) is implemented and must run,
-	// producing a well-formed tree (root present, chunks non-empty).
-	chunksGMM := runVariant(t, "raptor", map[string]any{"extra": map[string]any{"clustering_method": "GMM"}})
-	if len(chunksGMM) == 0 {
-		t.Fatalf("raptor(GMM): produced no chunks")
-	}
-	foundRootGMM := false
-	for _, c := range chunksGMM {
+	foundRootCoarse := false
+	for _, c := range chunksCoarse {
 		if kind, _ := c["kc_kind"].(string); kind == "root" {
-			foundRootGMM = true
+			foundRootCoarse = true
 		}
 	}
-	if !foundRootGMM {
-		t.Fatalf("raptor(GMM): no 'root' chunk; got %d chunks", len(chunksGMM))
+	if !foundRootCoarse {
+		t.Fatalf("tree(clustering_threshold=0.5): no 'root' chunk; got %d chunks", len(chunksCoarse))
 	}
 }
 
@@ -396,17 +418,17 @@ func TestKnowledgeCompiler_Mindmap_EndToEnd(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompiler_Datasetnav_EndToEnd(t *testing.T) {
+func TestKnowledgeCompilerRejectsRetiredNavigationTemplate(t *testing.T) {
 	installProseDeps(t)
-	chunks := runVariant(t, "datasetnav", nil)
-	foundRoot := false
-	for _, c := range chunks {
-		if kind, _ := c["kc_kind"].(string); kind == "root" {
-			foundRoot = true
+	for _, kind := range []string{"datasetnav", "dataset_nav"} {
+		c, err := newFixtureCompiler(t, map[string]any{"compilation_template_id": kind})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !foundRoot {
-		t.Fatalf("datasetnav: no 'root' chunk; got %d chunks", len(chunks))
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": []any{map[string]any{"id": "c", "text": "summary"}}})
+		if !errors.Is(err, common.ErrUnknownVariant) || out != nil {
+			t.Fatalf("%s accepted: %v %v", kind, out, err)
+		}
 	}
 }
 
@@ -417,8 +439,8 @@ func TestKnowledgeCompiler_Datasetnav_EndToEnd(t *testing.T) {
 func TestKnowledgeCompiler_EmitsChunks(t *testing.T) {
 	installMockDeps(t)
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "structure", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "structure", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -466,18 +488,14 @@ func TestKnowledgeCompiler_EmitsChunks(t *testing.T) {
 	}
 }
 
-// TestKnowledgeCompiler_TemplateIDsAndProvenance verifies that
-// compilation_template_ids passed via the DSL params are stamped onto every
-// compiled chunk, and that structure entity rows carry source_chunk_ids
-// pointing back at their originating input chunks.
+// Each extraction records its own saved ID plus original source chunk IDs.
 func TestKnowledgeCompiler_TemplateIDsAndProvenance(t *testing.T) {
 	installMockDeps(t)
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant":                  "structure",
-		"llm_id":                   "llm1",
-		"embedding_model":          "emb1",
-		"compilation_template_ids": []any{"tpl-A", "tpl-B"},
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "structure",
+		"llm_id":                  "llm1",
+		"embedding_model":         "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -507,8 +525,8 @@ func TestKnowledgeCompiler_TemplateIDsAndProvenance(t *testing.T) {
 		case []string:
 			tidsCount = len(tids)
 		}
-		if tidsCount != 2 {
-			t.Fatalf("compiled chunk %v: compilation_template_ids = %v, want 2", cm["id"], cm["compilation_template_ids"])
+		if tidsCount != 1 || fmt.Sprint(cm["compilation_template_ids"]) != "[structure]" {
+			t.Fatalf("compiled chunk %v: compilation_template_ids = %v, want one", cm["id"], cm["compilation_template_ids"])
 		}
 		// Entity rows must carry source_chunk_ids.
 		if kg, _ := cm["knowledge_graph_kwd"].(string); kg == "entity" {
@@ -545,35 +563,11 @@ func (m constEmbedder) Encode(_ context.Context, texts []string) ([][]float32, e
 	return out, nil
 }
 
-// sinkRecorder is a ChunkedSink that tallies streamed products, used to assert
-// the flush policy actually emits incrementally instead of holding the full set.
-type sinkRecorder struct {
-	mu      sync.Mutex
-	total   int
-	batches int
-}
-
-func (s *sinkRecorder) Emit(_ context.Context, items []common.Product) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.total += len(items)
-	s.batches++
-	return nil
-}
-
-// TestKnowledgeCompiler_Raptor_DegenerateNoInfiniteLoop is a regression for the
-// High-1 bug: RAPTOR could recurse forever when a re-cluster returned a single
-// label covering all points. The default mockEmbedder emits non-negative
-// vectors, so under PSI (threshold=0) every pair has cosine >= 0 and the whole
-// corpus collapses into one cluster; with more than RecursionMinClusterSize
-// points the old code re-enqueued the identical work item at level+1 and hung.
-// This test uses 6 chunks and asserts the run terminates with a well-formed root.
-// (If the guard regresses, go test's timeout turns the hang into a failure.)
-func TestKnowledgeCompiler_Raptor_DegenerateNoInfiniteLoop(t *testing.T) {
+func TestKnowledgeCompiler_Tree_DegenerateNoInfiniteLoop(t *testing.T) {
 	installProseDeps(t)
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "raptor", "llm_id": "llm1", "embedding_model": "emb1",
-		"extra": map[string]any{"clustering_method": "PSI"},
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "tree", "llm_id": "llm1", "embedding_model": "emb1",
+		"extra": map[string]any{"clustering_threshold": 0.25, "clustering_ratio": 1.0},
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -606,7 +600,7 @@ func TestKnowledgeCompiler_Raptor_DegenerateNoInfiniteLoop(t *testing.T) {
 		}
 	}
 	if !foundRoot {
-		t.Fatalf("raptor(degenerate): no root chunk; got %d chunks", len(raw))
+		t.Fatalf("tree(degenerate): no root chunk; got %d chunks", len(raw))
 	}
 }
 
@@ -625,8 +619,8 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupDropsDuplicates(t *testing.T) {
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "wiki", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -683,8 +677,8 @@ func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "wiki", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -710,7 +704,7 @@ func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if cm["compile_kwd"] == "artifact_page" && cm["kc_kind"] == "page" && cm["slug_kwd"] == "entity/alpha" {
+		if cm["compile_kwd"] == "wiki_page" && cm["kc_kind"] == "page" && cm["slug_kwd"] == "entity/alpha" {
 			page = cm
 			break
 		}
@@ -727,66 +721,6 @@ func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
 	}
 }
 
-// TestKnowledgeCompiler_GuardrailFlushStreams is a regression for the Medium-1
-// bug: the flush policy used to run only AFTER the full result set was
-// materialised, so it could not cap peak memory. With the ProductSink, products
-// are emitted to the sink as they are produced; here a tiny MaxItems forces
-// streaming, and we assert the sink received every product while the returned
-// chunk list holds only the upstream inputs (the compiled units went to the sink).
-func TestKnowledgeCompiler_GuardrailFlushStreams(t *testing.T) {
-	installMockDeps(t)
-
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "structure", "llm_id": "llm1", "embedding_model": "emb1",
-	})
-	if err != nil {
-		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
-	}
-	// Override guardrails to a tiny cap with the flush policy. (Guardrails are
-	// not yet DSL-configurable; set directly on the exported Param.)
-	kc, ok := c.(*KnowledgeCompilerComponent)
-	if !ok {
-		t.Fatalf("component is not *KnowledgeCompilerComponent: %T", c)
-	}
-	kc.Param.Guardrails = common.CapacityGuardrails{
-		MaxItems: 2, OnExceed: common.ExceedFlush,
-	}
-
-	sink := &sinkRecorder{}
-	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"chunks": []any{
-			map[string]any{"id": "c1", "text": "Alpha is a Beta"},
-			map[string]any{"id": "c2", "text": "Beta related to Gamma"},
-		},
-		"doc_id":        "d1",
-		"tenant_id":     "t1",
-		"parser_config": graphParserConfig(),
-		"sink":          sink,
-	})
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-
-	sink.mu.Lock()
-	emitted, batches := sink.total, sink.batches
-	sink.mu.Unlock()
-	if batches == 0 || emitted == 0 {
-		t.Fatalf("flush policy did not stream products to sink (batches=%d emitted=%d)", batches, emitted)
-	}
-	// The 6 compiled structure units were streamed to the sink; the returned
-	// chunk list must therefore hold only the 2 upstream inputs.
-	raw, ok := out["chunks"].([]any)
-	if !ok {
-		t.Fatalf("chunks = %T", out["chunks"])
-	}
-	if len(raw) != 2 {
-		t.Fatalf("after flush, returned chunks = %d, want 2 (upstream only; compiled streamed to sink)", len(raw))
-	}
-}
-
-// fakeHistoricalKNN records the datasetID it was queried with and optionally
-// returns a hit for every lookup, so a test can assert both the scope of the
-// KNN query and that near-duplicate products are dropped.
 type fakeHistoricalKNN struct {
 	mu     sync.Mutex
 	lastDS string
@@ -820,8 +754,8 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupScopedByDataset(t *testing.T) {
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "wiki", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "wiki", "llm_id": "llm1", "embedding_model": "emb1",
 		"enable_historical_dedup": true,
 	})
 	if err != nil {
@@ -856,147 +790,6 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupScopedByDataset(t *testing.T) {
 			if _, has := cm["compile_kwd"]; has {
 				t.Fatalf("wiki historical dedup failed: a compiled chunk survived despite a matching historical hit: %v", cm)
 			}
-		}
-	}
-}
-
-// fakeDatasetnavLock records the key it was asked to acquire, so a test can
-// assert the datasetnav rebuild lock is scoped to the dataset, not the document.
-type fakeDatasetnavLock struct {
-	mu      sync.Mutex
-	lastKey string
-}
-
-func (f *fakeDatasetnavLock) Acquire(_ context.Context, key string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.lastKey = key
-	return true, nil
-}
-func (f *fakeDatasetnavLock) Release(_ context.Context, _ string) error { return nil }
-
-// TestKnowledgeCompiler_Datasetnav_LockKeyedByDataset is a regression for the
-// Medium bug: the distributed rebuild lock used to be keyed by doc_id, so two
-// runs against the same dataset (with different per-document doc_id values)
-// took different locks and could interleave. This test supplies both doc_id
-// ("d1") and dataset_id ("ds1") and asserts the lock key uses the dataset.
-func TestKnowledgeCompiler_Datasetnav_LockKeyedByDataset(t *testing.T) {
-	lk := &fakeDatasetnavLock{}
-	common.SetDepsResolver(func(_ context.Context, _ *gorm.DB, tenantID, llmID, embeddingModel string) (common.Deps, error) {
-		return common.Deps{
-			Chat:     proseChat{},
-			Embed:    mockEmbedder{dim: 8},
-			TenantID: tenantID,
-			Redis:    lk,
-		}, nil
-	})
-	t.Cleanup(func() { common.SetDepsResolver(nil) })
-
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "datasetnav", "llm_id": "llm1", "embedding_model": "emb1",
-	})
-	if err != nil {
-		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
-	}
-	if _, err := c.Invoke(context.Background(), nil, map[string]any{
-		"chunks": []any{
-			map[string]any{"id": "c1", "text": "The quick brown fox jumps over the lazy dog near the river bank."},
-			map[string]any{"id": "c2", "text": "A red fox and a lazy dog rest beside a calm river at dawn."},
-		},
-		"doc_id":     "d1",
-		"dataset_id": "ds1",
-		"tenant_id":  "t1",
-	}); err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	lk.mu.Lock()
-	key := lk.lastKey
-	lk.mu.Unlock()
-	want := "datasetnav:t1:ds1"
-	if key != want {
-		t.Fatalf("datasetnav lock key = %q, want %q (lock must be scoped to the dataset, not the document)", key, want)
-	}
-}
-
-// recordingNavChat echoes each nav-group summary back verbatim (so the child
-// summaries are identifiable) and records the root-synthesis user prompt so a
-// test can assert which child summaries reached the root overview.
-type recordingNavChat struct {
-	mu         sync.Mutex
-	rootPrompt string
-}
-
-func (r *recordingNavChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
-	if strings.HasPrefix(req.UserPrompt, "Compose a navigation overview") {
-		r.mu.Lock()
-		r.rootPrompt = req.UserPrompt
-		r.mu.Unlock()
-		return &common.ChatResponse{Content: "root overview"}, nil
-	}
-	// Nav-group summary: echo the group text so the marker survives into the
-	// root prompt when the root is built from all child summaries.
-	return &common.ChatResponse{Content: strings.TrimSpace(req.UserPrompt)}, nil
-}
-
-// TestKnowledgeCompiler_Datasetnav_RootIncludesFlushedSummaries is a regression
-// for the Medium bug: the root overview used to be built from sink.Products()
-// (the not-yet-flushed buffer), so under OnExceed=flush any nav nodes already
-// emitted and cleared no longer contributed to the root, making the dataset
-// root incomplete precisely in the large-result case where streaming applies.
-// Here nav_radius > 1 forces each chunk into its own nav node, a MaxItems=1
-// flush cap drains earlier nodes from the sink before the root is built, and we
-// assert every child marker still appears in the recorded root-synthesis prompt.
-func TestKnowledgeCompiler_Datasetnav_RootIncludesFlushedSummaries(t *testing.T) {
-	chat := &recordingNavChat{}
-	common.SetDepsResolver(func(_ context.Context, _ *gorm.DB, tenantID, llmID, embeddingModel string) (common.Deps, error) {
-		return common.Deps{
-			Chat:     chat,
-			Embed:    mockEmbedder{dim: 8},
-			TenantID: tenantID,
-		}, nil
-	})
-	t.Cleanup(func() { common.SetDepsResolver(nil) })
-
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "datasetnav", "llm_id": "llm1", "embedding_model": "emb1",
-		// nav_radius > 1 guarantees no two chunks group together (cosine <= 1),
-		// so each chunk becomes its own nav node.
-		"extra": map[string]any{"nav_radius": 1.1},
-	})
-	if err != nil {
-		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
-	}
-	kc, ok := c.(*KnowledgeCompilerComponent)
-	if !ok {
-		t.Fatalf("component is not *KnowledgeCompilerComponent: %T", c)
-	}
-	// Tiny cap + flush so earlier nav nodes are emitted and cleared from the
-	// sink buffer before the root synthesis runs.
-	kc.Param.Guardrails = common.CapacityGuardrails{MaxItems: 1, OnExceed: common.ExceedFlush}
-
-	markers := []string{"NAVMARKA", "NAVMARKB", "NAVMARKC", "NAVMARKD", "NAVMARKE"}
-	chunks := make([]any, len(markers))
-	for i, m := range markers {
-		chunks[i] = map[string]any{"id": m, "text": m + " unique section body text"}
-	}
-	if _, err := c.Invoke(context.Background(), nil, map[string]any{
-		"chunks":    chunks,
-		"doc_id":    "d1",
-		"tenant_id": "t1",
-		"sink":      &sinkRecorder{},
-	}); err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-
-	chat.mu.Lock()
-	root := chat.rootPrompt
-	chat.mu.Unlock()
-	if root == "" {
-		t.Fatalf("root synthesis prompt was never recorded (root node not built)")
-	}
-	for _, m := range markers {
-		if !strings.Contains(root, m) {
-			t.Fatalf("root overview is missing flushed child summary %q; the root must be built from ALL child summaries, not just the not-yet-flushed sink buffer.\nroot prompt:\n%s", m, root)
 		}
 	}
 }
@@ -1075,8 +868,8 @@ func TestKnowledgeCompiler_Structure_FencedJSONNotDropped(t *testing.T) {
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "structure", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "structure", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -1114,8 +907,8 @@ func TestKnowledgeCompiler_Structure_MalformedJSONFailsLoud(t *testing.T) {
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "structure", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "structure", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -1139,8 +932,8 @@ func TestKnowledgeCompiler_Structure_MalformedJSONFailsLoud(t *testing.T) {
 func TestKnowledgeCompiler_PassThroughEnvelope(t *testing.T) {
 	installMockDeps(t)
 
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant": "structure", "llm_id": "llm1", "embedding_model": "emb1",
+	c, err := newFixtureCompiler(t, map[string]any{
+		"compilation_template_id": "structure", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -1173,31 +966,25 @@ func TestKnowledgeCompiler_PassThroughEnvelope(t *testing.T) {
 	}
 }
 
-// groupResolverStub maps every requested group id to a fixed pair of template
-// ids, standing in for the production DB-backed group service.
-func groupResolverStub(_ context.Context, _ *gorm.DB, _ string, groupIDs []string) ([]common.Template, error) {
-	var out []common.Template
-	for _, g := range groupIDs {
-		out = append(out, common.Template{ID: "tpl-" + g + "-a", Variant: common.VariantStructure}, common.Template{ID: "tpl-" + g + "-b", Variant: common.VariantStructure})
+func templateResolverStub(_ context.Context, _ *gorm.DB, _ string, selector common.Selector) ([]common.Template, error) {
+	if selector.GroupID != "grp1" {
+		return nil, errors.New("wrong group")
 	}
-	return out, nil
+	return []common.Template{
+		{ID: "tpl-grp1-a", Kind: "list", Variant: common.VariantStructure},
+		{ID: "tpl-grp1-b", Kind: "list", Variant: common.VariantStructure},
+	}, nil
 }
 
-// TestKnowledgeCompiler_GroupIDsResolvedToTemplateIDs is a regression for the
-// open question: compilation_template_group_ids were parsed into Param.GroupIDs
-// but never resolved or stamped, so group-only configs silently missed
-// compilation_template_ids. The component now resolves groups via the installed
-// GroupResolver and merges them into the stamped template-id list.
 func TestKnowledgeCompiler_GroupIDsResolvedToTemplateIDs(t *testing.T) {
 	installMockDeps(t)
-	common.SetGroupResolver(groupResolverStub)
-	t.Cleanup(func() { common.SetGroupResolver(nil) })
+	common.SetTemplateResolver(templateResolverStub)
+	t.Cleanup(func() { common.SetTemplateResolver(nil) })
 
 	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant":                        "structure",
-		"llm_id":                         "llm1",
-		"embedding_model":                "emb1",
-		"compilation_template_group_ids": []any{"grp1"},
+		"llm_id":                        "llm1",
+		"embedding_model":               "emb1",
+		"compilation_template_group_id": "grp1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -1212,6 +999,7 @@ func TestKnowledgeCompiler_GroupIDsResolvedToTemplateIDs(t *testing.T) {
 	}
 	want := map[string]bool{"tpl-grp1-a": true, "tpl-grp1-b": true}
 	checked := 0
+	produced := map[string]bool{}
 	for _, r := range out["chunks"].([]any) {
 		cm := r.(map[string]any)
 		// No parser_config is supplied, so InferType returns "list" and the
@@ -1229,28 +1017,28 @@ func TestKnowledgeCompiler_GroupIDsResolvedToTemplateIDs(t *testing.T) {
 		case []string:
 			got = v
 		}
-		if len(got) != 2 || !want[got[0]] || !want[got[1]] {
+		if len(got) != 1 || !want[got[0]] || cm["compilation_template_kind_kwd"] != "list" {
 			t.Fatalf("compiled chunk %v: compilation_template_ids = %v, want %v (group ids must resolve to template ids)", cm["id"], got, want)
 		}
+		produced[got[0]] = true
 	}
-	if checked == 0 {
+	if checked == 0 || len(produced) != 2 {
 		t.Fatalf("no compiled chunks inspected (compile_kwd=list expected); assertion was vacuous")
 	}
 }
 
 // TestKnowledgeCompiler_GroupIDsWithoutResolverFailsLoud is the companion
-// regression: a group-only config with no GroupResolver installed must fail
+// regression: a group-only config with no TemplateResolver installed must fail
 // loudly (surfacing the misconfiguration) rather than silently emitting rows
 // that miss compilation_template_ids.
 func TestKnowledgeCompiler_GroupIDsWithoutResolverFailsLoud(t *testing.T) {
 	installMockDeps(t)
-	common.SetGroupResolver(nil) // ensure no resolver is installed
+	common.SetTemplateResolver(nil) // ensure no resolver is installed
 
 	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{
-		"variant":                        "structure",
-		"llm_id":                         "llm1",
-		"embedding_model":                "emb1",
-		"compilation_template_group_ids": []any{"grp1"},
+		"llm_id":                        "llm1",
+		"embedding_model":               "emb1",
+		"compilation_template_group_id": "grp1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -1261,10 +1049,10 @@ func TestKnowledgeCompiler_GroupIDsWithoutResolverFailsLoud(t *testing.T) {
 		"tenant_id": "t1",
 	})
 	if err == nil {
-		t.Fatalf("Invoke succeeded with group ids but no GroupResolver; it must fail loudly instead of dropping compilation_template_ids")
+		t.Fatalf("Invoke succeeded with group ids but no TemplateResolver; it must fail loudly instead of dropping compilation_template_ids")
 	}
-	if !strings.Contains(err.Error(), "GroupResolver") {
-		t.Fatalf("error %q does not mention GroupResolver", err.Error())
+	if !strings.Contains(err.Error(), "TemplateResolver") {
+		t.Fatalf("error %q does not mention TemplateResolver", err.Error())
 	}
 }
 
@@ -1284,18 +1072,17 @@ func TestCompilerScopedGroups(t *testing.T) {
 	}
 	ctx := common.WithScope(t.Context(), scope)
 	var calls []string
-	common.SetGroupResolver(func(ctx context.Context, tx *gorm.DB, tenant string, groupIDs []string) ([]common.Template, error) {
-		if tx != db || tenant != "tenant" || !slices.Equal(groupIDs, []string{"g", "h"}) {
+	common.SetTemplateResolver(func(ctx context.Context, tx *gorm.DB, tenant string, selector common.Selector) ([]common.Template, error) {
+		if tx != db || tenant != "tenant" || selector.GroupID != "g" {
 			t.Fatal("untrusted group lookup")
 		}
 		cfg := graphParserConfig()
 		cfg["llm_id"] = "template-model"
 		return []common.Template{
-			{ID: "a", Variant: common.VariantStructure, ParserConfig: cfg},
-			{ID: "wiki", Variant: common.VariantWiki},
-			{ID: "b", Variant: common.VariantMindmap},
-			{ID: "b", Variant: common.VariantMindmap},
-			{ID: "c", Variant: common.VariantMindmap},
+			{ID: "a", Kind: "knowledge_graph", Variant: common.VariantStructure, ParserConfig: cfg},
+			{ID: "wiki", Kind: "wiki", Variant: common.VariantWiki},
+			{ID: "b", Kind: "mind_map", Variant: common.VariantMindmap},
+			{ID: "c", Kind: "mind_map", Variant: common.VariantMindmap},
 		}, nil
 	})
 	common.SetDepsResolver(func(ctx context.Context, tx *gorm.DB, tenant, model, embed string) (common.Deps, error) {
@@ -1315,8 +1102,8 @@ func TestCompilerScopedGroups(t *testing.T) {
 		}
 		return common.Deps{Chat: chat, Embed: mockEmbedder{dim: 8}}, nil
 	})
-	t.Cleanup(func() { common.SetGroupResolver(nil); common.SetDepsResolver(nil) })
-	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"llm_id": "node", "compilation_template_group_ids": []any{"g", "h"}})
+	t.Cleanup(func() { common.SetTemplateResolver(nil); common.SetDepsResolver(nil) })
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"llm_id": "node", "compilation_template_group_id": "g"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1401,13 +1188,15 @@ func TestCompilerAuthorizationPrecedesModels(t *testing.T) {
 	db := &gorm.DB{}
 	denied := errors.New("denied")
 	calls := 0
-	common.SetGroupResolver(func(context.Context, *gorm.DB, string, []string) ([]common.Template, error) { return nil, denied })
+	common.SetTemplateResolver(func(context.Context, *gorm.DB, string, common.Selector) ([]common.Template, error) {
+		return nil, denied
+	})
 	common.SetDepsResolver(func(context.Context, *gorm.DB, string, string, string) (common.Deps, error) {
 		calls++
 		return common.Deps{}, nil
 	})
-	t.Cleanup(func() { common.SetGroupResolver(nil); common.SetDepsResolver(nil) })
-	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"compilation_template_group_ids": "missing"})
+	t.Cleanup(func() { common.SetTemplateResolver(nil); common.SetDepsResolver(nil) })
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"compilation_template_group_id": "missing"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1458,8 +1247,8 @@ func TestCompilerRejectsIncompleteEmbeddings(t *testing.T) {
 		return common.Deps{Chat: proseChat{}, Embed: missingEmbedding{}}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
-	for _, variant := range []string{"mindmap", "raptor"} {
-		c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{"variant": variant})
+	for _, variant := range []string{"mindmap", "tree"} {
+		c, err := newFixtureCompiler(t, map[string]any{"compilation_template_id": variant})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1470,41 +1259,14 @@ func TestCompilerRejectsIncompleteEmbeddings(t *testing.T) {
 	}
 }
 
-func TestCompilerDirectNavigationSeparatesDocumentRows(t *testing.T) {
-	installProseDeps(t)
-	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{"variant": "datasetnav"})
-	if err != nil {
-		t.Fatal(err)
+func TestKnowledgeCompilerVectorInput(t *testing.T) {
+	input := map[string]any{"doc_id": "doc", "chunks": []any{map[string]any{"id": "external", "text": "active", "q_2_vec": []float64{0.2, 0.8}}, map[string]any{"text": "skip", "available_int": 0, "q_1_vec": []float32{1}}}}
+	got, err := buildInputs(input, common.Param{Variant: common.VariantTree}, true)
+	if err != nil || len(got.Chunks) != 1 || len(got.Chunks[0].Vector) != 2 || got.Chunks[0].ID == "external" {
+		t.Fatal(got, err)
 	}
-	seen := map[string]string{}
-	for _, doc := range []string{"doc-a", "doc-b", "doc-a"} {
-		clusters := 0
-		sources := []any{map[string]any{"id": "forged", "text": "shared topic"}}
-		ids := map[string]bool{}
-		var parents []string
-		scope := common.Scope{TenantID: "tenant", DatasetID: "dataset", DocID: doc, Record: func(row map[string]any) error {
-			id, _ := row["id"].(string)
-			if id == "" || ids[id] || row["doc_id"] != doc || (seen[id] != "" && seen[id] != doc) {
-				t.Fatal("row identity escaped its document", id, seen[id], doc)
-			}
-			if row["kc_kind"] == "nav_cluster" {
-				clusters++
-			}
-			if parent, ok := row["parent_kwd"].(string); ok && parent != "" {
-				parents = append(parents, parent)
-			}
-			ids[id] = true
-			seen[id] = doc
-			return nil
-		}}
-		if _, err := c.Invoke(common.WithScope(t.Context(), scope), &gorm.DB{}, map[string]any{"chunks": sources}); err != nil {
-			t.Fatal(err)
-		}
-		if clusters != 1 || len(parents) != 1 || !ids[parents[0]] {
-			t.Fatal("navigation source lost its parent", clusters, parents)
-		}
-	}
-	if len(seen) != 6 {
-		t.Fatalf("repeat was not stable: %d distinct products", len(seen))
+	input["chunks"].([]any)[0].(map[string]any)["q_1_vec"] = []float32{1}
+	if _, err := buildInputs(input, common.Param{Variant: common.VariantTree}, true); err == nil {
+		t.Fatal("untrusted mixed embedding models")
 	}
 }

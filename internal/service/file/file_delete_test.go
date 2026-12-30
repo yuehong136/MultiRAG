@@ -5,7 +5,8 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	docsvc "multirag/internal/service/document"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/docindex"
@@ -39,12 +40,12 @@ func TestFileDeleteRetiresLinkedDocuments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(root, location, []byte("xyz")); err != nil {
+	if err := f.Store.Put(t.Context(), root, location, []byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
 	index := &docindex.Index{Datasets: map[string]bool{kb: true}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{kb: "multirag_" + owner}, FailDelete: true}
 	svc := NewFileService()
-	svc.documentService = docsvc.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch)
+	svc.documentService = docsvc.NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, serverconfig.EngineElasticsearch)
 	check := func(want int) {
 		t.Helper()
 		var files, links, docs, tasks, count, tokens, chunks int
@@ -63,7 +64,7 @@ func TestFileDeleteRetiresLinkedDocuments(t *testing.T) {
 		t.Fatal(msg)
 	}
 	check(0)
-	if exists, err := f.Store.ObjectExistsContext(t.Context(), root, location); err != nil || exists {
+	if exists, err := f.Store.ObjectExists(t.Context(), root, location); err != nil || exists {
 		t.Fatalf("source removal: %v %v", exists, err)
 	}
 }

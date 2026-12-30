@@ -251,15 +251,11 @@ func datasetListItemToMap(kb *entity.KnowledgebaseListItem) map[string]interface
 		"nickname":        kb.Nickname,
 	}
 
-	if kb.Avatar != nil {
-		item["avatar"] = *kb.Avatar
-	}
-	if kb.Language != nil {
-		item["language"] = *kb.Language
-	}
-	if kb.Description != nil {
-		item["description"] = *kb.Description
-	}
+	item["avatar"] = kb.Avatar
+	item["description"] = kb.Description
+	item["language"] = kb.Language
+	item["parser_config"] = kb.ParserConfig
+	item["pagerank"] = kb.Pagerank
 	if kb.TenantAvatar != nil {
 		item["tenant_avatar"] = *kb.TenantAvatar
 	}
@@ -319,11 +315,11 @@ func datasetToMap(kb *entity.Knowledgebase) map[string]interface{} {
 	if kb.MindmapTaskFinishAt != nil {
 		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
 	}
-	if kb.ArtifactTaskID != nil {
-		item["artifact_task_id"] = *kb.ArtifactTaskID
+	if kb.WikiTaskID != nil {
+		item["wiki_task_id"] = *kb.WikiTaskID
 	}
-	if kb.ArtifactTaskFinishAt != nil {
-		item["artifact_task_finish_at"] = kb.ArtifactTaskFinishAt.Format("2006-01-02 15:04:05")
+	if kb.WikiTaskFinishAt != nil {
+		item["wiki_task_finish_at"] = kb.WikiTaskFinishAt.Format("2006-01-02 15:04:05")
 	}
 	if kb.SkillTaskID != nil {
 		item["skill_task_id"] = *kb.SkillTaskID

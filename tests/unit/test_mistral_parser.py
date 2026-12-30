@@ -222,7 +222,7 @@ def test_early_cancellation_and_timeout(server: Endpoint, pdf: bytes, monkeypatc
         assert kwargs["timeout"] == 4
         raise requests.Timeout("SECRET")
 
-    monkeypatch.setattr(requests, "request", timeout)
+    monkeypatch.setattr(requests.Session, "request", staticmethod(timeout))
     with pytest.raises(RuntimeError, match=r"^Mistral OCR recognition failed$"):
         server.parser(timeout=4).parse_pdf("x", pdf)
 
@@ -286,7 +286,7 @@ def test_models_probe_caps_timeout(server: Endpoint, monkeypatch: pytest.MonkeyP
         calls.append((method, url, kwargs["timeout"], kwargs["allow_redirects"]))
         raise requests.Timeout("SECRET")
 
-    monkeypatch.setattr(requests, "request", timeout)
+    monkeypatch.setattr(requests.Session, "request", staticmethod(timeout))
     ok, message = server.parser(timeout=configured).check_installation()
     assert not ok and "SECRET" not in message
     assert calls == [("GET", server.base + "/models", expected, False)]

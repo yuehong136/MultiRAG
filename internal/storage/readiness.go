@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -13,6 +14,9 @@ func Readiness(ctx context.Context) error {
 }
 
 func readinessFor(ctx context.Context, store Storage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	switch s := store.(type) {
 	case *GCSStorage:
 		if s == nil || s.client == nil {
@@ -21,9 +25,12 @@ func readinessFor(ctx context.Context, store Storage) error {
 		_, err := s.client.Bucket(s.config.Bucket).Attrs(ctx)
 		return err
 	case *MemoryStorage:
+		if s == nil {
+			return fmt.Errorf("storage is not initialized")
+		}
 		return nil
 	case *MinioStorage:
-		if s.client == nil {
+		if s == nil || s.client == nil {
 			return fmt.Errorf("storage is not initialized")
 		}
 		if s.bucket != "" {
@@ -39,21 +46,19 @@ func readinessFor(ctx context.Context, store Storage) error {
 		_, err := s.client.ListBuckets(ctx)
 		return err
 	case *S3Storage:
-		bucket := s.bucket
-		if bucket == "" && s.config != nil {
-			bucket = s.config.Bucket
-		}
-		if s.client == nil {
+		if s == nil || s.client == nil {
 			return fmt.Errorf("storage is not initialized")
 		}
-		if bucket != "" {
-			_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
+		// A bucket-scoped probe does not need account-wide listing rights.
+		once := func(o *s3.Options) { o.RetryMaxAttempts = 1 }
+		if s.config.Bucket != "" {
+			_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.config.Bucket)}, once)
 			return err
 		}
-		_, err := s.client.ListBuckets(ctx, &s3.ListBucketsInput{})
+		_, err := s.client.ListBuckets(ctx, &s3.ListBucketsInput{}, once)
 		return err
 	case *OSSStorage:
-		if s.client == nil {
+		if s == nil || s.client == nil {
 			return fmt.Errorf("storage is not initialized")
 		}
 		if s.bucket != "" {

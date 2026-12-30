@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"multirag/internal/storage"
 
@@ -95,19 +96,6 @@ func (images chunkImages) collect(chunk map[string]any, kbID string) error {
 	return nil
 }
 
-func imageExists(ctx context.Context, store storage.Storage, kbID, id string) (bool, error) {
-	switch backend := store.(type) {
-	case interface {
-		ObjectExistsContext(context.Context, string, string) (bool, error)
-	}:
-		return backend.ObjectExistsContext(ctx, kbID, id)
-	case *storage.MemoryStorage:
-		return backend.ObjExist(kbID, id), nil
-	default:
-		return false, errors.New("object existence check unavailable")
-	}
-}
-
 // The caller holds the document lock. Track only newly written keys, including
 // an observed successful write whose acknowledgement was lost.
 func (image chunkImage) store(ctx context.Context, store storage.Storage, kbID, id string) (bool, error) {
@@ -115,7 +103,7 @@ func (image chunkImage) store(ctx context.Context, store storage.Storage, kbID, 
 		return false, err
 	}
 	defer imageUploads.Release(1)
-	exists, err := imageExists(ctx, store, kbID, id)
+	exists, err := store.ObjectExists(ctx, kbID, id)
 	if err != nil {
 		return false, err
 	}
@@ -130,7 +118,7 @@ func (image chunkImage) store(ctx context.Context, store storage.Storage, kbID, 
 		if len(data) == 0 {
 			return false, nil
 		}
-		old, err := store.Get(kbID, id)
+		old, err := store.Get(ctx, kbID, id)
 		if err != nil {
 			return false, err
 		}
@@ -142,12 +130,19 @@ func (image chunkImage) store(ctx context.Context, store storage.Storage, kbID, 
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	writeErr := store.Put(kbID, id, data)
-	saved, readErr := store.Get(kbID, id)
+	writeErr := store.Put(ctx, kbID, id, data)
+	// A canceled write may have reached the server before the acknowledgement.
+	verify := ctx
+	if writeErr != nil || ctx.Err() != nil {
+		var cancel context.CancelFunc
+		verify, cancel = context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+	}
+	saved, readErr := store.Get(verify, kbID, id)
 	if readErr != nil || !bytes.Equal(saved, data) {
 		return writeErr == nil, errors.Join(writeErr, readErr, fmt.Errorf("chunk %s image write not verified", id))
 	}
-	return true, writeErr
+	return true, errors.Join(writeErr, ctx.Err())
 }
 
 func (images chunkImages) upload(ctx context.Context, store storage.Storage, kbID string, chunks []map[string]any, index func() error) (err error) {
@@ -159,9 +154,11 @@ func (images chunkImages) upload(ctx context.Context, store storage.Storage, kbI
 	}
 	var created []string
 	defer func() {
-		if err != nil {
+		if err != nil && len(created) > 0 {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
 			for _, id := range created {
-				err = errors.Join(err, store.Remove(kbID, id))
+				err = errors.Join(err, store.Remove(cleanup, kbID, id))
 			}
 		}
 	}()

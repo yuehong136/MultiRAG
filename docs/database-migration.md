@@ -71,6 +71,18 @@ HAVING count(*) > 1;
 有结果时，先由业务负责人核对各库引用，确认并逐一改名。迁移报告冲突组数后停止，
 不会自动重命名或删除记录。退回上一版本只移除唯一索引，不会撤销业务改名。
 
+升级到 [`1af397d0be25`](../configs/alembic/versions/flatten_dataset_settings.py) 前，先完成或取消旧 Wiki 任务，暂停配置写入与解析任务，备份知识库和文档的 `parser_config`。可在备份副本上统计影响范围。
+
+```sql
+SELECT 'knowledgebases' AS source, count(*) FROM usr_ai.t_ai_knowledgebases
+WHERE parser_config ? 'ext' OR (parser_config->'raptor') ? 'ext'
+UNION ALL
+SELECT 'documents', count(*) FROM usr_ai.t_ai_documents
+WHERE parser_config ? 'ext' OR (parser_config->'raptor') ? 'ext';
+```
+
+迁移沿用升级前实际生效的值。编译组以显式选择为准，空列表也生效。RAPTOR 的建树方式、聚类方法和两项 PSI 参数取旧执行器使用的值，覆盖建库时填充的默认值。迁移只提升这五个字段，插件的其他数据原样保留，不参与配置解析。升级后，Web、API 和解析进程需共同切换到直接字段。读回一份知识库和一份文档快照核对设置，再恢复写入。回退迁移会把 PSI 参数放回旧执行器读取的位置。要精确还原原始 JSON，使用升级前备份。
+
 先确认源版本、目标版本、数据库主机/库名/角色、当前 schema、实际存储后端和所有写入者，
 记录脱敏结果。不要打印数据库 URL、密码、API key 或密钥。
 
@@ -338,3 +350,85 @@ schema 准备后，按 [服务与运行](development.md#服务与运行) 在隔�
 对应源代码/镜像与一致性备份的恢复组合，才可以据此安排回退；新版本已接受写入时，
 还需确定增量数据处理和可接受的数据丢失范围。本文未执行生产迁移，也未证明任何
 现有生产备份可恢复。
+
+
+## 升级文档管线的知识编译节点
+
+升级后，一个 `Compiler` 节点选择一个来源。`compilation_template_group_id` 运行一个有序模板组，`compilation_template_id` 运行租户内的一个模板，`builtin_compiler_id` 引用内置模板。文档或知识库顶层的默认模板组配置仍允许多选。历史结果的模板 ID 列表继续用来追溯来源。
+
+在隔离副本中先演练。为每个租户显式提供 `MULTIRAG_COMPILER_MIGRATION_DSN`，用密钥管理工具注入 PostgreSQL 连接串，避免写入命令历史。默认使用 `usr_ai`。仅当独立安装将全部表放在 `public` 时才显式传入 `--schema public`。脚本不会借用应用配置。
+
+```bash
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT"
+```
+
+默认命令只读。核对 `target`、各表行数以及 `changes`、`blocked`、`retained`。记录标识取数据库中原始 ID 的 JSON 字符串的 SHA-256 前 16 位。工具只处理能确认归属、类型和唯一组的编译节点及其图层、数据集和文档覆盖。重复的同一组按原有语义去重。多个不同组、无效值、找不到的组、图层冲突或未完成任务都会阻断该租户的整次写入。请在编辑器中重新选择，必要时先创建包含所需模板的新组。公共目录和历史版本保留原文。重新使用历史管线时，先修正选择并另存一个版本。
+
+先备份数据库，停止编辑、摄取和发布写入，确认相关任务已结束并处理完 Redis 中尚未保存的编辑副本。脚本不会更改 Redis、消息队列或历史记录。停写后重新盘点，把这次的 `digest` 作为 `PLAN_DIGEST`。在仓库外建立仅当前账户可读写的备份目录，`BACKUP` 必须是里面尚不存在的文件。备份含完整原始配置，按敏感资料保管。
+
+```bash
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --apply "$PLAN_DIGEST" --backup "$BACKUP"
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT"
+```
+
+脚本重新锁定并核对版本，在同一事务中更新，提交前将可回退的原始值写入权限为 `0600` 的文件。提交后另开连接逐行验证。保留输出的 `rollback_digest`，确认新一轮盘点没有待写入条目。在新版本 Web 中打开管线，核对分组和模型，在隔离环境执行真实文件后再恢复生产写入。
+
+如需回退，保持停写，先核实当前版本和备份来自同一数据库、模式及租户，按下列命令恢复原配置。表的版本时间会更新。任何新修改都会阻断覆盖。若提交后独立验证失败，先对照原始备份与实际数据库，避免直接重跑。完成核对后切回相匹配的服务端与 Web 版本。
+
+```bash
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --rollback "$ROLLBACK_DIGEST" --backup "$BACKUP"
+```
+
+## 升级 RAPTOR 摘要设置
+
+升级前先在隔离副本演练。通过密钥管理工具单独注入 PostgreSQL 连接串 `MULTIRAG_RAPTOR_MIGRATION_DSN`，
+逐个租户核对数据库、模式、检查行数和阻断项。默认模式为 `usr_ai`，独立部署在 `public` 时传入
+`--schema public`。脚本不读取应用连接配置。第一次运行只读。
+
+```bash
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT"
+```
+
+脚本检查知识库、文档和编译模板组。知识库和文档中，只有离线脚本会提取
+`parser_config.raptor.ext.clustering_threshold` 到同名平铺字段，保留显式的 0，并将
+0–511 的整数 `max_token` 提到 512。预览时核对这些记录，预算提高可能增加模型用量。
+空 `ext` 或两处阈值相同可以删除旧容器。两处值不一致、`ext` 中还有其他配置、
+负数、非整数和已退役算法参数会阻止写入。线上请求与 Web 表单只使用现行字段。
+
+树模板只自动替换能准确表达的分组设置。
+原有 `tree_order` 为 2、4、5、10 时，`clustering_threshold` 分别为 0.5、0.25、0.2、0.1，
+`clustering_ratio` 为 1。其他模板和用户提示词原样保留。聚类算法和摘要格式已更新，
+升级参数不保证重建后产生相同的分组和文本。
+
+`blocked` 非空会阻止整个租户写入。记录用其原始 ID 对应 JSON 字符串的 SHA-256 前 16 位表示。
+若有未完成摄取或摘要任务，先等待结束或取消并核实。
+若出现旧算法、旧阈值、无法准确换算的树阶数、新旧字段混用、无效的提示词或摘要长度，
+保留原始配置，先由管理员逐条确认分位数、比例、提示词和 512–2048 个令牌的摘要预算，
+在隔离副本形成新的配置并单独审核。旧算法的阈值没有通用换算公式，不能直接改名。
+部署和重建前须核对修订后的完整配置并重新盘点。
+
+先备份数据库，停止编辑、摄取、任务派发和发布，确认没有待写入数据。重新运行只读盘点，
+保存 `digest` 到 `PLAN_DIGEST`。在仓库外新建权限为 `0700` 的目录，
+将 `BACKUP` 指向目录内尚不存在的文件。备份含原始配置，按敏感数据保管。
+
+```bash
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --apply "$PLAN_DIGEST" --backup "$BACKUP"
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT"
+```
+
+工具锁定并核对记录版本，在提交前生成权限为 `0600` 的备份，提交后用独立连接验证。
+核对 `verified` 和变更数，确认再次盘点时没有待修改记录。保留 `rollback_digest`。
+工具不改动历史摘要、向量、检查点和队列。重启匹配的后端、执行器与 Web 后，
+在隔离环境重新生成摘要并核对来源。确认结果符合预期后再恢复写入。
+
+需要回退时保持停写，核实数据库、模式、租户及备份对应关系。如有新的修改，工具会拒绝覆盖。
+将 `rollback_digest` 存入 `ROLLBACK_DIGEST`，恢复原始配置并验证后切回配套版本。
+若已经重建索引或摘要，需要另行恢复对应的数据备份。
+
+```bash
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --rollback "$ROLLBACK_DIGEST" --backup "$BACKUP"
+```

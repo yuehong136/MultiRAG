@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestGetIndexStatsLive(t *testing.T) {
@@ -17,7 +17,7 @@ func TestGetIndexStatsLive(t *testing.T) {
 	if err != nil || u.Hostname() != "127.0.0.1" || !strings.HasPrefix(index, "multirag_test_") {
 		t.Fatal("owned loopback Elasticsearch index required")
 	}
-	engine, err := NewEngine(&server.ElasticsearchConfig{Hosts: endpoint})
+	engine, err := NewEngine(serverconfig.ElasticsearchConfig{Hosts: endpoint})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,9 +1,10 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
+	"multirag/internal/common"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -32,13 +33,21 @@ func TestJinaCatalogBoundChatHTTP(t *testing.T) {
 	for _, instance := range []string{"one", "two"} {
 		t.Run(instance, func(t *testing.T) {
 			t.Parallel()
-			fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fixture := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/custom/chat/completions" || r.Header.Get("Authorization") != "Bearer "+instance {
 					t.Error("instance binding lost")
 				}
+				var req struct{ Stream bool }
+				if json.NewDecoder(r.Body).Decode(&req) != nil {
+					t.Error("invalid JSON")
+					return
+				}
+				if req.Stream {
+					fmt.Fprintf(w, "data: "+`{"choices":[{"delta":{"content":%q},"finish_reason":"stop"}],"usage":{"total_tokens":3}}`+"\n\ndata: [DONE]\n\n", instance)
+					return
+				}
 				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, instance)
 			}))
-			defer fixture.Close()
 			extra, err := EncodeProviderInstanceExtra("deepsearch", fixture.URL+"/custom/")
 			if err != nil {
 				t.Fatal(err)
@@ -51,6 +60,17 @@ func TestJinaCatalogBoundChatHTTP(t *testing.T) {
 			answer, err := models.NewChatModel(driver, &name, api).ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "q"}}, nil, nil)
 			if err != nil || answer == nil || answer.Answer == nil || *answer.Answer != instance {
 				t.Fatal(answer, err)
+			}
+			var stream string
+			var usage common.ModelUsage
+			err = models.NewChatModel(driver, &name, api).ChatStreamlyWithSender(t.Context(), []models.Message{{Role: "user", Content: "q"}}, nil, &usage, func(answer, _ *string) error {
+				if answer != nil {
+					stream += *answer
+				}
+				return nil
+			})
+			if err != nil || stream != instance+"[DONE]" || usage.TotalTokens != 3 {
+				t.Fatal("stream binding", stream, err, usage)
 			}
 		})
 	}

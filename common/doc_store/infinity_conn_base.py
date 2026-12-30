@@ -287,8 +287,8 @@ class InfinityConnectionBase(DocStoreConnection):
                     strInCond = f"{k} IN ({strInCond})"
                     cond.append(strInCond)
             elif k == "must_not":
-                # Only document-list reads may inspect a pre-compilation
-                # table. Never discard a mutation or a positive predicate.
+                # Source reads may span datasets without compiler columns.
+                # Never discard a mutation or a positive predicate.
                 if read_legacy_chunks and v == {"exists": "compile_kwd"} and "compile_kwd" not in columns and {"doc_id", "kb_id", "id"} <= columns.keys():
                     continue
                 if isinstance(v, dict):

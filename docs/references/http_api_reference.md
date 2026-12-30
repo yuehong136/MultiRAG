@@ -399,16 +399,41 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 服务重新检查文件和缩略图的引用，再清理没有引用的新对象。若错误提示无法确认清理结果，
 请先刷新文档列表核实已提交的文件。对象存储和数据库之间仍有进程中断窗口。
 
+### 上传到文件管理
+
+**POST** `/files` 使用 `multipart/form-data`。以 `file` 传一个或多个文件，可用
+`parent_id` 指定目标文件夹。相同路径的 JSON 创建目录请求独立处理。
+
+部署变量 `MAX_MULTIPART_CONTENT_LENGTH` 以字节限制整个请求，包括所有文件、普通字段和
+multipart 边界。未设置或仅有空白时读取 `MAX_CONTENT_LENGTH`。缺省、非正数、非十进制整数或
+超出有符号 64 位范围时使用 1 GiB。超限返回 HTTP 413，不创建目录或存储对象。
+独立的文档上传接口和技能包的单文件、总大小限制仍各自生效。
+
 ### 文件关联数据集
 
-**POST** `/files/link-to-datasets?mode=add`，body 为 `file_ids` 与 `kb_ids` 列表。
-支持 web JWT 或 API Key。目录和其展开文件、目标数据集以及 replace 待删除来源都须授权；
-目录只展开为普通文件，跳过空目录、自指、已访问的目录和 Skills 管理的子树。直接指定 Skills 资产会被拒绝。
-全部预检通过后，若没有可关联的文件，返回 `retcode=0,data=true` 且不调度任务、不改变原有关联。
-有文件时同一成功响应仅表示已调度后台转换。
-默认添加缺失关联。显式使用 `mode=replace` 时移除未选中的关联，并保留仍选中的原文档与解析成果。
-转换先创建缺失的关联，再清理不再选择的文档。中途失败时已创建的关联可能保留，重试会跳过已有项。
-重复 ID 不重复创建，重名文档自动取唯一名称。非法 mode 返回 HTTP 422。
+**POST** `/files/link-to-datasets`，支持 Web JWT 或 API Key。请求体必须包含非空的
+`file_ids` 数组和 `kb_ids` 数组。每项均为非空 ID。重复 ID 合并，缺失字段、
+`null`、空白 ID、重复字段、未知字段及非法模式均被拒绝。
+
+**迁移提示**　缺省模式为 `replace`。曾经依赖默认追加的调用方，升级前须显式传
+`?mode=add`。目录和批量追加应使用该模式。
+
+|模式|请求体示例|对文件 F 的影响|
+|---|---|---|
+|`add`|`{"file_ids":["F"],"kb_ids":["B"]}`|追加 B，保留现有关联|
+|`replace` 或缺省|`{"file_ids":["F"],"kb_ids":[]}`|解除所有关联|
+|`replace`|`{"file_ids":["F"],"kb_ids":["B"],"remove_kb_ids":[]}`|确保 B 存在，保留其他关联|
+|`replace`|`{"file_ids":["F"],"kb_ids":["B"],"remove_kb_ids":["A"]}`|追加 B，只解除 A|
+
+`remove_kb_ids` 仅在 `replace` 模式下允许非空，与 `kb_ids` 不得重叠。
+省略时执行完整替换，移除所有未选中的关联。编辑部分关联时请显式列出移除范围，避免误删其他人新建的关联。
+目录和展开后的普通文件、目标数据集及待解除的数据集都须通过授权。Skills 资产不可直接关联。
+无可用叶子文件时操作成功且无写入。
+
+Python 返回 `retcode=0,data=true` 时，追加请求已受理，替换请求已完成。Go 的成功响应使用
+`code=0,data=true`，表示转换和清理已完成。追加后应重新读取文件列表确认实际关联。
+解除关联会删除对应文档和解析结果并取消任务，保留源文件和仍选中的文档。
+转换先补充缺失关联再清理旧文档。失败时已提交的部分可能保留，请先刷新列表核对，再重试未完成的差异。
 旧 `/file/convert` 已退出，返回 HTTP 404。
 
 ### 分享与嵌入 Agent 的补全
@@ -759,6 +784,8 @@ curl --no-buffer --request POST "${MULTIRAG_URL}/api/v1/chat/completions" \
 已有会话默认以服务端历史加本次最后一条用户消息生成回答，避免重复提交历史。
 需要按客户端选择的分支重放完整历史时，显式传布尔值
 `pass_all_history_messages: true`；省略或 `false` 使用服务端历史。
+普通会话可用 `pass_all_history_messages: true` 按所选分支重新生成回答。
+临时模型比较只传 `store_history_messages: false`，不传会话 ID 或重放历史开关。
 `session_id` 可由 `conversation_id` 回落，两者同时提供时必须一致；
 提供会话 ID 时必须同时提供 `chat_id`，且会话须隶属于当前租户拥有的指定助手。
 请求身份和新会话归属取自认证凭据。
@@ -1104,6 +1131,27 @@ DELETE /datasets/{dataset_id}
   "message": "success"
 }
 ```
+
+### 编译模板与知识库编译结果
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | /api/v1/compilation-templates/builtins | 内置编译模板 |
+| GET | /api/v1/compilation-templates/wiki-presets | Wiki 版式预设 |
+| GET、POST | /api/v1/compilation-template-groups | 分页列出或新建当前租户的模板组 |
+| GET、PUT、DELETE | /api/v1/compilation-template-groups/{group_id} | 查询、编辑或删除指定模板组 |
+
+以下路径以 `/api/v1/datasets/{dataset_id}` 为前缀。先认证并校验知识库权限。
+
+- `HEAD /artifacts` 和 `HEAD /skills` 检查 Wiki 和技能树是否可读。存在时返回 200，缺失或知识库不可见时返回 404。响应无正文且禁止缓存。
+- `GET /artifacts` 以 `page_type`、`topic` 筛选页面。`GET /artifacts/topics` 按已发布的概念和实体页面统计主题。两者返回 `items` 和 `total`。与模板组列表一样，`page` 默认 1，`page_size` 默认 30、最大 100。逐页取完需要的记录，重复、非正或非整数分页值会被拒绝。
+- `GET /artifacts/{page_type}/{slug}` 读取正文及 `can_edit`。路径中类型单独占一段，其后逐段编码响应的原始 `slug`。例如 `page_type=concept` 且 `slug=space/earth` 时使用 `/artifacts/concept/space/earth`。同路径 `PUT` 提交 `content_md`，可附 `title` 和 `comments` 说明本次修改。
+- `GET /commits?slug=concept%2Fspace%2Fearth` 按完整页面键查询版本列表。`GET /commits/{commit_id}` 返回正文及差异，`GET /api/v1/workspace-files/{file_id}/versions` 以页面的 `id` 查询该文件的版本。
+- `GET /artifacts/graph` 接受 `node`、`keywords` 与单个十进制整数 `top_n`。指定节点使用完整页面键。关系中的 `from_type` 与 `from`、`to_type` 与 `to` 分别标识两端，避免同名页面混淆。
+- `GET /artifacts/alteration?kind=wiki` 查看来源变化。`GET /artifacts/structure?kind=graph` 和 `GET /documents/{document_id}/structure/graph` 按模板分组返回结构，支持 `keywords`。从文档移除某个模板的图时，向后者发送 `DELETE` 并提供唯一的 `template_id`。
+- `GET /navigation` 返回首层 `items`，`total` 统计分组。传入 `keywords` 时返回命中文档及其上级路径，`total` 对命中文档的直接父组去重。孤立的可见文档可能单独出现在根层，即使分组数为零也应展示 `items`。命中文档可带 `matched`、`match_kind` 和 `matched_chapters`。
+- `GET /navigation/{name}/children` 使用 URL 编码后的分支名称，返回直接子级及其总数，可用 `keywords` 筛选。生产服务的导航管理还返回节点 ID、权限和快照修订号。删除时向 `DELETE /navigation/{node_id}` 提交节点 ID，并通过 `revision` 传入当前修订号。修订过期时返回 409，须刷新后重新确认。
+- `GET /skills` 返回 `tree`、节点总数 `total` 及 `can_delete`，可用 `kwd` 精确查询。`GET /skills/{kwd}` 返回 `content_md`、上下级链接和来源。向详情路径发送 `DELETE` 删除指定分支及其后代。只有明确清空整棵树时才对 `/skills` 发送 `DELETE`，不得使用查询参数指定删除目标。
 
 ### 元数据模板配置
 
@@ -1564,18 +1612,23 @@ GET /datasets/{dataset_id}/documents/{document_id}/chunks
   "code": 0,
   "data": {
     "total": 20,
-    "items": [
+    "chunks": [
       {
         "id": "chunk-uuid",
+        "dataset_id": "dataset-uuid",
+        "document_id": "document-uuid",
+        "doc_type_kwd": "text",
         "content": "Chunk content...",
         "important_keywords": ["keyword1", "keyword2"],
         "tag_kwd": ["tag1", "tag2"],
-        "position": 1
+        "positions": []
       }
     ]
   }
 }
 ```
+
+列表、按 ID 查询和创建响应中的 `doc_type_kwd` 都是字符串。文本分块为 `text`，图片分块为 `image`。索引中已有的其他字符串原样返回，缺少字段或类型错误时返回 `text`。
 
 ### 添加分块
 
@@ -1609,6 +1662,7 @@ POST /datasets/{dataset_id}/documents/{document_id}/chunks
       "content": "Chunk content...",
       "important_keywords": ["keyword1"],
       "tag_kwd": ["tag1", "tag2"],
+      "doc_type_kwd": "image",
       "image_id": "dataset-uuid-chunk-uuid"
     }
   }
@@ -1693,6 +1747,7 @@ POST /retrieval
     "chunks": [
       {
         "id": "chunk-uuid",
+        "dataset_id": "dataset-uuid",
         "content": "RAG (Retrieval-Augmented Generation)...",
         "tag_kwd": ["tag1", "tag2"],
         "similarity": 0.85,
@@ -1718,7 +1773,7 @@ POST /retrieval
 ### 检索分数字段
 
 检索返回的 chunk，以及聊天、搜索应用和 Agent 引用中的 `reference.chunks`，都带以下三个分数。
-`POST /datasets/{dataset_id}/search` 与 `POST /searchbots/retrieval_test` 语义相同。
+`POST /datasets/{dataset_id}/search` 与 `POST /searchbots/retrieval` 语义相同。
 
 | 字段 | 含义 |
 |------|------|
@@ -2516,8 +2571,8 @@ Go 新增 HuaweiCloud、ModelScope、OrcaRouter 和 Qiniu 的目录、factory �
 大小及 SHA-256。历史树仅使用持久化元数据；普通 Files 的移动、重命名或删除不会改变
 已有快照。Python 生产后端与并行 Go 实现使用相同表与对象格式。
 
-以下路径都挂在 `/api/v1` 下。`folders/{id}`、`workspaces/{id}` 和 `workspace/{id}`
-使用 File 目录 ID；`datasets/{id}` 使用数据集 ID，必须唯一解析到该租户的知识库目录。
+以下路径都挂在 `/api/v1` 下。`workspaces/{id}` 使用 File 目录 ID。
+`datasets/{id}` 使用数据集 ID，必须唯一解析到该租户的知识库目录。
 名称映射缺失或重复时返回 409。没有 memories 或 skills 的文件提交别名。
 
 | 方法 | 相对所选目录的路径 | 结果 |
@@ -2531,7 +2586,7 @@ Go 新增 HuaweiCloud、ModelScope、OrcaRouter 和 Qiniu 的目录、factory �
 | GET | `/commits/{commit_id}/tree` | 当时的完整目录树 |
 | GET | `/commits/{commit_id}/files/{file_id}/content` | 当时的文件内容 |
 
-`GET /api/v1/files/{file_id}/versions` 返回有权访问的目录中的该文件变更历史。
+`GET /api/v1/workspace-files/{file_id}/versions` 返回有权访问的目录中的该文件变更历史。
 文件行已删除时仍可查询历史；所属目录和成员权限需要仍然有效。
 
 所有入口均要求有效身份与目标租户的有效成员关系。数据集读取还遵守 `me` / `team`

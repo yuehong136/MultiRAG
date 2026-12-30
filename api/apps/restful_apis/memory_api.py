@@ -23,7 +23,7 @@ from api.db.db_models import get_async_db
 from api.db.model_contract import ModelID
 from api.identity.principal import AuthenticationSource
 from api.utils.api_utils import Principal, async_current_user, get_error_argument_result, get_json_result
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_page_size, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination, validate_rest_api_page_size
 from common import settings
 from common.constants import RetCode
 from common.exceptions import ArgumentException, NotFoundException
@@ -147,15 +147,15 @@ async def delete_memory(memory_id: str, db: AsyncSession = Depends(get_async_db)
         return get_json_result(data=False, retmsg="Internal server error", retcode=RetCode.SERVER_ERROR)
 
 
-@router.get("/memories", summary="获取Memory列表", response_description="成功获取Memory列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/memories", summary="获取Memory列表", response_description="成功获取Memory列表", dependencies=[Depends(parse_pagination)])
 async def list_memory(
     tenant_id: list[str] | None = Query(None, description="租户ID列表"),
     owner_ids: list[str] | None = Query(None, description="所有者租户ID列表；仅缩小可见范围"),
     memory_type: list[str] | None = Query(None, description="Memory类型列表"),
     storage_type: str | None = Query(None, description="存储类型"),
     keywords: str | None = Query(None, description="搜索关键词"),
-    page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(50, description="每页数量", ge=1, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
 ) -> JSONResponse:
@@ -189,13 +189,13 @@ async def get_memory_config(memory_id: str, db: AsyncSession = Depends(get_async
         return get_json_result(data=False, retmsg="Internal server error", retcode=RetCode.SERVER_ERROR)
 
 
-@router.get("/memories/{memory_id}", summary="获取Memory详情", response_description="成功获取Memory详情及消息列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/memories/{memory_id}", summary="获取Memory详情", response_description="成功获取Memory详情及消息列表", dependencies=[Depends(parse_pagination)])
 async def get_memory_messages(
     memory_id: str,
     agent_id: list[str] | None = Query(None, description="Agent ID列表"),
     keywords: str | None = Query(None, description="搜索关键词"),
-    page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(50, description="每页数量", ge=1, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     user: Principal = Depends(async_current_user),
 ) -> JSONResponse:
     if agent_id and len(agent_id) == 1 and "," in agent_id[0]:
@@ -337,8 +337,6 @@ async def search_message(
 ) -> JSONResponse:
     try:
         top_n = validate_rest_api_page_size(top_n)
-        if top_n < 1:
-            raise ValueError(f"top_n must be between 1 and {REST_API_MAX_PAGE_SIZE}")
     except ValueError as exc:
         return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:
@@ -388,8 +386,6 @@ async def get_messages(
 ) -> JSONResponse:
     try:
         limit = validate_rest_api_page_size(limit)
-        if limit < 1:
-            raise ValueError(f"limit must be between 1 and {REST_API_MAX_PAGE_SIZE}")
     except ValueError as exc:
         return get_error_argument_result(str(exc))
     if len(memory_id) == 1 and "," in memory_id[0]:

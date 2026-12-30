@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -23,68 +24,16 @@ import (
 )
 
 func init() {
-	kc.SetGroupResolver(compilerTemplates)
+	kc.SetTemplateResolver(compilerTemplates)
 	kc.SetDepsResolver(compilerDependencies)
 }
 
-func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups []string) ([]kc.Template, error) {
-	rows, err := dao.CompilationTemplates(ctx, db, tenant, groups)
+func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, selector kc.Selector) ([]kc.Template, error) {
+	rows, err := dao.CompilationTemplates(ctx, db, tenant, selector.GroupID, selector.TemplateID)
 	if err != nil {
 		return nil, err
 	}
-	templates := make([]kc.Template, 0, len(rows))
-	var wiki, rechunk bool
-	for _, row := range rows {
-		kind := row["kind"].(string)
-		if kind == "session_graph" || kind == "session_essence" {
-			kind = "knowledge_graph"
-		}
-		cfg := row
-		if raw, nested := row["config"]; nested {
-			var ok bool
-			cfg, ok = raw.(map[string]any)
-			if !ok || cfg == nil {
-				return nil, errors.New("invalid compilation template config")
-			}
-			if declared, ok := cfg["kind"]; ok && declared != kind {
-				return nil, errors.New("compilation template kind mismatch")
-			}
-			cfg["kind"] = kind
-		}
-		t := kc.Template{ID: row["id"].(string), ParserConfig: cfg}
-		switch row["kind"] {
-		case "tree", "raptor":
-			t.Variant = kc.VariantRaptor
-			if raw, exists := cfg["raptor"]; exists {
-				settings, ok := raw.(map[string]any)
-				if !ok {
-					return nil, errors.New("invalid RAPTOR settings")
-				}
-				if settings["rechunk"] == true {
-					if rechunk {
-						return nil, errors.New("multiple rechunk templates")
-					}
-					rechunk = true
-				}
-			}
-		case "mind_map", "mindmap":
-			t.Variant = kc.VariantMindmap
-		case "knowledge_graph", "session_graph", "session_essence", "page_index", "timeline", "hypergraph", "list", "set", "empty", "structure":
-			t.Variant = kc.VariantStructure
-		case "dataset_nav", "datasetnav":
-			t.Variant = kc.VariantDatasetnav
-		case "artifacts", "wiki":
-			if wiki {
-				return nil, errors.New("multiple artifacts templates")
-			}
-			wiki = true
-			t.Variant = kc.VariantWiki
-		default:
-			return nil, errors.New("unsupported compilation template")
-		}
-		templates = append(templates, t)
-	}
-	return templates, nil
+	return kc.SavedTemplates(rows)
 }
 
 func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embedding string) (kc.Deps, error) {
@@ -97,12 +46,29 @@ func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embeddi
 	if db == nil || tenant == "" || strings.TrimSpace(llm) == "" || strings.TrimSpace(embedding) == "" {
 		return kc.Deps{}, errors.New("compiler requires tenant, chat and embedding bindings")
 	}
-	deps := kc.Deps{TenantID: tenant}
+	deps := kc.Deps{TenantID: tenant, LLMMaxLength: kc.DefaultLLMContextLength}
 	if scope, ok := kc.ScopeFromContext(ctx); ok {
 		if tenant != scope.TenantID || embedding != scope.EmbeddingModel {
 			return kc.Deps{}, errors.New("compiler scope mismatch")
 		}
 		deps.DatasetID = scope.DatasetID
+		if scope.Variant == kc.VariantTree || scope.Variant == kc.VariantStructure {
+			if scope.Variant == kc.VariantStructure {
+				deps.LLMMaxLength = 0
+			}
+			lookup, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			chat, err := service.ResolveIngestionModel(lookup, db, tenant, llm)
+			if err != nil {
+				return kc.Deps{}, err
+			}
+			if configured, ok := chat.(interface{ ContextWindow() int }); ok && configured.ContextWindow() > 0 {
+				deps.LLMMaxLength = configured.ContextWindow()
+			}
+			if named, ok := chat.(interface{ ModelName() string }); ok && strings.Contains(strings.ToLower(named.ModelName()), "deepseek-v4") {
+				deps.LLMMaxOutput = 32768
+			}
+		}
 		history := knowledgecompile.NewHistory(db, scope)
 		deps.WikiPages, deps.HistoricalKNN = history, history
 	}
@@ -132,7 +98,27 @@ func (c compilerChat) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatRes
 	if req.Temperature != nil {
 		opts = append(opts, model.WithTemperature(float32(*req.Temperature)))
 	}
-	reply, err := bound.Generate(ctx, []*schema.Message{schema.SystemMessage(req.SystemPrompt), schema.UserMessage(req.UserPrompt)}, opts...)
+	// Registrations may use an opaque ID or a saved selector. Apply the
+	// output budget only after authorization, leaving the context window intact.
+	var name string
+	if boundModel, ok := bound.(interface{ ModelName() string }); ok {
+		name = strings.ToLower(boundModel.ModelName())
+	}
+	if strings.Contains(name, "qwen3") {
+		opts = append(opts, models.WithThinking(models.RequiresQwen3Thinking(name)))
+	}
+	if strings.Contains(name, "deepseek-v4") {
+		opts = append(opts, model.WithMaxTokens(32768), models.WithThinking(false))
+	} else if req.MaxTokens != nil {
+		opts = append(opts, model.WithMaxTokens(*req.MaxTokens))
+	}
+	// Navigation and some extraction calls have only a user prompt.
+	messages := make([]*schema.Message, 0, 2)
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		messages = append(messages, schema.SystemMessage(req.SystemPrompt))
+	}
+	messages = append(messages, schema.UserMessage(req.UserPrompt))
+	reply, err := bound.Generate(ctx, messages, opts...)
 	if err != nil {
 		return nil, err
 	}

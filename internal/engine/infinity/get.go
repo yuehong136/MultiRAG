@@ -30,7 +30,7 @@ import (
 )
 
 // GetChunk gets a chunk by ID
-func (e *infinityEngine) GetChunk(ctx context.Context, tableName, chunkID string, kbIDs []string) (interface{}, error) {
+func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, kbIDs []string) (interface{}, error) {
 	if strings.HasPrefix(tableName, "memory_") {
 		return e.getMemoryMessage(ctx, tableName, chunkID, kbIDs)
 	}
@@ -53,7 +53,7 @@ func (e *infinityEngine) GetChunk(ctx context.Context, tableName, chunkID string
 		tableNames = append(tableNames, buildChunkTableName(tableName, kbID))
 	}
 	if e.client == nil || e.client.pool == nil {
-		return nil, fmt.Errorf("Infinity client not initialized")
+		return nil, errClientNotInitialized
 	}
 
 	db, release, err := e.client.checkoutDatabase(ctx, "GetChunk")
@@ -314,7 +314,7 @@ func GetFields(chunks []map[string]interface{}, fields []string) map[string]map[
 	return result
 }
 
-// GetFields is a method wrapper for infinityEngine to satisfy DocEngine interface
-func (e *infinityEngine) GetFields(chunks []map[string]interface{}, fields []string) map[string]map[string]interface{} {
+// GetFields is a method wrapper for Engine to satisfy DocEngine interface
+func (e *Engine) GetFields(chunks []map[string]interface{}, fields []string) map[string]map[string]interface{} {
 	return GetFields(chunks, fields)
 }

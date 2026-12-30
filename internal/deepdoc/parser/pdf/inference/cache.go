@@ -45,8 +45,8 @@ const cacheKeyPrefix = "ddoc:cache:"
 // out of the wrapping path.
 type cacheStore interface {
 	Enabled() bool
-	GetObj(key string, dest any) bool
-	SetObj(key string, value any, ttl time.Duration) bool
+	GetObj(ctx context.Context, key string, dest any) bool
+	SetObj(ctx context.Context, key string, value any, ttl time.Duration) bool
 }
 
 // redisCacheStore is the production store, backed by the
@@ -61,15 +61,15 @@ func (redisCacheStore) Enabled() bool { return redis.IsEnabled() }
 // GetObj forwards to the package-level Redis singleton.
 // Errors are logged inside the engine; we treat any failure
 // (including connectivity) as a cache miss for safety.
-func (redisCacheStore) GetObj(key string, dest any) bool {
+func (redisCacheStore) GetObj(ctx context.Context, key string, dest any) bool {
 	client := redis.Get()
-	return client != nil && client.GetObj(key, dest)
+	return client != nil && client.GetObj(ctx, key, dest)
 }
 
 // SetObj forwards to the package-level Redis singleton.
-func (redisCacheStore) SetObj(key string, value any, ttl time.Duration) bool {
+func (redisCacheStore) SetObj(ctx context.Context, key string, value any, ttl time.Duration) bool {
 	client := redis.Get()
-	return client != nil && client.SetObj(key, value, ttl)
+	return client != nil && client.SetObj(ctx, key, value, ttl)
 }
 
 // DocAnalyzerCache wraps an inner doctype.DocAnalyzer and
@@ -163,12 +163,19 @@ func cachedInference[T any](ctx context.Context, c *DocAnalyzerCache, method str
 		return invoke(ctx, img)
 	}
 	var cached []T
-	if c.store.GetObj(key, &cached) {
+	hit := c.store.GetObj(ctx, key, &cached)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if hit {
 		return cached, nil
 	}
 	out, err := invoke(ctx, img)
 	if err == nil {
-		c.store.SetObj(key, out, c.ttl)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c.store.SetObj(ctx, key, out, c.ttl)
 	}
 	return out, err
 }

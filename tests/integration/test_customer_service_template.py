@@ -164,8 +164,11 @@ def assert_empty_references(dsl: dict[str, Any]) -> None:
     for form in forms:
         if "llm_id" in form:
             assert form["llm_id"] == ""
-        if "kb_ids" in form:
-            assert form["kb_ids"] == []
+        assert "kb_ids" not in form
+        if "dataset_ids" in form:
+            assert form["retrieval_from"] == "dataset"
+            assert form["dataset_ids"] == []
+    assert sum("dataset_ids" in form for form in forms) == 4
 
 
 def test_shipped_template_create_edit_readback_and_tenant_bound_canvas(template_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,12 +195,13 @@ def test_shipped_template_create_edit_readback_and_tenant_bound_canvas(template_
         if "llm_id" in form:
             form["llm_id"] = f"{314:032x}"
         if name in bindings:
-            # Current Web editor serializes the selected IDs to both fields.
-            form["dataset_ids"] = form["kb_ids"] = [bindings[name]]
+            form["dataset_ids"] = [bindings[name]]
     response = client.put(f"/api/v1/agents/{ids['agent']}", json={"dsl": edited})
-    assert response.status_code == 200 and response.json()["retcode"] == 0 and response.json()["data"] is True, response.text
+    assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
     assert read_dsl(env) == edited
     with Session(env["engine"]) as reader:
+        saved_at = reader.scalar(sa.select(UserCanvas.update_time).where(UserCanvas.id == ids["agent"]))
+        assert saved_at and response.json()["data"] == {"update_time": saved_at}
         versions = list(reader.scalars(sa.select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == ids["agent"])))
         assert any(version.dsl == shipped for version in versions)
         assert any(version.dsl == edited for version in versions)

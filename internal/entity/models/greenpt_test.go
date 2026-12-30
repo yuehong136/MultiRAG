@@ -202,3 +202,27 @@ func TestGreenPTListen(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGreenPTThinkingSelection(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, thinking := range []*bool{nil, new(true), new(false)} {
+			body, err := greenPTChatBody("model", []Message{{Role: "user", Content: "question"}}, &ChatConfig{Thinking: thinking}, stream)
+			if err != nil || body["enable_thinking"] != nil {
+				t.Fatal("unexpected body", err, body)
+			}
+			if thinking == nil {
+				if _, ok := body["thinking"]; ok {
+					t.Fatal("implicit thinking option")
+				}
+				continue
+			}
+			mode := "disabled"
+			if *thinking {
+				mode = "enabled"
+			}
+			if body["thinking"].(map[string]string)["type"] != mode {
+				t.Fatal("incorrect explicit thinking", body)
+			}
+		}
+	}
+}

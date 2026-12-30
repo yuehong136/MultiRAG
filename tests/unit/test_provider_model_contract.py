@@ -124,3 +124,20 @@ def test_ppio_registered_capabilities() -> None:
             root = url or catalog["url"]
             assert registry["PPIO"]("fixture", "model", url).base_url == f"{root}/{endpoint}"
             assert registry["PPIO"]("fixture", "model", f"{root}/{endpoint}").base_url == f"{root}/{endpoint}"
+
+
+def test_single_registration_ignores_only_unrecognized_capability_names() -> None:
+    from api.db.model_contract import AddModelInput, InstanceModelInput
+
+    declaration = {"model_name": "unknown", "max_tokens": 0}
+    assert AddModelInput.model_validate(declaration).model_types == []
+    for values, want in [([], []), (["", "unknown"], []), (["asr", "future", "chat"], ["speech2text", "chat"])]:
+        payload = {**declaration, "model_type": values}
+        assert AddModelInput.model_validate(payload).model_types == want
+        with pytest.raises(ValidationError):
+            InstanceModelInput.model_validate(payload)
+    for invalid in (None, "chat", 42, ["chat", None], [False], ["asr", "speech2text"]):
+        with pytest.raises(ValidationError):
+            AddModelInput.model_validate({**declaration, "model_type": invalid})
+    with pytest.raises(ValidationError):
+        AddModelInput.model_validate({**declaration, "model_types": ["chat"]})

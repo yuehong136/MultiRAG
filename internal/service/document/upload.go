@@ -282,7 +282,7 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	return docToRawMap(doc), common.CodeSuccess, nil
 }
 
-var errDuplicateDocumentName = errors.New("Duplicated document name in the same dataset.")
+var errDuplicateDocumentName = errors.New("duplicated document name in the same dataset")
 
 // InsertDocument locks the dataset during name allocation. Commit the
 // counter, document, folders, file and mapping together. Verify each object
@@ -335,15 +335,14 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 			if *doc.Location != "" {
 				key = *doc.Location + "/" + key
 			}
-			checker, ok := store.(coresvc.AgentUploadObjectChecker)
-			if !ok {
+			if store == nil {
 				return errors.New("object verification unavailable")
 			}
 			for {
 				if len(key) > 255 || !SafeStorageAddress(current.ID, key) {
 					return errors.New("invalid document path")
 				}
-				exists, err := checker.ObjectExistsContext(ctx, current.ID, key)
+				exists, err := store.ObjectExists(ctx, current.ID, key)
 				if err != nil {
 					return err
 				}
@@ -417,8 +416,8 @@ func (s *DocumentService) reconcileUpload(ctx context.Context, store storage.Sto
 			if count > 0 {
 				continue
 			}
-			removeErr := store.(ContextRemover).RemoveContext(ctx, o.bucket, o.key)
-			present, checkErr := store.(coresvc.AgentUploadObjectChecker).ObjectExistsContext(ctx, o.bucket, o.key)
+			removeErr := store.Remove(ctx, o.bucket, o.key)
+			present, checkErr := store.ObjectExists(ctx, o.bucket, o.key)
 			if removeErr != nil || checkErr != nil || present {
 				return errors.New("unconfirmed object removal")
 			}

@@ -38,14 +38,16 @@ def test_template_graph_and_runtime_share_selectors_and_require_local_binding() 
     for identifier, component in dsl["components"].items():
         params = component["obj"]["params"]
         form = nodes[identifier]["data"]["form"]
-        for key in ("llm_id", "kb_ids", "groups", "content", "meta_data_filter", "top_k"):
+        for key in ("llm_id", "dataset_ids", "retrieval_from", "groups", "content", "meta_data_filter", "top_k"):
             if key in params:
                 assert form[key] == params[key]
         runtime_edges.update((identifier, target) for target in component["downstream"])
         if "llm_id" in params:
             assert params["llm_id"] == ""
-        if "kb_ids" in params:
-            assert params["kb_ids"] == []
+        if identifier.startswith("Retrieval:"):
+            assert params["dataset_ids"] == []
+            assert params["retrieval_from"] == "dataset"
+            assert "kb_ids" not in params and "kb_ids" not in form
     assert runtime_edges == edges
     assert dsl["components"][MESSAGE]["obj"]["params"]["content"] == [f"{{{AGGREGATOR}@answer}}"]
     assert dsl["components"][MESSAGE]["upstream"] == [AGGREGATOR]
@@ -115,8 +117,8 @@ def load(canvases: list[Canvas], source: dict[str, Any] | None = None) -> Canvas
         params = component["obj"]["params"]
         if "llm_id" in params:
             params["llm_id"] = "314"
-        if "kb_ids" in params:
-            params["kb_ids"] = ["selected-" + identifier]
+        if "dataset_ids" in params:
+            params["dataset_ids"] = ["selected-" + identifier]
     canvas = Canvas(json.dumps(dsl), tenant_id="template-owner")
     canvases.append(canvas)
     return canvas

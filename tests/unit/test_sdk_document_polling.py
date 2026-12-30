@@ -39,7 +39,7 @@ def test_parse_poll_reads_every_target_across_pages_and_observes_state_change(mo
     assert cli._wait_parse_done("owned", "dataset", identifiers)
     assert identifiers == original and sleeps == [0.5]
     assert [call["params"]["page"] for call in calls] == [1, 2, 1, 2]
-    assert all(call["params"] == {"page": page, "page_size": 100, "orderby": "id", "desc": False, "ids": identifiers} for call, page in zip(calls, [1, 2, 1, 2], strict=True))
+    assert all(call["params"] == {"page": page, "page_size": 100, "orderby": "create_time", "desc": False, "ids": identifiers} for call, page in zip(calls, [1, 2, 1, 2], strict=True))
     assert all(call["use_api_base"] and call["auth_kind"] == "web" for call in calls)
 
 
@@ -109,7 +109,7 @@ def test_session_inventory_reads_all_bounded_stably_ordered_pages(monkeypatch: p
     _, cli, calls = _client(monkeypatch, replies)
     assert cli._list_chat_sessions("chat") == rows
     assert [call["params"]["page"] for call in calls] == list(range(1, len(replies) + 1))
-    assert all(call["path"] == "chats/chat/sessions" and call["params"]["page_size"] == 100 and call["params"]["orderby"] == "id" and call["params"]["desc"] is False for call in calls)
+    assert all(call["path"] == "chats/chat/sessions" and call["params"]["page_size"] == 100 and call["params"]["orderby"] == "create_time" and call["params"]["desc"] is False for call in calls)
 
 
 @pytest.mark.parametrize(
@@ -133,7 +133,7 @@ def test_session_second_page_errors_reject_partial_inventory(monkeypatch: pytest
 def test_public_drop_session_finds_target_beyond_first_page(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     sessions = [{"id": f"session-{index:03d}"} for index in range(101)]
     replies = [
-        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}]}}},
+        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}], "total": 1}}},
         {"body": {"code": 0, "data": sessions[:100]}},
         {"body": {"code": 0, "data": sessions[100:]}},
         {"body": {"code": 0, "data": True}},
@@ -146,11 +146,12 @@ def test_public_drop_session_finds_target_beyond_first_page(monkeypatch: pytest.
 
 def test_public_drop_session_does_not_mutate_after_second_page_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     replies = [
-        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}]}}},
+        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}], "total": 1}}},
         {"body": {"code": 0, "data": [{"id": f"session-{index:03d}"} for index in range(100)]}},
         {"status": 503, "body": {"code": 500, "message": "temporary failure"}},
     ]
     _, cli, calls = _client(monkeypatch, replies)
     cli.drop_chat_session({"chat_name": "owned", "session_id": "session-001"})
+    assert [call["params"]["page"] for call in calls[1:]] == [1, 2]
     assert all(call["method"] == "GET" for call in calls)
     assert "Success to drop" not in capsys.readouterr().out

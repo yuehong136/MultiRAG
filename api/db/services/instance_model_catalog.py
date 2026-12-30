@@ -109,18 +109,24 @@ async def import_models(db: AsyncSession, owner: str, provider_name: str, instan
     if selection.version != catalog.version:
         raise service.ModelConflict("Catalog changed. Refresh and review the selection")
     candidates = {item.model_name: item for item in catalog.items}
-    if not candidates.keys() >= set(selection.model_names):
+    if any(model.model_name not in candidates for model in selection.models):
         raise ValueError("Selected model is not in the catalog")
     existing = set(await db.scalars(select(TenantModel.model_name).where(TenantModel.instance_id == instance.id)))
     added: list[TenantModel] = []
     skipped: list[str] = []
-    for name in selection.model_names:
+    for model in selection.models:
+        name = model.model_name
         if name in existing:
             skipped.append(name)
             continue
-        item = candidates[name]
-        service.validate_video_model(provider.provider_name, name, item.model_types)
-        added.append(service.registered_model(provider, instance, item, extra={"thinking": "thinking" in item.features}))
+        service.validate_video_model(provider.provider_name, name, model.model_types)
+        service.validate_options(provider.provider_name, model.model_types, {**model.extra, "is_tools": model.is_tools})
+        thinking = "chat" in model.model_types and "thinking" in candidates[name].features
+        extra: dict[str, bool | int] = {"thinking": thinking}
+        output = candidates[name].max_output
+        if output is not None and {"chat", "image2text"}.intersection(model.model_types):
+            extra["max_output"] = output
+        added.append(service.registered_model(provider, instance, model, extra=extra))
     db.add_all(added)
     await db.flush()
     return {"instance_id": instance.id, "added": [service.model_projection(model, instance, provider) for model in added], "skipped": skipped}

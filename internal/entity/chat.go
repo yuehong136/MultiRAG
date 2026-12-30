@@ -51,7 +51,7 @@ func (Chat) TableName() string {
 	return "t_ai_dialogs"
 }
 
-// Conversation conversation model
+// ChatSession stores the messages and references for a chat session.
 type ChatSession struct {
 	ID        string          `gorm:"column:id;primaryKey;size:32" json:"id"`
 	DialogID  string          `gorm:"column:dialog_id;size:32;not null;index" json:"dialog_id"`

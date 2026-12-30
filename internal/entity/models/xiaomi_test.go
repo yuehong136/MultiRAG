@@ -325,6 +325,27 @@ func TestXiaomiCancellationAndSenderDrain(t *testing.T) {
 	}
 }
 
+func TestXiaomiDiscoveryRequiresAnExplicitRoute(t *testing.T) {
+	var calls atomic.Int32
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/proxy/v1/models" || r.Method != http.MethodGet || r.Header.Get("api-key") != "fixture" || r.Header.Get("Authorization") != "" {
+			t.Error("wrong Xiaomi discovery route or authentication")
+		}
+		fmt.Fprint(w, `{"data":[{"id":"mimo@v2","display_name":"MiMo"}]}`)
+	}))
+	model := NewXiaomiModel(map[string]string{"default": server.URL + "/proxy/v1"}, URLSuffix{Models: "/v1/models/"})
+	key := "fixture"
+	api := &APIConfig{APIKey: &key}
+	names, err := discoveredModelNames(model.ListModels(t.Context(), api))
+	if err != nil || !reflect.DeepEqual(names, []string{"mimo@v2"}) {
+		t.Fatal(names, err)
+	}
+	if err = model.CheckConnection(t.Context(), api); err != nil || calls.Load() != 2 {
+		t.Fatal(calls.Load(), err)
+	}
+}
+
 func TestXiaomiRejectsRedirectAndUnsupportedCapabilities(t *testing.T) {
 	var targetCalls atomic.Int32
 	target := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { targetCalls.Add(1) }))

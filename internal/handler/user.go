@@ -345,7 +345,7 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Success 200 {object} map[string]interface{}
-// @Router /v1/user/login/channels [get]
+// @Router /api/v1/auth/login/channels [get]
 func (h *UserHandler) GetLoginChannels(c *gin.Context) {
 	channels, code, err := h.userService.GetLoginChannels()
 	if err != nil {

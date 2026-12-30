@@ -16,7 +16,7 @@ from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantMod
 from api.db.joint_services.tenant_model_service import get_model_config_by_id
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.utils.api_utils import async_current_user
-from common import settings
+from common import model_http, settings
 from common.app_config import get_factory_llm_infos
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
@@ -67,20 +67,21 @@ def test_openrouter_discovery_probe_save_and_query(http: tuple[Any, ...], monkey
 
     with registered_provider(Supplier, "owned-openrouter") as origin:
         address = urlsplit(origin)
-        discovery, inference = httpx.AsyncHTTPTransport.handle_async_request, httpx2.HTTPTransport.handle_request
+        # Match the official URL before DNS pinning, then exercise the guarded transport on the owned listener.
+        discovery, inference = model_http.AsyncModelTransport.handle_async_request, model_http.SDKTransport.handle_request
 
-        async def route_discovery(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        async def route_discovery(transport: model_http.AsyncModelTransport, request: httpx.Request) -> httpx.Response:
             assert str(request.url) == "https://openrouter.ai/api/v1/models?output_modalities=all"
             request.url = request.url.copy_with(scheme="http", host=address.hostname, port=address.port)
             return await discovery(transport, request)
 
-        def route_inference(transport: httpx2.HTTPTransport, request: httpx2.Request) -> httpx2.Response:
+        def route_inference(transport: model_http.SDKTransport, request: httpx2.Request) -> httpx2.Response:
             assert str(request.url) == "https://openrouter.ai/api/v1/embeddings"
             request.url = request.url.copy_with(scheme="http", host=address.hostname, port=address.port)
             return inference(transport, request)
 
-        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", route_discovery)
-        monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", route_inference)
+        monkeypatch.setattr(model_http.AsyncModelTransport, "handle_async_request", route_discovery)
+        monkeypatch.setattr(model_http.SDKTransport, "handle_request", route_inference)
         base = "/api/v1/providers/OpenRouter"
         key = json.dumps({"api_key": "controlled-key", "provider_order": "primary, secondary"})
         connection = {"api_key": key, "base_url": "https://openrouter.ai/api/v1", "region": ""}

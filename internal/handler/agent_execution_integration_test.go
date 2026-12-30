@@ -37,7 +37,8 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/router"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
@@ -132,8 +133,8 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if v.MergeInConfig() != nil {
 		t.Fatal("private overlay required")
 	}
-	pg := server.DatabaseConfig{Driver: "postgres", Host: v.GetString("postgresql.host"), Port: v.GetInt("postgresql.port"), Username: v.GetString("postgresql.user"), Password: v.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
-	rc := server.RedisConfig{Host: v.GetString("redis.host"), Port: v.GetInt("redis.port"), Password: v.GetString("redis.password"), DB: v.GetInt("redis.db")}
+	pg := serverconfig.DatabaseConfig{Driver: "postgres", Host: v.GetString("postgresql.host"), Port: v.GetInt("postgresql.port"), Username: v.GetString("postgresql.user"), Password: v.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
+	rc := serverconfig.RedisConfig{Host: v.GetString("redis.host"), Port: v.GetInt("redis.port"), Password: v.GetString("redis.password"), DB: v.GetInt("redis.db")}
 	if host, port, err := net.SplitHostPort(rc.Host); err == nil {
 		rc.Host = host
 		if _, err := fmt.Sscan(port, &rc.Port); err != nil {
@@ -216,7 +217,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if err := db.Create(&entity.Tenant{ID: owner, Status: &status}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := redisengine.Init(&rc); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), rc); err != nil {
 		t.Fatal("required Redis unavailable")
 	}
 	client := redisengine.Get().GetClient()
@@ -373,14 +374,14 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatalf("imported session id: %s", raw)
 	}
 	t.Run("session keyword search", func(t *testing.T) {
-		for _, content := range []string{"中文😃 50%_off", `\u4E2D\u6587\ud83d\ude03 50aboff`} {
+		for index, content := range []string{"中文😃 50%_off", `\u4E2D\u6587\ud83d\ude03 50aboff`} {
 			sid := utility.GenerateUUID()
 			j.Event("reserve-agent-search-row", map[string]any{"session_id": sid, "agent_id": id})
-			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,'agent',jsonb_build_array($4::text),'[]')`, sid, id, owner, content); err != nil {
+			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference,name) VALUES ($1,$2,$3,'agent',jsonb_build_array($4::text),'[]',$5)`, sid, id, owner, "private-marker "+content, []string{"标题中文😃 50%_off", "中文😃 50aboff"}[index]); err != nil {
 				t.Fatal(err)
 			}
 		}
-		for keyword, want := range map[string]int64{"中文": 2, "中文😃": 2, "50%_OFF": 1, "%": 1, "_": 1, "没有": 0} {
+		for keyword, want := range map[string]int64{"private-marker": 0, "标题": 1, "中文": 2, "中文😃": 2, "50%_OFF": 1, "%": 1, "_": 1, "没有": 0} {
 			total, records, err := dao.NewChatSessionDAO().ListAgentSessions(t.Context(), dao.DB, dao.ListAgentSessionsParams{AgentID: id, UserID: owner, Page: 1, PageSize: 100, OrderBy: "id", Keywords: keyword})
 			if err != nil || int64(len(records)) != want || total != want {
 				t.Fatalf("keyword %q records=%d total=%d want=%d err=%v", keyword, len(records), total, want, err)

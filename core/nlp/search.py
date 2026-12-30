@@ -11,6 +11,7 @@ from typing import Any, SupportsFloat
 import numpy as np
 
 from api.db.db_models import async_db_connection, db_connection
+from common import settings
 from common.constants import DEFAULT_FUSION_WEIGHTS, PAGERANK_FLD, TAG_FLD
 from common.doc_store.doc_store_base import (
     EXACT_SCORE_NO_VECTOR,
@@ -27,7 +28,13 @@ from core.nlp import is_english, query, rag_tokenizer
 
 
 def index_name(uid: str | list[str], kb_names: str | list[str] | None = None) -> list[str]:
-    # return [f"multirag_{uid}_{kb_name}" for kb_name in kb_names]
+    if settings.DOC_ENGINE_SERENEDB:
+        # All datasets of one tenant share a physical table. Keep the
+        # distinct KB IDs in the bound query even when a table is repeated.
+        tenants = [uid] if isinstance(uid, str) else uid
+        if any(not isinstance(tenant, str) or not tenant.strip() for tenant in tenants):
+            raise ValueError("A tenant id is required")
+        return list(dict.fromkeys(f"multirag_{tenant}" for tenant in tenants))
     if kb_names is None:
         kb_names = []
     elif isinstance(kb_names, str):
@@ -68,8 +75,15 @@ def index_name(uid: str | list[str], kb_names: str | list[str] | None = None) ->
     return []
 
 
-def index_name_one(uid, kb_name):
+def index_name_one(uid: str, kb_name: str) -> str:
+    if settings.DOC_ENGINE_SERENEDB:
+        return index_name(uid)[0]
     return f"multirag_{uid}_{kb_name}"
+
+
+def management_options() -> dict[str, bool]:
+    """For authenticated document administration only, never request data."""
+    return {"include_unavailable": True} if settings.DOC_ENGINE_SERENEDB else {}
 
 
 def _chunk_scalar(value: object) -> str:
@@ -273,8 +287,23 @@ class Dealer:
         return condition
 
     async def search(
-        self, req: dict[str, Any], idx_names: str | list[str], kb_ids: list[str], emb_mdl: Any = None, highlight: bool | list | None = False, rank_feature: dict | None = None
+        self,
+        req: dict[str, Any],
+        idx_names: str | list[str],
+        kb_ids: list[str],
+        emb_mdl: Any = None,
+        highlight: bool | list | None = False,
+        rank_feature: dict | None = None,
+        *,
+        include_unavailable: bool = False,
     ) -> SearchResult:
+        visibility: dict[str, Any] = {}
+        if "dataset_indices" in req and self.dataStore.db_type() == "serenedb":
+            visibility["dataset_indices"] = req["dataset_indices"]
+        if include_unavailable:
+            if self.dataStore.db_type() != "serenedb" or len(kb_ids) != 1 or len(req.get("doc_ids") or []) != 1:
+                raise ValueError("Management search requires one authorized document")
+            visibility["include_unavailable"] = True
         if req.get("doc_ids") == [] or req.get("id") == []:
             return self.SearchResult(total=0, ids=[], query_vector=[], field={}, highlight={}, aggregation=[], keywords=[])
         if highlight is None:
@@ -317,7 +346,7 @@ class Dealer:
         src: list[str] = list(req.get("fields", default_fields))
         if req.get("source_read"):
             src.extend(("removed_kwd", "toc_kwd"))
-            if self.dataStore.db_type() in ("milvus", "elasticsearch", "opensearch"):
+            if self.dataStore.db_type() in ("milvus", "elasticsearch", "opensearch", "serenedb"):
                 src.append("compile_kwd")
         if self.dataStore.db_type() == "infinity":
             if "row_id()" not in src:
@@ -415,7 +444,7 @@ class Dealer:
             order_by = OrderByExpr()
             if req.get("sort"):
                 order_by.asc("chunk_order_int").asc("page_num_int").asc("top_int").desc("create_timestamp_flt")
-            res = await thread_pool_exec(self.dataStore.search, src, [], filters, [], order_by, offset, limit, idx_names, kb_ids)
+            res = await thread_pool_exec(self.dataStore.search, src, [], filters, [], order_by, offset, limit, idx_names, kb_ids, **visibility)
             keywords_raw: list[str] = []
             return _build_result(res, keywords_raw)
 
@@ -455,7 +484,9 @@ class Dealer:
             match_exprs.append(FusionExpr("weighted_sum", topk, {"weights": f"{weight_sparse:g},{weight_dense:g}"}))
         order_by = OrderByExpr()
         logging.info("Executing %s retrieval", mode)
-        res = await thread_pool_exec(self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature)
+        res = await thread_pool_exec(
+            self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature, **visibility
+        )
         # Relax relevance only; document, availability and permission predicates
         # remain identical. Copy expressions because adapters may rewrite them.
         if match_dense is not None and self.dataStore.get_total(res) == 0:
@@ -465,7 +496,9 @@ class Dealer:
                 match_text_low.topn = topk
                 match_exprs[0] = match_text_low
             match_dense.extra_options["similarity"] = min(float(req.get("similarity", 0.1)), 0.17)
-            res = await thread_pool_exec(self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature)
+            res = await thread_pool_exec(
+                self.dataStore.search, src, highlight_fields, filters.copy(), deepcopy(match_exprs), order_by, offset, limit, idx_names, kb_ids, rank_feature=rank_feature, **visibility
+            )
         return _build_result(res, keywords_raw)
 
     def get_aggregation(self, res, g):
@@ -886,6 +919,7 @@ class Dealer:
         chunk_ids: list[str] | None = None,
         source_reader_id: str | None = None,
         dataset_map_fallback: bool = False,
+        must_not: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """
         Args:
@@ -929,6 +963,8 @@ class Dealer:
             "vector_similarity_weight": vector_similarity_weight,
         }
 
+        if must_not:
+            req["must_not"] = must_not
         fallback_scope = None
         if dataset_map_fallback:
             from sqlalchemy import select
@@ -968,10 +1004,18 @@ class Dealer:
         if kb_ids is not None:
             if not kb_ids:
                 return ranks
-            if len(idxnms) != len(kb_ids):
+            bindings = idxnms
+            if self.dataStore.db_type() == "serenedb":
+                # index_name deduplicates physical tables. Retain each dataset's
+                # original owner before joining results across those tables.
+                owners = [tenant_id] if isinstance(tenant_id, str) else tenant_id
+                if len(owners) == 1:
+                    owners = owners * len(kb_ids)
+                bindings = [index_name_one(owner, "") for owner in owners]
+            if len(bindings) != len(kb_ids):
                 raise ValueError("Each selected dataset must have one tenant/name index binding")
             req["kb_ids"] = kb_ids
-            req["dataset_indices"] = list(zip(idxnms, kb_ids, strict=True))
+            req["dataset_indices"] = list(zip(bindings, kb_ids, strict=True))
         if not idxnms:
             logging.warning("No valid index names built: tenant_id=%s, kb_names=%s", tenant_id, kb_names)
             return ranks
@@ -1001,6 +1045,7 @@ class Dealer:
                     or any(row.get(key) for key in ("knowledge_graph_kwd", "raptor_kwd", "compile_kwd", "toc_kwd"))
                 ):
                     raise PermissionError("Invalid compiled source binding")
+        sim: list[float] | np.ndarray
         if chunk_ids is not None and not rerank_mdl:
             # Preserve the publication's evidence order without inventing a
             # lexical or vector score for an exact read.
@@ -1033,6 +1078,8 @@ class Dealer:
                 # BM25 原始分和融合分无法拆出分量，保持未计算。排序特征在下方另行叠加。
                 tsim = None
                 vsim = sim.copy() if weight_sparse <= 0 else None
+            elif db_type == "serenedb":
+                sim, tsim, vsim = self.rerank(sres, question, weight_sparse, weight_dense, rank_feature=rank_feature)
             elif db_type in ["elasticsearch", "opensearch"]:
                 if sres.query_vector:
                     knn_scores = await self._knn_scores(sres, idxnms, search_kb_ids, self.get_filters(req))
@@ -1143,7 +1190,13 @@ class Dealer:
 
         return ranks
 
-    def sql_retrieval(self, sql, fetch_size=128, format="json"):
+    def sql_retrieval(self, sql: str, fetch_size: int = 128, format: str = "json", *, table_name: str = "", kb_ids: list[str] | None = None) -> Any:
+        if self.dataStore.db_type() == "serenedb":
+            from core.utils.serenedb_conn import SereneDBConnection
+
+            if not isinstance(self.dataStore, SereneDBConnection):
+                raise ValueError("Expected the selected SereneDB store")
+            return self.dataStore.sql(sql, fetch_size, format, table_name=table_name, kb_ids=kb_ids)
 
         # from api.settings import chat_logger
         sql = re.sub(r"[ `]+", " ", sql)
@@ -1155,8 +1208,8 @@ class Dealer:
             match = f" MATCH({fld}, '{rag_tokenizer.fine_grained_tokenize(rag_tokenizer.tokenize(v))}', 'operator=OR;minimum_should_match=30%') "
             replaces.append((f"{r.group(1)}{r.group(2)}'{r.group(3)}'", match))
 
-        for p, r in replaces:
-            sql = sql.replace(p, r, 1)
+        for pattern, replacement in replaces:
+            sql = sql.replace(pattern, replacement, 1)
         logging.info(f"To es: {sql}")
 
         tbl = self.dataStore.sql(sql, fetch_size, format)
@@ -1459,7 +1512,18 @@ class Dealer:
                 parents[(kb_id, doc_id, parent_id)].append(child)
 
         for (kb_id, doc_id, parent_id), children in parents.items():
-            parent = self.dataStore.get(parent_id, indices[kb_id], [kb_id])
+            if self.dataStore.db_type() == "serenedb":
+                from core.utils.serenedb_conn import SereneDBConnection
+
+                if not isinstance(self.dataStore, SereneDBConnection):
+                    raise TypeError("SereneDB parent expansion requires the bound document engine")
+                parent = None
+                for child in children:
+                    parent = self.dataStore.source_parent(indices[kb_id], kb_id, doc_id, child["chunk_id"], parent_id)
+                    if parent is not None:
+                        break
+            else:
+                parent = self.dataStore.get(parent_id, indices[kb_id], [kb_id])
             if parent is None or _chunk_scalar(parent.get("kb_id")) != kb_id or _chunk_scalar(parent.get("doc_id")) != doc_id:
                 # Children already passed SQL and retrieval availability filters.
                 # Missing or incorrectly scoped parents must not erase their recall.

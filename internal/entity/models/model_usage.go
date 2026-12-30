@@ -2,65 +2,11 @@ package models
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strings"
 
 	"multirag/internal/common"
 )
-
-// Numeric pointers preserve a reported zero. A null/empty object or an object
-// containing only unrelated provider metadata is not a usage report.
-type replyUsage struct {
-	Prompt     *int `json:"prompt_tokens"`
-	Completion *int `json:"completion_tokens"`
-	Input      *int `json:"input_tokens"`
-	Output     *int `json:"output_tokens"`
-	Total      *int `json:"total_tokens"`
-}
-
-func (u *replyUsage) counts() (*TokenUsage, error) {
-	if u == nil {
-		return nil, nil
-	}
-	input, output := u.Prompt, u.Completion
-	if input == nil {
-		input = u.Input
-	}
-	if output == nil {
-		output = u.Output
-	}
-	if input == nil && output == nil && u.Total == nil {
-		return nil, nil
-	}
-	var counts TokenUsage
-	if input != nil {
-		counts.PromptTokens = *input
-	}
-	if output != nil {
-		counts.CompletionTokens = *output
-	}
-	if u.Total != nil {
-		counts.TotalTokens = *u.Total
-	}
-	if counts.TotalTokens == 0 {
-		counts.TotalTokens = counts.PromptTokens + counts.CompletionTokens
-	}
-	if counts.PromptTokens < 0 || counts.CompletionTokens < 0 || counts.TotalTokens < 0 {
-		return nil, fmt.Errorf("invalid token usage")
-	}
-	return &counts, nil
-}
-
-// OpenAI-compatible adapters allow providers without standard usage metadata.
-func extractUsageFromMap(raw json.RawMessage) *TokenUsage {
-	var usage replyUsage
-	if len(raw) == 0 || json.Unmarshal(raw, &usage) != nil {
-		return nil
-	}
-	counts, _ := usage.counts()
-	return counts
-}
 
 // Reports are snapshots, not deltas. The run-level accounting path remains
 // the single writer of token totals.
@@ -100,7 +46,7 @@ func safeRequestID(id string, api *APIConfig) string {
 			if json.Unmarshal([]byte(key), &envelope) != nil {
 				return ""
 			}
-			for _, field := range []string{"api_key", "ark_api_key", "secret_key", "access_key", "token", "voice_id"} {
+			for _, field := range []string{"api_key", "ark_api_key", "secret_key", "access_key", "token", "voice_id", "group_id", "bedrock_ak", "bedrock_sk", "bedrock_session_token", "aws_external_id"} {
 				if value, ok := envelope[field].(string); ok && value != "" && strings.Contains(id, value) {
 					return ""
 				}
@@ -172,11 +118,15 @@ type chatStreamUsage struct {
 }
 
 func (s *chatStreamUsage) accept(w wireUsage) {
-	if id := w.id(); id != "" {
+	s.record(w.id(), extractUsageFromMap(w.Usage))
+}
+
+func (s *chatStreamUsage) record(id string, counts *TokenUsage) {
+	if id != "" {
 		s.id = id
 	}
-	if u := extractUsageFromMap(w.Usage); u != nil {
-		s.counts = u
+	if counts != nil {
+		s.counts = counts
 	}
 }
 

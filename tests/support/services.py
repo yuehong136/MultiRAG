@@ -7,6 +7,7 @@ No application modules are imported until service endpoints have been resolved.
 import copy
 import os
 import re
+import secrets
 import time
 from contextlib import ExitStack
 from typing import Any
@@ -27,7 +28,7 @@ def service_images() -> dict[str, str]:
         services = YAML(typ="safe").load(stream)["services"]
     return {
         name: re.sub(r"\$\{(\w+):-([^}]+)\}", lambda match: os.environ.get(match[1]) or match[2], str(services[key]["image"]))
-        for name, key in {"postgresql": "postgres", "redis": "redis", "minio": "minio", "milvus": "milvus-standalone", "infinity": "infinity", "elasticsearch": "es01"}.items()
+        for name, key in {"postgresql": "postgres", "redis": "redis", "minio": "minio", "milvus": "milvus-standalone", "infinity": "infinity", "serenedb": "serenedb", "elasticsearch": "es01"}.items()
     }
 
 
@@ -72,6 +73,19 @@ def probe(service: str, configs: dict[str, Any]) -> str | None:
             if not version.startswith("2."):
                 raise ValueError("Metadata integration requires OpenSearch 2")
             return version
+    if service == "serenedb":
+        # Do not consult the application DSN or metadata database. Require
+        # an explicitly disposable listener and its native JSON function.
+        import psycopg
+
+        dsn = os.environ.get("SERENEDB_TEST_DSN")
+        if not dsn:
+            raise ValueError("Missing dedicated SereneDB test service")
+        with psycopg.connect(dsn, connect_timeout=3, autocommit=True, prepare_threshold=None) as connection:
+            row = connection.execute("""SELECT json_extract_string(CAST('{"service":"serenedb"}' AS JSON), 'service')""").fetchone()
+            if row != ("serenedb",):
+                raise ValueError("SereneDB JSON probe failed")
+        return None
     conf = configs.get(service)
     if not conf:
         raise ValueError(f"Missing configuration section: {service}")
@@ -186,6 +200,7 @@ class ServiceManager:
                 not self.allow_containers
                 or service == "milvus"
                 or (service == "infinity" and os.environ.get("INFINITY_TEST_URI"))
+                or (service == "serenedb" and os.environ.get("SERENEDB_TEST_DSN"))
                 or (service == "elasticsearch" and os.environ.get("METADATA_TEST_ES_URL"))
                 or (service == "opensearch" and os.environ.get("METADATA_TEST_OS_URL"))
             ):
@@ -205,6 +220,8 @@ class ServiceManager:
                     if time.monotonic() >= deadline:
                         raise ServiceError(f"Test container {service} is not ready ({type(error).__name__})") from None
                     time.sleep(0.25)
+        if service == "serenedb":
+            self._set_endpoint("SERENEDB_DSN", os.environ["SERENEDB_TEST_DSN"])
         if service == "infinity":
             # SDK fixtures use the environment, while application clients and
             # subprocess overlays read CONFIGS. Publish only the ready endpoint.
@@ -216,6 +233,13 @@ class ServiceManager:
                 self.stack.callback(self._restore, service, copy.deepcopy(self.configs[service]))
                 self.configs[service] = dict(self.configs[service], uri=uri)
         self.ready[service] = {"source": source, "version": version, "seconds": round(time.monotonic() - started, 4)}
+
+    def _set_endpoint(self, name: str, value: str) -> None:
+        if name in os.environ:
+            self.stack.callback(os.environ.__setitem__, name, os.environ[name])
+        else:
+            self.stack.callback(os.environ.pop, name, None)
+        os.environ[name] = value
 
     def _start(self, service: str) -> None:
         images = service_images()
@@ -245,6 +269,14 @@ class ServiceManager:
 
             container = DockerContainer(images[service]).with_exposed_ports(23817)
             port = 23817
+        elif service == "serenedb":
+            from testcontainers.core.container import DockerContainer
+
+            password = secrets.token_hex(24)
+            port = 7890
+            # Docker SDK accepts an IP/port tuple for local-only publishing.
+            binding: Any = ("127.0.0.1", None)
+            container = DockerContainer(images[service]).with_env("POSTGRES_PASSWORD", password).with_bind_ports(port, binding)
         elif service == "opensearch":
             from testcontainers.core.container import DockerContainer
 
@@ -275,6 +307,9 @@ class ServiceManager:
         self.stack.callback(container.stop)
         container.start()
         host, mapped_port = container_host(container), int(container.get_exposed_port(port))
+        if service == "serenedb":
+            self._set_endpoint("SERENEDB_TEST_DSN", f"postgresql://postgres:{password}@{host}:{mapped_port}/postgres?sslmode=disable")
+            return
         if service in {"elasticsearch", "opensearch"}:
             key = "METADATA_TEST_ES_URL" if service == "elasticsearch" else "METADATA_TEST_OS_URL"
             self.stack.callback(os.environ.pop, key, None)

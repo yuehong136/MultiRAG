@@ -40,17 +40,15 @@ type AutoMetadataConfig struct {
 
 // CreateDatasetRequest represents the request for creating a dataset.
 type CreateDatasetRequest struct {
-	Name               string                 `json:"name" binding:"required"`
-	Avatar             *string                `json:"avatar,omitempty"`
-	Description        *string                `json:"description,omitempty"`
-	EmbeddingModel     *string                `json:"embedding_model,omitempty"`
-	Permission         *string                `json:"permission,omitempty"`
-	ParserID           *string                `json:"parser_id,omitempty"`
-	ParseType          *int                   `json:"parse_type,omitempty"`
-	PipelineID         *string                `json:"pipeline_id,omitempty"`
-	ParserConfig       map[string]interface{} `json:"parser_config,omitempty"`
-	AutoMetadataConfig *AutoMetadataConfig    `json:"auto_metadata_config,omitempty"`
-	Ext                map[string]interface{} `json:"ext,omitempty"`
+	Language *string `json:"language,omitempty"`
+	Name     string  `json:"name" binding:"required"`
+
+	EmbeddingModel *string                `json:"embedding_model,omitempty"`
+	Permission     *string                `json:"permission,omitempty"`
+	ParserID       *string                `json:"parser_id,omitempty"`
+	ParseType      *int                   `json:"parse_type,omitempty"`
+	PipelineID     *string                `json:"pipeline_id,omitempty"`
+	ParserConfig   map[string]interface{} `json:"parser_config,omitempty"`
 }
 
 type DatasetConnectorRequest struct {
@@ -66,18 +64,17 @@ type UpdateDatasetRequest struct {
 	Description            *string                    `json:"description,omitempty"`
 	Language               *string                    `json:"language,omitempty"`
 	Connectors             *[]DatasetConnectorRequest `json:"connectors,omitempty"`
-	EmbdID                 *string                    `json:"embd_id,omitempty"`
-	EmbeddingModel         *string                    `json:"embedding_model,omitempty"`
-	Permission             *string                    `json:"permission,omitempty"`
-	ParserID               *string                    `json:"parser_id,omitempty"`
-	ParseType              *int                       `json:"parse_type,omitempty"`
-	Pagerank               *int64                     `json:"pagerank,omitempty"`
-	ParserConfig           map[string]interface{}     `json:"parser_config,omitempty"`
+
+	EmbeddingModel *string                `json:"embedding_model,omitempty"`
+	Permission     *string                `json:"permission,omitempty"`
+	ParserID       *string                `json:"parser_id,omitempty"`
+	ParseType      *int                   `json:"parse_type,omitempty"`
+	Pagerank       *int64                 `json:"pagerank,omitempty"`
+	ParserConfig   map[string]interface{} `json:"parser_config,omitempty"`
 	// Both null and an empty object are intentional no-ops on a partial update.
-	ParserConfigProvided bool                   `json:"-"`
-	PipelineID           *string                `json:"pipeline_id,omitempty"`
-	AutoMetadataConfig   *AutoMetadataConfig    `json:"auto_metadata_config,omitempty"`
-	Ext                  map[string]interface{} `json:"ext,omitempty"`
+	ParserConfigProvided bool                `json:"-"`
+	PipelineID           *string             `json:"pipeline_id,omitempty"`
+	AutoMetadataConfig   *AutoMetadataConfig `json:"auto_metadata_config,omitempty"`
 }
 
 type CheckEmbeddingRequest struct {

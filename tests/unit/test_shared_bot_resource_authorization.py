@@ -27,6 +27,16 @@ def test_retired_custom_endpoints_are_absent(client: TestClient) -> None:
     assert "/api/v1/agentbots/{agent_id}/inputs" in paths
 
 
+def test_shared_retrieval_schema_documents_the_strict_json_window(client: TestClient) -> None:
+    spec = client.app.openapi()
+    ref = spec["paths"]["/api/v1/searchbots/retrieval"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    fields = spec["components"]["schemas"][ref.split("/")[-1]]["properties"]
+    assert fields["page"]["minimum"] == fields["page"]["default"] == 1
+    assert fields["size"]["minimum"] == 1 and fields["size"]["maximum"] == 100 and fields["size"]["default"] == 30
+    assert fields["page"]["type"] == fields["size"]["type"] == "integer"
+    assert "page_size" not in fields
+
+
 @pytest.mark.parametrize("membership_role", [None, "invite", "unknown"])
 @pytest.mark.parametrize(
     ("method", "path", "body"),
@@ -113,7 +123,7 @@ def test_shared_retrieval_uses_dataset_visibility_before_models(shared_client: T
     for service, method in [(module.KnowledgebaseService, "get_by_ids"), (module.SearchService, "get_detail")]:
         monkeypatch.setattr(service, method, forbidden)
     monkeypatch.setattr(module, "build_named_bundle_async", forbidden)
-    response = shared_client.post("/api/v1/searchbots/retrieval_test", json={"question": "q", "kb_id": ["foreign"]})
+    response = shared_client.post("/api/v1/searchbots/retrieval", json={"question": "q", "kb_id": ["foreign"]})
     assert response.status_code == 200 and response.json()["retcode"] == 103
     assert visible.call_args.args[1:] == ("foreign", "owner")
     forbidden.assert_not_called()

@@ -18,6 +18,7 @@ func RegisterAgentExecutionRoutes(v1 *gin.RouterGroup, h *handler.AgentHandler) 
 		v1.Match([]string{"POST", "GET", "PUT", "PATCH", "DELETE", "HEAD"}, "/agents/:agent_id"+suffix, h.Webhook)
 	}
 	v1.GET("/agents/:agent_id", h.GetAgent)
+	v1.GET("/agents/:agent_id/logs/:message_id", h.GetAgentLogs)
 	v1.PUT("/agents/:agent_id", h.UpdateAgent)
 	v1.DELETE("/agents/:agent_id", h.DeleteAgent)
 	v1.POST("/agents/:agent_id/publish", h.PublishAgent)

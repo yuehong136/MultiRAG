@@ -15,7 +15,8 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"golang.org/x/crypto/pbkdf2"
-	"multirag/internal/server"
+
+	serverconfig "multirag/internal/server/config"
 )
 
 // ObjectStore uses strict MinIO errors; the generic legacy adapter loses not-found information.
@@ -25,7 +26,7 @@ type ObjectStore struct {
 	crypto         cipher.Block
 }
 
-func NewObjectStore(cfg *server.MinioConfig) (*ObjectStore, error) {
+func NewObjectStore(cfg *serverconfig.MinioConfig) (*ObjectStore, error) {
 	if cfg == nil {
 		return nil, fault(503, "STORAGE_UNAVAILABLE")
 	}

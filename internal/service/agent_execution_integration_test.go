@@ -29,6 +29,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"multirag/internal/agent/component"
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
@@ -37,7 +38,7 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/service/nlp"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -78,6 +79,47 @@ type agentExecutionFixture struct {
 	modelCalls                              atomic.Int32
 }
 
+// Tool message IDs are generated inside the run. Reserve the exact keys
+// before the Redis transaction and independently verify cleanup.
+type agentLogJournal struct {
+	sync.Mutex
+	f    *agentExecutionFixture
+	keys map[string]bool
+}
+
+func (j *agentLogJournal) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (j *agentLogJournal) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (j *agentLogJournal) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		if err := j.reserveLogKeys(ctx, cmds); err != nil {
+			return err
+		}
+		// A fresh connection may run its own initialization pipeline via
+		// this hook. Never hold the journal mutex across that round trip.
+		return next(ctx, cmds)
+	}
+}
+
+func (j *agentLogJournal) reserveLogKeys(ctx context.Context, cmds []redis.Cmder) error {
+	j.Lock()
+	defer j.Unlock()
+	for _, cmd := range cmds {
+		if cmd.Name() != "set" {
+			continue
+		}
+		key, _ := cmd.Args()[1].(string)
+		if j.keys[key] || (!strings.HasPrefix(key, "agent-log-task:") && !strings.HasSuffix(key, "-logs")) {
+			continue
+		}
+		j.f.journal.Event("reserve-tool-log", map[string]any{"key": key})
+		if count, err := j.f.redisRead.Exists(ctx, key).Result(); err != nil || count != 0 {
+			return errors.New("agent tool log key already occupied")
+		}
+		j.keys[key] = true
+	}
+	return nil
+}
+
 func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 	t.Helper()
 	if os.Getenv("REQUIRE_SERVICES") != "1" {
@@ -116,7 +158,7 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 	if net.ParseIP(pgHost) == nil || !net.ParseIP(pgHost).IsLoopback() || net.ParseIP(redisHost) == nil || !net.ParseIP(redisHost).IsLoopback() || pgPort < 1 || pgPort > 65535 || redisPort < 1 || redisPort > 65535 {
 		t.Fatal("loopback PostgreSQL and Redis are required")
 	}
-	dbCfg := server.DatabaseConfig{Driver: "postgres", Host: pgHost, Port: pgPort, Username: cfg.GetString("postgresql.user"), Password: cfg.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
+	dbCfg := serverconfig.DatabaseConfig{Driver: "postgres", Host: pgHost, Port: pgPort, Username: cfg.GetString("postgresql.user"), Password: cfg.GetString("postgresql.password"), Database: "postgres", Schema: "public"}
 	if dbCfg.Username == "" {
 		t.Fatal("PostgreSQL role required")
 	}
@@ -202,6 +244,8 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 	options := &redis.Options{Addr: net.JoinHostPort(redisHost, fmt.Sprint(redisPort)), Password: cfg.GetString("redis.password"), DB: cfg.GetInt("redis.db")}
 	f.redis = redis.NewClient(options)
 	f.redisRead = redis.NewClient(options)
+	logs := &agentLogJournal{f: f, keys: map[string]bool{}}
+	f.redis.AddHook(logs)
 	t.Cleanup(func() { _ = f.redis.Close(); _ = f.redisRead.Close() })
 	if f.redis.Ping(ready).Err() != nil {
 		t.Fatal("required Redis unavailable")
@@ -211,6 +255,11 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 		defer cancel()
 		var cleanupErr, errorRead error
 		var remaining int64
+		logs.Lock()
+		for key := range logs.keys {
+			f.keys = append(f.keys, key)
+		}
+		logs.Unlock()
 		if len(f.keys) > 0 {
 			cleanupErr = f.redis.Del(ctx, f.keys...).Err()
 			remaining, errorRead = f.redisRead.Exists(ctx, f.keys...).Result()
@@ -409,19 +458,19 @@ func TestAgentExecutionIntegrationOwnerSettings(t *testing.T) {
 			{Title: agentTestString("Renamed")},
 			{DSL: agentMessageDSL("modified")},
 		} {
-			code, err := s.UpdateAgent(t.Context(), actor, row.ID, request)
+			_, code, err := s.UpdateAgent(t.Context(), actor, row.ID, request)
 			assertAgentDenied(t, code, err)
 			if read() != expected {
 				t.Fatal("denied update changed canvas or versions")
 			}
 		}
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Permission: agentTestString("team")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Permission: agentTestString("team")})
 	assertAgentSuccess(t, code, err)
 	if read() != expected {
 		t.Fatal("permission round trip changed existing settings")
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, settings)
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, settings)
 	assertAgentSuccess(t, code, err)
 	expected.permission, expected.title, expected.avatar = "me", "Private", "new"
 	if read() != expected {
@@ -446,7 +495,7 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	}
 	deniedTitle := "not-owned"
 	for _, actor := range []string{f.team, f.invited, f.revoked, f.disabled} {
-		code, err := s.UpdateAgent(t.Context(), actor, row.ID, &SaveAgentRequest{Title: &deniedTitle})
+		_, code, err := s.UpdateAgent(t.Context(), actor, row.ID, &SaveAgentRequest{Title: &deniedTitle})
 		assertAgentDenied(t, code, err)
 		_, code, err = s.PublishAgent(t.Context(), actor, row.ID)
 		assertAgentDenied(t, code, err)
@@ -461,7 +510,7 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	}
 
 	title := "updated"
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: &title})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: &title})
 	assertAgentSuccess(t, code, err)
 	var storedTitle string
 	if err := f.read.QueryRow("SELECT title FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&storedTitle); err != nil || storedTitle != title {
@@ -476,9 +525,9 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	if err := f.read.QueryRow("SELECT dsl::text FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&original); err != nil {
 		t.Fatal(err)
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Description: agentTestString("settings only"), Avatar: agentTestString("avatar"), CanvasCategory: agentTestString("agent_canvas")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Description: agentTestString("settings only"), Avatar: agentTestString("avatar"), CanvasCategory: agentTestString("agent_canvas")})
 	assertAgentSuccess(t, code, err)
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: json.RawMessage("[]"), Description: agentTestString("must not persist")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: json.RawMessage("[]"), Description: agentTestString("must not persist")})
 	assertAgentDenied(t, code, err)
 	if err := f.read.QueryRow("SELECT dsl::text, avatar, description, canvas_category FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&current, &avatar, &description, &category); err != nil || current != original || avatar != "avatar" || description != "settings only" || category != "agent_canvas" || !f.canvasRelease(t, row.ID) || f.versionCount(t, row.ID) != 1 {
 		t.Fatal("settings changed DSL, release, or saved versions", err)
@@ -514,14 +563,14 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 		t.Fatal("cross-canvas delete altered version")
 	}
 	// Renaming cannot silently duplicate an owner's other agent title.
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: other.Title})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: other.Title})
 	assertAgentDenied(t, code, err)
 	if err := f.read.QueryRow("SELECT title FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&storedTitle); err != nil || storedTitle != "updated" {
 		t.Fatal("failed duplicate rename changed title")
 	}
 	secondVersion, code, err := s.PublishAgent(t.Context(), f.owner, row.ID)
 	assertAgentSuccess(t, code, err)
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unpublished draft")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unpublished draft")})
 	assertAgentSuccess(t, code, err)
 	if f.canvasRelease(t, row.ID) {
 		t.Fatal("draft edit did not clear release")
@@ -633,7 +682,7 @@ func TestAgentExecutionIntegrationRunAndImmutableResume(t *testing.T) {
 	if channel != nil {
 		t.Fatal("invalid interrupt accepted")
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, waiting.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited draft must not run")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, waiting.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited draft must not run")})
 	assertAgentSuccess(t, code, err)
 	events = f.run(t, s, f.owner, waiting.ID, &AgentRunRequest{RunID: waitID, InterruptID: interruptID, Resume: "reply"})
 	if message := agentEvent(t, events, "message"); message.Data["content"] != "original first / reply" {
@@ -1039,10 +1088,10 @@ func TestAgentExecutionIntegrationDraftVersions(t *testing.T) {
 	row := f.create(t, s, f.owner, agentMessageDSL("initial"), "team")
 	save := func(text, title string) {
 		t.Helper()
-		code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL(text), Title: &title})
+		_, code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL(text), Title: &title})
 		assertAgentSuccess(t, code, err)
 	}
-	code, err := s.UpdateAgent(t.Context(), f.team, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unauthorized")})
+	_, code, err := s.UpdateAgent(t.Context(), f.team, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unauthorized")})
 	assertAgentDenied(t, code, err)
 	if f.versionCount(t, row.ID) != 0 {
 		t.Fatal("non-owner created a draft")
@@ -1065,7 +1114,7 @@ func TestAgentExecutionIntegrationDraftVersions(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
-			code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited")})
+			_, code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited")})
 			if code != common.CodeSuccess || err != nil {
 				t.Errorf("concurrent draft %d %v", code, err)
 			}
@@ -1102,7 +1151,7 @@ func TestAgentExecutionIntegrationDraftRollback(t *testing.T) {
 	assertAgentSuccess(t, code, err)
 	f.journal.Event("reserve-version-failure", map[string]any{"table": "usr_ai.t_ai_user_canvas_version", "constraint": "draft_failure"})
 	f.exec(t, "ALTER TABLE t_ai_user_canvas_version ADD CONSTRAINT draft_failure CHECK (release)")
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("failed"), Title: agentTestString("wrong")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("failed"), Title: agentTestString("wrong")})
 	if err == nil || code != common.CodeServerError {
 		t.Fatal("draft failure not reported", code, err)
 	}
@@ -1111,7 +1160,7 @@ func TestAgentExecutionIntegrationDraftRollback(t *testing.T) {
 		t.Fatal("failed draft was partially committed", err)
 	}
 	f.exec(t, "ALTER TABLE t_ai_user_canvas_version DROP CONSTRAINT draft_failure")
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("retry")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("retry")})
 	assertAgentSuccess(t, code, err)
 	if f.versionCount(t, row.ID) != 2 || f.canvasRelease(t, row.ID) {
 		t.Fatal("retry lost the release or failed to save draft")
@@ -1184,7 +1233,7 @@ func TestAgentExecutionIntegrationSearchToDocument(t *testing.T) {
 			t.Fatalf("missing retrieval payload: %v", frame)
 		}
 	}
-	payload, err := store.Get(f.owner, docID)
+	payload, err := store.Get(t.Context(), f.owner, docID)
 	if err != nil || !strings.Contains(string(payload), "source text") || strings.Contains(string(payload), "unused") {
 		t.Fatalf("stored text: %q err=%v", payload, err)
 	}
@@ -1247,11 +1296,16 @@ type agentRetrievalEngine struct {
 
 func (e *agentRetrievalEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.requests = append(e.requests, req)
+	if len(req.KbIDs) == 1 && req.KbIDs[0] == "kb-2" {
+		return &types.SearchResult{Chunks: []map[string]any{{"id": "chunk-2", "doc_id": "doc-2", "kb_id": "kb-2", "docnm_kwd": "second", "content_ltks": "budget plan", "content_with_weight": "second budget plan"}}, Total: 1}, nil
+	}
 	return &types.SearchResult{Chunks: []map[string]any{{"id": "chunk-1", "doc_id": "doc-1", "kb_id": "kb-1", "docnm_kwd": "report", "content_ltks": "budget plan", "content_with_weight": "budget plan {sys.query} {{sys.query}}"}}, Total: 1}, nil
 }
-func (*agentRetrievalEngine) GetDocIDs(_ []map[string]any) []string { return []string{"chunk-1"} }
+func (*agentRetrievalEngine) GetDocIDs(rows []map[string]any) []string {
+	return []string{rows[0]["id"].(string)}
+}
 func (*agentRetrievalEngine) GetFields(chunks []map[string]any, _ []string) map[string]map[string]any {
-	return map[string]map[string]any{"chunk-1": chunks[0]}
+	return map[string]map[string]any{chunks[0]["id"].(string): chunks[0]}
 }
 func (*agentRetrievalEngine) GetAggregation(_ []map[string]any, _ string) []map[string]any {
 	return nil
@@ -1442,6 +1496,54 @@ func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
 	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
+
+	t.Run("independent retrieval tools", func(t *testing.T) {
+		f.journal.Event("reserve-agent-second-source", map[string]any{"document_id": "doc-2", "dataset_id": "kb-2"})
+		tx := f.db.WithContext(t.Context()).Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		if err := tx.Exec(`INSERT INTO t_ai_knowledgebases(id,tenant_id,created_by,status,permission,name) VALUES ('kb-2',?,?,'1','team','second')`, f.owner, f.owner).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Exec(`INSERT INTO t_ai_documents(id,kb_id) VALUES ('doc-2','kb-2')`).Error; err != nil {
+			t.Fatal(err)
+		}
+		isolated := &agentRetrievalEngine{}
+		saved := agenttool.GetRetrievalService()
+		agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(isolated))
+		t.Cleanup(func() { agenttool.SetRetrievalService(saved) })
+		tools, err := agenttool.BuildAll([]string{"Retrieval", "Retrieval"}, map[string]map[string]any{
+			"search_my_dateset_0": {"dataset_ids": []string{"kb-1"}},
+			"search_my_dateset_1": {"dataset_ids": []string{"kb-2"}},
+		})
+		if err != nil || len(tools) != 2 {
+			t.Fatal(err)
+		}
+		state := runtime.NewCanvasState("repeat", "task")
+		state.SetSys("user_id", f.team)
+		state.SetSys("tenant_id", f.team)
+		ctx := runtime.WithComponentDB(runtime.WithState(t.Context(), state), tx)
+		for i, item := range tools {
+			doc := fmt.Sprintf("doc-%d", i+1)
+			dataset := fmt.Sprintf("kb-%d", i+1)
+			reply, err := item.(*agenttool.RetrievalTool).InvokableRun(ctx, `{"query":"budget plan"}`)
+			chunks := state.GetRetrievalChunks()
+			if err != nil || !strings.Contains(reply, doc) || len(chunks) == 0 || chunks[len(chunks)-1]["document_id"] != doc {
+				t.Fatalf("tool %d references: %v, %v", i, chunks, err)
+			}
+			if len(isolated.requests) != i+1 || strings.Join(isolated.requests[i].KbIDs, ",") != dataset {
+				t.Fatal("wrong retrieval scope")
+			}
+		}
+		if err := tx.Exec(`UPDATE t_ai_knowledgebases SET permission='me' WHERE id='kb-2'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tools[1].(*agenttool.RetrievalTool).InvokableRun(ctx, `{"query":"budget plan"}`); err == nil || len(isolated.requests) != 2 {
+			t.Fatal("second tool ignored withdrawn permission")
+		}
+	})
 
 	t.Run("tool respects uncommitted dataset and document changes", func(t *testing.T) {
 		tx := f.db.WithContext(t.Context()).Begin()
@@ -1673,7 +1775,10 @@ func runAgentStreamingModel(t *testing.T, kind, action, template, want string) [
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"reasoning_content":"想法","content":"甲"}}]}`+"\n\n")
+		// Independent provider frames must reach the client before the final delta.
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"reasoning_content":"想法"}}]}`+"\n\n")
+		w.(http.Flusher).Flush()
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"甲"}}]}`+"\n\n")
 		w.(http.Flusher).Flush()
 		select {
 		case <-r.Context().Done():
@@ -1762,6 +1867,15 @@ func runAgentStreamingModel(t *testing.T, kind, action, template, want string) [
 		seen = append(seen, event)
 		if !first && event.Event == "message" && event.Data["content"] == "甲" && action != "buffered" {
 			first = true
+			var early strings.Builder
+			for _, frame := range seen {
+				if frame.Event == "message" {
+					early.WriteString(AgentMessageText(frame.Data))
+				}
+			}
+			if !strings.HasSuffix(early.String(), "<think>想法</think>甲") {
+				t.Fatalf("out-of-order live response %q", early.String())
+			}
 			select {
 			case <-closed:
 				t.Fatal("provider already finished")
@@ -1885,7 +1999,7 @@ func TestAgentExecutionIntegrationSessionHistory(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	f.exec(t, `UPDATE t_ai_api4conversations SET dsl=to_jsonb(dsl::text) WHERE id=?`, first.SessionID)
-	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replaced")})
+	_, code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replaced")})
 	assertAgentSuccess(t, code, err)
 	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
 	assertAgentSuccess(t, code, err)
@@ -2070,7 +2184,7 @@ func TestAgentExecutionIntegrationExplicitSession(t *testing.T) {
 		t.Fatal("occupied session key")
 	}
 	f.keys = append(f.keys, key)
-	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replacement")})
+	_, code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replacement")})
 	assertAgentSuccess(t, code, err)
 	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
 	assertAgentSuccess(t, code, err)
@@ -2285,6 +2399,39 @@ func TestAgentExecutionIntegrationQuerit(t *testing.T) {
 	if err != nil || bytes.Contains(encoded, []byte("configured-secret")) || bytes.Contains(encoded, []byte("internal-only")) {
 		t.Fatal("private search fields in agent events")
 	}
+	message := agentEvent(t, events, "message_end").MessageID
+	index, logs := agentLogIndex(row.ID, message), agentLogKey(run, message)
+	for _, key := range []string{index, logs} {
+		if ttl, err := f.redisRead.TTL(ctx, key).Result(); err != nil || ttl <= 0 || ttl > 10*time.Minute {
+			t.Fatalf("missing or unbounded tool log: %v %v", ttl, err)
+		}
+	}
+	if task, err := f.redisRead.Get(ctx, index).Result(); err != nil || task != fmt.Sprintf("%q", run) {
+		t.Fatal("log index did not match the executing run")
+	}
+	raw, err := f.redisRead.Get(ctx, logs).Bytes()
+	if err != nil || !bytes.Contains(raw, []byte("find report")) || !bytes.Contains(raw, []byte("reference text")) || bytes.Contains(raw, []byte("configured-secret")) || bytes.Contains(raw, []byte("internal-only")) {
+		t.Fatalf("invalid tool log: %v", err)
+	}
+	private, code, err := s.GetAgentLogs(ctx, f.owner, row.ID, message)
+	if err != nil || code != common.CodeSuccess || !bytes.Equal(private.(json.RawMessage), raw) {
+		t.Fatalf("private log: %v %v", code, err)
+	}
+	if _, code, err := s.GetAgentLogs(ctx, f.team, row.ID, message); err == nil || code == common.CodeSuccess {
+		t.Fatal("TEAM access disclosed builder diagnostics")
+	}
+	visible, code, err := readAgentLogs(ctx, s.runClient, row.ID, message, true)
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("public log: %v %v", code, err)
+	}
+	steps := visible.([]agentLogStep[publicAgentCall])
+	if len(steps) != 1 || steps[0].ComponentID != "a" || len(steps[0].Trace) != 1 || steps[0].Trace[0].ToolName != "querit_search" || steps[0].Trace[0].ElapsedTime == nil {
+		t.Fatalf("wrong tool timeline: %+v", steps)
+	}
+	public, _ := json.Marshal(visible)
+	if bytes.Contains(public, []byte("report")) || bytes.Contains(public, []byte("untrusted")) || bytes.Contains(public, []byte("reference text")) {
+		t.Fatal("private tool data reached shared timeline")
+	}
 	end := agentEvent(t, events, "message_end").Data
 	ref, ok := end["reference"].(map[string]any)
 	if !ok || ref["total"] != 1 {
@@ -2297,4 +2444,56 @@ func TestAgentExecutionIntegrationQuerit(t *testing.T) {
 		t.Fatalf("session readback: %q %q %d err=%v", content, source, total, err)
 	}
 	f.journal.Event("agent-querit-readback", map[string]any{"references": total, "requests": calls.Load()})
+}
+
+func TestAgentLogConcurrentCallsAndCancellation(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	ctx := t.Context()
+	client := f.service().runClient
+	id, run := agentTestID(), agentTestID()
+	a := &agentToolLog{client: f.redis, canvasID: id, runID: run, messageID: agentTestID()}
+	b := &agentToolLog{client: f.redis, canvasID: id, runID: run, messageID: agentTestID()}
+	var calls sync.WaitGroup
+	for _, writer := range []*agentToolLog{a, b} {
+		for n := range 8 {
+			calls.Add(1)
+			go func() {
+				defer calls.Done()
+				writer.record(ctx, "agent", component.AgentToolInvocation{Path: "agent", ToolName: fmt.Sprintf("lookup-%d", n), Result: writer.messageID})
+			}()
+		}
+	}
+	calls.Wait()
+	for _, writer := range []*agentToolLog{a, b} {
+		raw, code, err := readAgentLogs(ctx, client, id, writer.messageID, false)
+		if err != nil || code != common.CodeSuccess {
+			t.Fatal("missing log", code, err)
+		}
+		var steps []agentLogStep[component.AgentToolInvocation]
+		if err := json.Unmarshal(raw.(json.RawMessage), &steps); err != nil || len(steps) != 1 || len(steps[0].Trace) != 8 {
+			t.Fatal("concurrent calls lost", err)
+		}
+		seen := map[string]bool{}
+		for _, call := range steps[0].Trace {
+			if seen[call.ToolName] || call.Result != writer.messageID {
+				t.Fatal("wrong message or duplicate call")
+			}
+			seen[call.ToolName] = true
+		}
+	}
+	a.close(true)
+	a.record(ctx, "agent", component.AgentToolInvocation{Path: "late", ToolName: "late"})
+	if n, err := f.redisRead.Exists(ctx, agentLogKey(run, a.messageID), agentLogIndex(id, a.messageID)).Result(); err != nil || n != 0 {
+		t.Fatal("cancelled run retained logs")
+	}
+	b.close(false)
+	key := agentLogKey(run, b.messageID)
+	if ok, err := f.redis.PExpire(ctx, key, time.Millisecond).Result(); err != nil || !ok {
+		t.Fatal("missing successful tool log")
+	}
+	time.Sleep(15 * time.Millisecond)
+	empty, code, err := readAgentLogs(ctx, client, id, b.messageID, false)
+	if err != nil || code != common.CodeSuccess || len(empty.(map[string]any)) > 0 {
+		t.Fatal("expired trace must be empty", code, err)
+	}
 }

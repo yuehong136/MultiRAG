@@ -42,7 +42,9 @@ runs:
     # outbound network access is already restricted.
     - if: inputs.assets == 'true' || inputs.tokenizer == 'true'
       shell: bash
-      run: uv run --no-sync python -c 'from common.token_utils import encoder; assert encoder.encode("MultiRAG")'
+      run: |
+        uv run --no-sync python scripts/provision_tokenizer.py --download
+        uv run --no-sync python -c 'from common.token_utils import encoder; assert encoder.encode("MultiRAG")'
     - if: inputs.assets == 'true'
       uses: actions/cache@v4
       with:

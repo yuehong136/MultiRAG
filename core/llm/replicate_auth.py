@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from common import model_http
 from common.asyncio_utils import finish_owned_work
 
 
@@ -35,7 +36,7 @@ async def replicate_session(key: str, base_url: str | None, timeout: float) -> A
 
     if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("Replicate timeout must be finite and positive")
-    client = Client(api_token=key, base_url=base_url or None, timeout=httpx.Timeout(timeout))
+    client = Client(api_token=key, base_url=base_url or None, timeout=httpx.Timeout(timeout), transport=model_http.AsyncModelTransport(), trust_env=False, follow_redirects=False)
     # The pinned SDK exposes lazy transports but no client-level close method.
     transport = client._async_client
     try:

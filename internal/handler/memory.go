@@ -22,7 +22,6 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,19 +275,10 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 	memoryTypesParam := c.Query("memory_type")
 	storageType := c.Query("storage_type")
 	keywords := c.Query("keywords")
-	pageStr := c.DefaultQuery("page", "1")
-	pageSizeStr := c.DefaultQuery("page_size", "50")
-
-	// Convert pagination parameters to integers
-	page, _ := strconv.Atoi(pageStr)
-	pageSize, _ := strconv.Atoi(pageSizeStr)
-
-	// Validate pagination parameters
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 50
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
 	}
 
 	// Parse memory_type parameter (supports comma separation)
@@ -382,18 +372,9 @@ func (h *MemoryHandler) GetMemoryMessages(c *gin.Context) {
 	agentIDs := messageFilterValues(c.QueryArray("agent_id"))
 
 	keywords := strings.TrimSpace(c.DefaultQuery("keywords", ""))
-	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
-	if err != nil || page <= 0 || page > math.MaxInt32/100 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page must be a positive integer")
-		return
-	}
-	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "50"))
-	if err != nil || pageSize <= 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page_size must be a positive integer")
-		return
-	}
-	if pageSize > 100 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page_size must be less than or equal to 100")
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 

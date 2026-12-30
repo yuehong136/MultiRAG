@@ -105,24 +105,26 @@ func TestDocumentFilesForwardUserAndDownloadPolicy(t *testing.T) {
 }
 func TestDocumentFilesErrorsAreOpaque(t *testing.T) {
 	for _, tc := range []struct {
-		err    error
-		status int
-		code   common.ErrorCode
+		err     error
+		status  int
+		code    common.ErrorCode
+		message string
 	}{
-		{docsvc.ErrDocumentFileUnavailable, http.StatusNotFound, common.CodeDataError},
-		{docsvc.ErrDocumentDownloadDenied, http.StatusForbidden, common.CodeForbidden},
-		{errors.New("storage secret backend path"), http.StatusInternalServerError, common.CodeExceptionError},
+		{docsvc.ErrDocumentFileUnavailable, http.StatusNotFound, common.CodeDataError, "document not found"},
+		{docsvc.ErrDocumentDownloadDenied, http.StatusForbidden, common.CodeForbidden, "No download permission. Please contact your administrator."},
+		{errors.New("storage secret backend path"), http.StatusInternalServerError, common.CodeExceptionError, "Document could not be read."},
 	} {
 		f := &fakeDocumentFileReader{err: tc.err}
 		response := documentFilesGET(documentFilesRouter(f, &entity.User{ID: "member"}, ""), "/documents/doc/download")
 		var envelope struct {
-			Code common.ErrorCode `json:"code"`
-			Data json.RawMessage  `json:"data"`
+			Code    common.ErrorCode `json:"code"`
+			Message string           `json:"message"`
+			Data    json.RawMessage  `json:"data"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
 			t.Fatal(err)
 		}
-		if response.Code != tc.status || envelope.Code != tc.code || string(envelope.Data) != "null" || strings.Contains(response.Body.String(), "secret") {
+		if response.Code != tc.status || envelope.Code != tc.code || envelope.Message != tc.message || string(envelope.Data) != "null" || strings.Contains(response.Body.String(), "secret") {
 			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 		}
 		assertDocumentFilePrivate(t, response)

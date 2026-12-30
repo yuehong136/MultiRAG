@@ -441,10 +441,10 @@ func TestIndexedToolRejectsIncompleteBatch(t *testing.T) {
 			}
 			frames.WriteString("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 			cfg := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "search_knowledge"}}}}
-			err := readIndexedToolStream(strings.NewReader(frames.String()), nil, true, func(*string, *string) error {
+			err := HandleStreamingResponse(strings.NewReader(frames.String()), nil, true, func(*string, *string) error {
 				t.Fatal("published a partial result")
 				return nil
-			}, cfg, nil)
+			}, cfg, nil, OpenAIParserConfig)
 			if err == nil || cfg.ToolCallsResult != nil {
 				t.Fatal("invalid batch accepted")
 			}

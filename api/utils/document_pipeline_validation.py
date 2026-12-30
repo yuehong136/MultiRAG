@@ -5,6 +5,7 @@ import re
 from functools import cache
 from typing import Any
 
+from api.utils.compiler_selector import compiler_parameters, compiler_selection
 from common.pdf_pages import normalize_pdf_pages
 
 
@@ -30,6 +31,8 @@ def pipeline_definition(dsl: Any) -> dict[str, Any]:
 def pipeline_node_parameters(component: str, params: dict[str, Any]) -> dict[str, Any]:
     """Use the parser's direct file family in preference to its legacy setups entry."""
     current = dict(params)
+    if component == "Compiler":
+        compiler_selection(current, required=False)
     if component == "Parser" and "setups" in current:
         setups = current.pop("setups")
         if not isinstance(setups, dict):
@@ -74,6 +77,12 @@ def merge_pipeline_parameters(dsl: dict[str, Any], patch: dict[str, Any], previo
         if component == "Extractor" and "llm_id" in values and not isinstance(values["llm_id"], str):
             raise ValueError("Invalid extractor model reference.")
         changes[key] = pipeline_node_parameters(component, changes[key])
+        if component == "Compiler":
+            previous_params = base.get(key, {})
+            if not isinstance(previous_params, dict):
+                raise ValueError("Invalid stored compiler node.")
+            base[key] = compiler_parameters(previous_params, changes.pop(key))
+            continue
         if previous is None:
             continue
         stored = base.get(key, {})
@@ -132,7 +141,10 @@ def pipeline_with_parameters(dsl: dict[str, Any], config: dict[str, Any] | None)
             values = pipeline_node_parameters(obj["component_name"], values)
         if obj["component_name"] == "File" or not isinstance(values, dict) or "outputs" in values:
             raise ValueError(f"Invalid dataset parameters for pipeline component {key}.")
-        obj["params"].update(copy.deepcopy(values))
+        if obj["component_name"] == "Compiler":
+            obj["params"] = compiler_parameters(obj["params"], copy.deepcopy(values))
+        else:
+            obj["params"].update(copy.deepcopy(values))
     return definition
 
 

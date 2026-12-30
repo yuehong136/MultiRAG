@@ -41,7 +41,7 @@ func (s *AttachmentService) GetFileContent(ctx context.Context, uid, fileID stri
 	}
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil || file == nil {
-		return nil, fmt.Errorf("Document not found!")
+		return nil, fmt.Errorf("document not found")
 	}
 	if !s.CheckFileTeamPermission(ctx, file, uid) {
 		return nil, fmt.Errorf("no authorization")
@@ -136,8 +136,8 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 		}
 		checked = append(checked, f)
 	}
-	reader, ok := storage.GetStorageFactory().GetStorage().(storage.ContextReader)
-	if !ok {
+	reader := storage.GetStorageFactory().GetStorage()
+	if reader == nil {
 		return nil, nil, fmt.Errorf("attachment storage unavailable")
 	}
 	for i, f := range checked {
@@ -178,7 +178,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 			}
 			address = *linked
 		}
-		data, err := reader.GetContext(ctx, address.Bucket, address.Name, f.TenantID)
+		data, err := reader.Get(ctx, address.Bucket, address.Name, f.TenantID)
 		if err != nil {
 			return nil, nil, err
 		}

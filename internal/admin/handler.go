@@ -35,7 +35,6 @@ import (
 	"multirag/internal/utility"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -509,9 +508,10 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 
 // GetServices handle get all services
 func (h *Handler) GetServices(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	services, err := h.service.ListServices(c.Request.Context())
 	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Service inventory unavailable")
 		return
 	}
 
@@ -520,6 +520,7 @@ func (h *Handler) GetServices(c *gin.Context) {
 
 // GetServicesByType handle get services by type
 func (h *Handler) GetServicesByType(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	serviceType := c.Param("service_type")
 	if serviceType == "" {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Service type is required")
@@ -528,89 +529,29 @@ func (h *Handler) GetServicesByType(c *gin.Context) {
 
 	services, err := h.service.GetServicesByType(c.Request.Context(), serviceType)
 	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Service inventory unavailable")
 		return
 	}
 
 	common.SuccessWithData(c, services, "")
 }
 
-// GetService handle get service details
+// GetService looks up a service by its exact name, never by its position.
 func (h *Handler) GetService(c *gin.Context) {
-	serviceID := c.Param("service_id")
-	if serviceID == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Service ID is required")
-		return
-	}
-
-	// Get all services and find the one with matching ID
-	allConfigs := visibleServiceConfigs(server.GetAllConfigs())
-
-	var targetService map[string]interface{}
-	for _, config := range allConfigs {
-		if id, ok := config["id"]; ok {
-			if strconv.Itoa(id.(int)) == serviceID {
-				targetService = config
-				break
-			}
-		}
-	}
-
-	if targetService == nil {
-		for _, info := range heartbeatServices(len(allConfigs)) {
-			if strconv.Itoa(info["id"].(int)) == serviceID {
-				common.SuccessWithData(c, info, "")
-				return
-			}
-		}
+	c.Header("Cache-Control", "no-store")
+	item, err := h.service.GetService(c.Request.Context(), c.Param("service_name"))
+	switch {
+	case errors.Is(err, errServiceNotFound):
 		common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Service not found")
-		return
+	case errors.Is(err, errAmbiguousService):
+		common.ResponseWithHttpCodeData(c, http.StatusConflict, common.CodeBadRequest, nil, "Ambiguous service name")
+	case err != nil:
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Service inventory unavailable")
+	case c.Request.Method != http.MethodGet:
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "Service control is not implemented")
+	default:
+		common.SuccessWithData(c, item, "")
 	}
-
-	serviceStatus, err := h.service.GetServiceDetails(c.Request.Context(), targetService)
-	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
-		return
-	}
-
-	if targetService["service_type"] == "file_store" {
-		serviceStatus["id"] = targetService["id"]
-	}
-	common.SuccessWithData(c, serviceStatus, "")
-}
-
-// ShutdownService handle shutdown service
-func (h *Handler) ShutdownService(c *gin.Context) {
-	serviceID := c.Param("service_id")
-	if serviceID == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Service ID is required")
-		return
-	}
-
-	result, err := h.service.ShutdownService(serviceID)
-	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
-		return
-	}
-
-	common.SuccessWithData(c, result, "")
-}
-
-// RestartService handle restart service
-func (h *Handler) RestartService(c *gin.Context) {
-	serviceID := c.Param("service_id")
-	if serviceID == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Service ID is required")
-		return
-	}
-
-	result, err := h.service.RestartService(serviceID)
-	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
-		return
-	}
-
-	common.SuccessWithData(c, result, "")
 }
 
 func (h *Handler) ListVariables(c *gin.Context) {
@@ -687,17 +628,12 @@ func (h *Handler) SetVariable(c *gin.Context) {
 // ListConfigs handle get configs
 // Python logic: return all service configurations
 func (h *Handler) ListConfigs(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	configs, err := h.service.ListAllConfigs()
 	if err != nil {
-		// Check if it's an AdminException
-		if adminErr, ok := err.(*AdminException); ok {
-			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, adminErr.Message)
-			return
-		}
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Service configuration unavailable")
 		return
 	}
-
 	common.SuccessWithData(c, configs, "")
 }
 
@@ -1132,7 +1068,7 @@ func (h *Handler) ListBucketObjects(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "storage unavailable")
 		return
 	}
-	names, err := store.ListObjects(id)
+	names, err := store.ListObjects(c.Request.Context(), id)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "failed to list bucket objects")
 		return
@@ -1272,8 +1208,9 @@ func (h *Handler) ListIngestors(c *gin.Context) {
 	infos := GlobalServerStore.ListInfosByType(common.ServerTypeWorker)
 	rows := make([]map[string]string, 0, len(infos))
 	now := time.Now()
+	interval := heartbeatInterval(server.GetConfig())
 	for _, info := range infos {
-		rows = append(rows, map[string]string{"name": info.ServerName, "host": info.Host, "status": heartbeatServiceStatus(info.Timestamp, now)})
+		rows = append(rows, map[string]string{"name": info.ServerName, "host": info.Host, "status": heartbeatServiceStatus(info.Timestamp, now, interval)})
 	}
 	common.SuccessWithData(c, rows, "")
 }
@@ -1289,22 +1226,6 @@ type PublishMessageToQueueRequest struct {
 type PullMessageFromQueueRequest struct {
 	MessageCount int    `json:"message_count" binding:"required"`
 	AckPolicy    string `json:"ack_policy" binding:"required"`
-}
-
-func (h *Handler) StartService(c *gin.Context) {
-	serviceID := c.Param("service_id")
-	if serviceID == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Service ID is required")
-		return
-	}
-
-	result, err := h.service.StartService(serviceID)
-	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
-		return
-	}
-
-	common.SuccessWithData(c, result, "")
 }
 
 func (h *Handler) ListAllModels(c *gin.Context) {
@@ -1332,5 +1253,5 @@ func (h *Handler) ShowModel(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Model not found")
 		return
 	}
-	common.SuccessWithData(c, model, "success")
+	common.SuccessWithData(c, model.CatalogDetail(), "success")
 }

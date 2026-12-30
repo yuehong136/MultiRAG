@@ -43,3 +43,49 @@ func nextOpenAIStreamData(scanner *bufio.Scanner, events bool) (string, bool, er
 	}
 	return "", false, nil
 }
+
+// Jina-VLM can return either SSE or native newline-delimited JSON. Select
+// framing once per request. Only its native protocol permits a clean EOF.
+type chatEventReader struct {
+	*bufio.Scanner
+	native bool
+	events bool
+}
+
+func newChatEventReader(body io.Reader, driver *openAIChatDriver, events bool) *chatEventReader {
+	native := false
+	if driver != nil && driver.provider == "jina" {
+		reader := bufio.NewReader(body)
+		for {
+			prefix, err := reader.Peek(1)
+			if err != nil {
+				break
+			}
+			if !strings.ContainsAny(string(prefix), " \r\n\t") {
+				native = prefix[0] == '{'
+				break
+			}
+			_, _ = reader.Discard(1)
+		}
+		body = reader
+		events = true
+	}
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	return &chatEventReader{Scanner: scanner, native: native, events: events}
+}
+
+func (r *chatEventReader) next() (string, bool, error) {
+	if !r.native {
+		return nextOpenAIStreamData(r.Scanner, r.events)
+	}
+	for r.Scan() {
+		if data := strings.TrimSpace(r.Text()); data != "" {
+			return data, true, nil
+		}
+	}
+	if err := r.Err(); err != nil {
+		return "", false, err
+	}
+	return "[DONE]", true, nil
+}

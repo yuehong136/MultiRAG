@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"net/http/httptest"
 	"testing"
 )
@@ -17,7 +18,7 @@ func TestSkillUnavailableCorePreservesAssetsStartup(t *testing.T) {
 	t.Setenv("SKILLS_API_PROTOCOL", server.SkillsAssetsProtocol)
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	stop, e := AttachSkillCore(r, &server.Config{}, nil, nil, nil)
+	stop, e := AttachSkillCore(r, serverconfig.DocEngineConfig{}, nil, nil, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -28,7 +29,7 @@ func TestSkillUnavailableCorePreservesAssetsStartup(t *testing.T) {
 		t.Fatalf("unsupported core returned %d", response.Code)
 	}
 	t.Setenv("SKILLS_API_PROTOCOL", server.SkillsCoreProtocol)
-	if _, e := AttachSkillCore(gin.New(), &server.Config{}, nil, nil, nil); e == nil {
+	if _, e := AttachSkillCore(gin.New(), serverconfig.DocEngineConfig{}, nil, nil, nil); e == nil {
 		t.Fatal("explicit unsupported core startup succeeded")
 	}
 }

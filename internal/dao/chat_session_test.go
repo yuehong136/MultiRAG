@@ -2,18 +2,19 @@ package dao
 
 import (
 	"math"
-	"slices"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 func TestAgentSessionQueryBounds(t *testing.T) {
-	for _, pair := range [][2]int{{0, 30}, {-1, 30}, {1, -1}, {1, 1001}, {math.MaxInt, 30}} {
-		if err := ValidateAgentSessionPagination(pair[0], pair[1]); err == nil {
+	for _, pair := range [][2]int{{1, 0}, {2, 101}, {2, 1000}, {0, 30}, {-1, 30}, {1, -1}, {1, 1001}, {math.MaxInt, 30}} {
+		if err := common.ValidatePagination(&pair[0], &pair[1], nil); err == nil {
 			t.Fatal(pair)
 		}
 	}
-	for _, pair := range [][2]int{{1, 0}, {1, 30}, {2, 1000}} {
-		if err := ValidateAgentSessionPagination(pair[0], pair[1]); err != nil {
+	for _, pair := range [][2]int{{1, 1}, {1, 30}, {2, 100}} {
+		if err := common.ValidatePagination(&pair[0], &pair[1], nil); err != nil {
 			t.Fatal(pair, err)
 		}
 	}
@@ -29,13 +30,10 @@ func TestAgentSessionQueryBounds(t *testing.T) {
 	}
 }
 
-func TestAgentSessionEscapedSearchTerms(t *testing.T) {
-	if terms := agentSessionSearchTerms("ABC"); !slices.Equal(terms, []string{"abc"}) {
-		t.Fatal(terms)
-	}
-	terms := agentSessionSearchTerms("中文😃")
-	expected := []string{"中文😃", `\u4e2d\u6587\ud83d\ude03`, `\\u4e2d\\u6587\\ud83d\\ude03`}
-	if !slices.Equal(terms, expected) {
-		t.Fatal(terms)
+func TestAgentSessionLiteralSearch(t *testing.T) {
+	for input, pattern := range map[string]string{"ABC": "%ABC%", "中文😃": "%中文😃%", "50%_OFF!": "%50!%!_OFF!!%"} {
+		if got := agentSessionPattern(input); got != pattern {
+			t.Errorf("pattern(%q) = %q, want %q", input, got, pattern)
+		}
 	}
 }

@@ -5,12 +5,13 @@ import threading
 import time
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from openai import OpenAI
 
 from api.db.model_contract import ModelRegistration
 from api.db.services.provider_verification import verify_model
+from common import model_http
 
 
 @pytest.mark.parametrize("mode", ["success", "timeout", "cancel"])
@@ -22,7 +23,7 @@ async def test_lmstudio_actual_embedding_probe_awaits_and_drains(monkeypatch: py
     ready = asyncio.Event()
     loop = asyncio.get_running_loop()
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/embeddings"
         assert request.headers["Authorization"] == "Bearer lm-studio"
         started.set()
@@ -31,19 +32,23 @@ async def test_lmstudio_actual_embedding_probe_awaits_and_drains(monkeypatch: py
             time.sleep(0.08)
         assert not clients[0].is_closed()
         completed.set()
-        return httpx.Response(200, json={"object": "list", "data": [{"index": 0, "embedding": [0.0, 1.0]}], "model": "bge-m3", "usage": {"prompt_tokens": 0, "total_tokens": 0}})
+        return httpx2.Response(200, json={"object": "list", "data": [{"index": 0, "embedding": [0.0, 1.0]}], "model": "bge-m3", "usage": {"prompt_tokens": 0, "total_tokens": 0}})
 
     def sdk(**kwargs: Any) -> OpenAI:
-        result = OpenAI(**kwargs, max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+        result = OpenAI(**kwargs, max_retries=0)
         clients.append(result)
         return result
 
+    monkeypatch.setattr(model_http.SDKTransport, "handle_request", httpx2.MockTransport(handler).handle_request)
     monkeypatch.setattr(embedding, "OpenAI", sdk)
     monkeypatch.setenv("LLM_PROBE_TIMEOUT_SECONDS", "0.03" if mode == "timeout" else "2")
     task = asyncio.create_task(verify_model("LM-Studio", "unused-key", "http://127.0.0.1:1/v1", ModelRegistration(model_name="bge-m3", model_types=["embedding"], max_tokens=0)))
     if mode == "cancel":
-        await ready.wait()
-        task.cancel()
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=3)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     if mode == "success":
         assert (await task)["verified"] is True
     else:

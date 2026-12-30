@@ -20,14 +20,12 @@ from api.db.services.file2document_service import File2DocumentService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.user_service import UserTenantService
-from api.utils import validation_utils
-from api.utils.api_utils import get_error_data_result
-from api.utils.validation_utils import UpdateDocumentReq
+from api.utils.api_utils import get_error_data_result, get_result, server_error_response
 from api.utils.web_utils import html2pdf, is_valid_url
 from common import settings
 from common.constants import RetCode
 from common.metadata_utils import convert_conditions, meta_filter
-from common.misc_utils import get_uuid
+from common.misc_utils import get_uuid, thread_pool_exec_long_time
 from core.nlp import rag_tokenizer, search
 
 
@@ -59,7 +57,7 @@ def batch_update_document_metadata(
         raise MetadataBatchUpdateError("document_ids must be a list of nonempty strings.")
     metadata_condition = selector.get("metadata_condition", {})
     if not isinstance(metadata_condition, dict):
-        raise MetadataBatchUpdateError("metadata_condition must be an object.")
+        raise MetadataBatchUpdateError("metadata_condition must be an object")
     if metadata_condition and (
         metadata_condition.keys() - {"logic", "conditions"} or metadata_condition.get("logic", "and") not in ("and", "or") or not isinstance(metadata_condition.get("conditions"), list)
     ):
@@ -67,12 +65,12 @@ def batch_update_document_metadata(
 
     for update in updates:
         if not isinstance(update, dict) or not isinstance(update.get("key"), str) or not update["key"].strip() or update.get("value") is None:
-            raise MetadataBatchUpdateError("Each update requires key and value.")
+            raise MetadataBatchUpdateError("each update requires key and value")
         if update.get("valueType") is not None and not isinstance(update["valueType"], str):
             raise MetadataBatchUpdateError("valueType must be a string.")
     for delete in deletes:
         if not isinstance(delete, dict) or not isinstance(delete.get("key"), str) or not delete["key"].strip():
-            raise MetadataBatchUpdateError("Each delete requires key.")
+            raise MetadataBatchUpdateError("each delete requires key")
 
     dataset_document_ids = set(KnowledgebaseService.list_documents_by_ids(db, [dataset_id]))
     if raw_document_ids is None:
@@ -82,7 +80,7 @@ def batch_update_document_metadata(
         invalid_ids = requested_document_ids - dataset_document_ids
         if invalid_ids:
             invalid_list = ", ".join(sorted(invalid_ids))
-            raise MetadataBatchUpdateError(f"These documents do not belong to dataset {dataset_id}: {invalid_list}")
+            raise MetadataBatchUpdateError(f"these documents do not belong to dataset {dataset_id}: {invalid_list}")
         target_document_ids = requested_document_ids
 
     if metadata_condition:
@@ -132,25 +130,6 @@ def update_document_name_only(db: Session, document_id: str, req_doc_name: str):
 def update_document_status_only(db: Session, status: int, doc: Document, kb: Knowledgebase) -> Response | None:
     error = change_document_status_sync(db, doc, kb, str(status))
     return get_error_data_result(retmsg=error, retcode=RetCode.SERVER_ERROR) if error else None
-
-
-def validate_document_update_fields(db: Session, update_doc_req: UpdateDocumentReq, doc: Document, req: dict[str, Any]):
-    error_msg, error_code = validation_utils.validate_immutable_fields(update_doc_req, doc)
-    if error_msg:
-        return error_msg, error_code
-
-    if "name" in req and req["name"] != doc.name:
-        docs_from_name = DocumentService.query(db, name=req["name"], kb_id=doc.kb_id)
-        error_msg, error_code = validation_utils.validate_document_name(req["name"], doc, docs_from_name)
-        if error_msg:
-            return error_msg, error_code
-
-    if "chunk_method" in req and req["chunk_method"] is not None:
-        error_msg, error_code = validation_utils.validate_chunk_method(doc, req["chunk_method"])
-        if error_msg:
-            return error_msg, error_code
-
-    return None, None
 
 
 def map_doc_keys(db: Session, doc: Document | dict[str, Any]) -> dict[str, Any]:
@@ -214,7 +193,7 @@ def create_empty_document(db: Session, dataset_id: str, tenant_id: str, name: st
     """Create a virtual document and its file association in one request session."""
     kb = _dataset_for_creation(db, dataset_id, tenant_id)
     if DocumentService.query(db, name=name, kb_id=dataset_id):
-        raise DocumentCreationError("Duplicated document name in the same dataset.")
+        raise DocumentCreationError("duplicated document name in the same dataset")
 
     kb_root_folder = FileService.get_kb_folder(db, kb.tenant_id)
     if not kb_root_folder:
@@ -327,6 +306,42 @@ def stop_dataset_documents(db: Session, dataset_id: str, document_ids: list[str]
         partial = exc.result.get("results", {}) if exc.result else {}
         success_count = sum("error" not in item for item in partial.values())
         raise DocumentParseError(str(exc), {"success_count": success_count, "errors": [str(exc)], **(exc.result or {})}) from exc
+
+
+async def delete_dataset_documents_async(dataset_id: str, tenant_id: str, ids: list[str] | None, *, delete_all: bool, ids_provided: bool) -> Response:
+    def _delete(s: Session) -> Response:
+        if not KnowledgebaseService.accessible(s, kb_id=dataset_id, user_id=tenant_id):
+            return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
+
+        doc_ids = ids or []
+        if not delete_all and not doc_ids:
+            return get_error_data_result(retmsg=f"should either provide doc ids or set delete_all(true), dataset: {dataset_id}.")
+        if delete_all and ids_provided:
+            return get_error_data_result(retmsg=f"should not provide both doc ids and delete_all(true), dataset: {dataset_id}.")
+
+        dataset_doc_ids = {doc.id for doc in DocumentService.query(s, kb_id=dataset_id)}
+        if delete_all:
+            doc_ids = list(dataset_doc_ids)
+        else:
+            invalid_ids = [doc_id for doc_id in doc_ids if doc_id not in dataset_doc_ids]
+            if invalid_ids:
+                return get_error_data_result(retmsg=f"These documents do not belong to dataset {dataset_id} or Document not found: {', '.join(invalid_ids)}")
+
+        try:
+            errors = FileService.delete_docs(s, doc_ids, tenant_id)
+        except Exception as exc:
+            return server_error_response(exc)
+        if errors:
+            return get_error_data_result(retmsg=str(errors))
+
+        return get_result(data={"deleted": len(doc_ids)})
+
+    def _run() -> Response:
+        # Storage, document indexes and SQL cleanup must share the worker's session.
+        with db_connection() as s:
+            return _delete(s)
+
+    return await thread_pool_exec_long_time(_run)
 
 
 async def parse_dataset_documents_async(dataset_id: str, tenant_id: str, document_ids: list[str], errors: list[str]) -> dict[str, Any]:

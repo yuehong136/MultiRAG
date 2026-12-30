@@ -45,6 +45,9 @@ try {
     root,
     cacheDir,
     configFile: false,
+    // Only SSR modules run here. A background browser scan can still be
+    // writing deps_temp when the fixture removes its private cache.
+    optimizeDeps: { noDiscovery: true, include: [] },
     resolve: { alias: { '@': root + '/src' } },
     server: { middlewareMode: true, hmr: false, watch: null },
     appType: 'custom',

@@ -37,6 +37,7 @@ import (
 	"multirag/internal/common"
 	rediscli "multirag/internal/engine/redis"
 	"multirag/internal/entity"
+	"multirag/internal/service"
 )
 
 // canvasLoader is the subset of service.AgentService the webhook handler
@@ -82,7 +83,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Only the owner of the agent is authorized for this operation.")
 		return
 	}
-	if strings.EqualFold(cv.CanvasCategory, "DataFlow") || strings.EqualFold(cv.CanvasCategory, "dataflow_canvas") {
+	if service.IsIngestionCanvas(cv) {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Dataflow can not be triggered by webhook.")
 		return
 	}
@@ -396,13 +397,13 @@ func (h *AgentHandler) runWebhookDetached(
 			zap.String("canvas", cv.ID),
 			zap.String("error_type", fmt.Sprintf("%T", err)))
 		if isTest {
-			appendWebhookTrace(cv.ID, startTs, canvas.RunEvent{Type: "error", Data: mustJSON(map[string]any{"message": "Unable to start webhook execution."})})
+			appendWebhookTrace(ctx, cv.ID, startTs, canvas.RunEvent{Type: "error", Data: mustJSON(map[string]any{"message": "Unable to start webhook execution."})})
 		}
 		return
 	}
 	for ev := range events {
 		if isTest {
-			appendWebhookTrace(cv.ID, startTs, ev)
+			appendWebhookTrace(ctx, cv.ID, startTs, ev)
 		}
 	}
 }
@@ -423,8 +424,8 @@ func (h *AgentHandler) runWebhookSync(
 	events, err := h.loader.RunAgentWithWebhook(ctx, actorID, cv, payload)
 	if err != nil {
 		if isTest {
-			appendWebhookTrace(cv.ID, startTs, canvas.RunEvent{Type: "error", Data: mustJSON(map[string]any{"message": "Unable to start webhook execution."})})
-			appendWebhookTrace(cv.ID, startTs, canvas.RunEvent{Type: "finished", Data: mustJSON(map[string]any{"success": false})})
+			appendWebhookTrace(ctx, cv.ID, startTs, canvas.RunEvent{Type: "error", Data: mustJSON(map[string]any{"message": "Unable to start webhook execution."})})
+			appendWebhookTrace(ctx, cv.ID, startTs, canvas.RunEvent{Type: "finished", Data: mustJSON(map[string]any{"success": false})})
 		}
 		return webhookSyncResult{status: http.StatusBadRequest, body: gin.H{
 			"code":    400,
@@ -440,7 +441,7 @@ func (h *AgentHandler) runWebhookSync(
 			sessionID = ev.SessionID
 		}
 		if isTest {
-			appendWebhookTrace(cv.ID, startTs, ev)
+			appendWebhookTrace(ctx, cv.ID, startTs, ev)
 		}
 		switch ev.Type {
 		case "done", "workflow_finished":
@@ -480,7 +481,7 @@ func (h *AgentHandler) runWebhookSync(
 	}
 	final := strings.Join(contents, "")
 	if isTest {
-		appendWebhookTrace(cv.ID, startTs, canvas.RunEvent{Type: "finished", SessionID: sessionID, TaskID: sessionID, Data: mustJSON(map[string]any{"success": true})})
+		appendWebhookTrace(ctx, cv.ID, startTs, canvas.RunEvent{Type: "finished", SessionID: sessionID, TaskID: sessionID, Data: mustJSON(map[string]any{"success": true})})
 	}
 	return webhookSyncResult{status: status, body: gin.H{
 		"message": final,
@@ -498,14 +499,17 @@ func mustJSON(v any) string {
 	return buf.String()
 }
 
-func appendWebhookTrace(agentID string, startTs time.Time, ev canvas.RunEvent) {
+func appendWebhookTrace(ctx context.Context, agentID string, startTs time.Time, ev canvas.RunEvent) {
 	rdb := rediscli.Get()
 	if rdb == nil {
 		return
 	}
 
 	key := fmt.Sprintf("webhook-trace-%s-logs", agentID)
-	raw, _ := rdb.Get(key)
+	raw, err := rdb.Get(ctx, key)
+	if err != nil {
+		return
+	}
 	obj := map[string]any{}
 	if raw != "" && (json.Unmarshal([]byte(raw), &obj) != nil || obj == nil) {
 		return
@@ -548,5 +552,7 @@ func appendWebhookTrace(agentID string, startTs time.Time, ev canvas.RunEvent) {
 		common.Warn("webhook trace marshal failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return
 	}
-	rdb.SetObj(key, string(encoded), 600*time.Second)
+	if !rdb.Set(ctx, key, string(encoded), 600*time.Second) && ctx.Err() == nil {
+		common.Warn("webhook trace could not be saved")
+	}
 }

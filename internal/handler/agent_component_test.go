@@ -19,6 +19,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -107,7 +108,7 @@ func TestGetComponentInputForm_HappyPath(t *testing.T) {
 }
 
 func TestGetComponentInputForm_CanvasNotFound(t *testing.T) {
-	h := &AgentHandler{loader: &fakeCanvasLoader{err: gorm.ErrRecordNotFound}}
+	h := &AgentHandler{loader: &fakeCanvasLoader{err: fmt.Errorf("load canvas: %w", gorm.ErrRecordNotFound)}}
 
 	c, w := componentCtx(t, "GET", "/api/v1/agents/c1/components/begin/input-form", "")
 	c.Params = gin.Params{
@@ -280,7 +281,7 @@ func TestDebugComponent_UnknownComponent(t *testing.T) {
 }
 
 func TestDebugComponent_CannotAccessCanvas(t *testing.T) {
-	h := &AgentHandler{loader: &fakeCanvasLoader{err: gorm.ErrRecordNotFound}}
+	h := &AgentHandler{loader: &fakeCanvasLoader{err: fmt.Errorf("load canvas: %w", gorm.ErrRecordNotFound)}}
 
 	body := `{"params":{"x":{"value":1}}}`
 	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", body)
@@ -353,6 +354,23 @@ func TestDebugComponentCallerAndVariables(t *testing.T) {
 	for ref, want := range map[string]string{"sys.tenant_id": "caller", "sys.user_id": "caller", "sys.query": "hello", "prev@topic": "subject", "env.name": "alias"} {
 		if got, err := state.GetVar(ref); err != nil || got != want {
 			t.Fatalf("%s = %v, %v", ref, got, err)
+		}
+	}
+}
+
+func TestDebugComponentRejectsBeginOnIngestionGraph(t *testing.T) {
+	for _, category := range []string{"agent_canvas", "dataflow_canvas"} {
+		cv := beginCanvas()
+		cv.CanvasCategory = category
+		if category == "agent_canvas" {
+			cv.DSL["components"].(map[string]any)["parser"] = map[string]any{"obj": map[string]any{"component_name": "Parser"}}
+		}
+		h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+		c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", `{"params":{}}`)
+		c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+		h.DebugComponent(c)
+		if code, msg := errBody(t, w.Body.Bytes()); code != 101 || !strings.Contains(msg, "ingestion pipeline") {
+			t.Fatal(category, code, msg)
 		}
 	}
 }

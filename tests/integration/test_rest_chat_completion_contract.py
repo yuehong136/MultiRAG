@@ -11,7 +11,7 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import APIToken
+from api.db.db_models import APIToken, Search
 from common.constants import RetCode
 from common.token_utils import num_tokens_from_string
 from tests.support.rest_chat_contract import RestChatContract, sse_frames
@@ -133,6 +133,8 @@ def test_completion_rejections_never_invoke_provider_or_write(rest_chat_contract
     foreign = ctx.create_chat(credential="jwt" if credential == "api_key" else "api_key")
     other_session = ctx.request("POST", f"/chats/{foreign['id']}/sessions", credential="jwt" if credential == "api_key" else "api_key", json={}).json()["data"]["id"]
     before = ctx.snapshot()
+    missing_input = ctx.request("POST", "/chat/completions", credential=credential, json={"stream": stream})
+    assert missing_input.status_code == 200 and missing_input.json()["code"] == RetCode.ARGUMENT_ERROR
     for extra, expected in (
         ({"session_id": "missing"}, RetCode.DATA_ERROR),
         ({"chat_id": chat["id"], "session_id": "missing"}, RetCode.DATA_ERROR),
@@ -206,13 +208,51 @@ def test_related_questions_uses_real_beta_auth_and_controlled_model(rest_chat_co
     assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
     assert response.json()["data"] == ["related one", "related two"]
     assert len(ctx.provider["calls"]) == 1 and ctx.snapshot() == before
+    defaults = {"temperature": 0.1, "top_p": 0.3, "frequency_penalty": 0.7, "presence_penalty": 0.4}
+    assert defaults.items() <= ctx.provider["calls"][-1]["gen_conf"].items()
     response = ctx.request("POST", "/searchbots/related_questions", credential="beta", json={"industry": "search"})
-    assert response.status_code == 422 and len(ctx.provider["calls"]) == 1
+    assert response.status_code == 200 and response.json()["retcode"] == RetCode.DATA_ERROR and len(ctx.provider["calls"]) == 1
     ctx.runtime["invalid_beta"] = "invalid-fixture-beta"
     for credential in (None, "invalid_beta"):
         response = ctx.request("POST", "/searchbots/related_questions", credential=credential, json={"question": "contract"})
-        assert response.status_code == 401 and len(ctx.provider["calls"]) == 1
+        assert response.status_code == 200 and response.json() == {"code": RetCode.DATA_ERROR, "message": "Authorization is not valid!"} and len(ctx.provider["calls"]) == 1
         assert ctx.snapshot() == before
+
+    ids = [uuid4().hex, uuid4().hex]
+    ctx.runtime["journal"].event("reserve-recommendation-searches", ids=ids)
+    try:
+        for index, (credential, path, code) in enumerate((("jwt", "/chat/recommendation", "code"), ("beta", "/searchbots/related_questions", "retcode"))):
+            owner = ctx.runtime["owners"][index]
+            search_id = ids[index]
+            config = {
+                "chat_id": ctx.model_ids[owner]["chat"],
+                "llm_setting": {"temperature": 0, "top_p": 0, "top_p_enabled": False, "frequency_penalty": -1.2, "presence_penalty": 0, "parameter": "manual"},
+            }
+            with Session(ctx.runtime["engine"]) as db:
+                db.add(Search(id=search_id, name=search_id, tenant_id=owner, created_by=owner, search_config=config))
+                db.commit()
+            calls = len(ctx.provider["calls"])
+            result = ctx.request("POST", path, credential=credential, json={"question": "contract", "search_id": search_id}).json()
+            assert result[code] == 0 and result["data"] == ["related one", "related two"], result
+            assert len(ctx.provider["calls"]) == calls + 1
+            sent = ctx.provider["calls"][-1]["gen_conf"]
+            assert {"temperature": 0, "top_p": 0.3, "frequency_penalty": -1.2, "presence_penalty": 0}.items() <= sent.items()
+            assert "parameter" not in sent and not any(key.endswith("_enabled") for key in sent)
+            with Session(ctx.runtime["engine"]) as db:
+                assert db.get(Search, search_id).search_config == config
+                db.execute(sa.update(Search).where(Search.id == search_id).values(search_config={"llm_setting": {"top_p_enabled": 0}}))
+                db.commit()
+            invalid = ctx.request("POST", path, credential=credential, json={"question": "contract", "search_id": search_id}).json()
+            assert invalid[code] == RetCode.DATA_ERROR and len(ctx.provider["calls"]) == calls + 1
+            denied = ctx.request("POST", path, credential=credential, json={"question": "contract", "search_id": ids[1 - index]}).json()
+            assert denied["code"] == RetCode.AUTHENTICATION_ERROR and len(ctx.provider["calls"]) == calls + 1
+            assert ctx.snapshot() == before
+    finally:
+        with Session(ctx.runtime["engine"]) as db:
+            db.execute(sa.delete(Search).where(Search.id.in_(ids)))
+            db.commit()
+        with Session(ctx.runtime["engine"]) as db:
+            assert not db.scalars(sa.select(Search.id).where(Search.id.in_(ids))).all()
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -353,6 +393,7 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
     ctx = rest_chat_contract
     selected: list[str] = []
     received: list[tuple[str, str, float, str]] = []
+    settings: list[dict[str, Any]] = []
 
     class SelectedChat:
         def __init__(self, key: str, model: str, **kwargs: Any) -> None:
@@ -361,6 +402,7 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
             selected.append(model)
 
         def record_branch(self, history: list[dict[str, Any]], gen_conf: dict[str, Any]) -> None:
+            settings.append(dict(gen_conf))
             if len(history) == 3:
                 received.append((self.model, history[1]["content"], gen_conf["temperature"], gen_conf["thinking"]))
 
@@ -403,7 +445,7 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
         assert selected[-1] == expected
         assert ctx.read_chat(chat["id"]) == saved
     before = ctx.snapshot()
-    for model, temperature, thinking in (("saved", 0, False), ("override", 0.6, True), ("saved", 0, False)):
+    for model, temperature, thinking in (("saved", 0, "disabled"), ("override", 0.6, "enabled"), ("saved", 0, "disabled")):
         response = ctx.request(
             "POST",
             "/chat/completions",
@@ -411,7 +453,6 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
                 "chat_id": chat["id"],
                 "llm_id": ids[model],
                 "store_history_messages": False,
-                "pass_all_history_messages": True,
                 "stream": stream,
                 "temperature": temperature,
                 "thinking": thinking,
@@ -428,6 +469,20 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
     denied = ctx.request("POST", "/chat/completions", json={"chat_id": chat["id"], "question": "deny", "llm_id": f"unknown@{ctx.factory}", "stream": stream})
     assert denied.json()["code"] != 0 and len(selected) == calls
     assert ctx.snapshot() == before
+    params = dict.fromkeys(("temperature", "top_p", "presence_penalty", "frequency_penalty"), 0)
+    result = ctx.request("PUT", f"/chats/{chat['id']}", json={"llm_id": ids["override"], "llm_setting": params})
+    assert result.json()["code"] == 0
+    updated = ctx.read_chat(chat["id"])
+    assert updated["llm_id"] == updated["tenant_llm_id"] == ids["override"]
+    assert params.items() <= updated["llm_setting"].items()
+    response = ctx.request("POST", "/chat/completions", json={"chat_id": chat["id"], "question": "changed", "stream": stream})
+    if stream:
+        assert sse_frames(response)[-1]["data"] is True, response.text
+    else:
+        assert response.json()["code"] == 0, response.text
+    assert len(selected) == calls + 1 and selected[-1] == "override"
+    assert params.items() <= settings[-1].items()
+    assert ctx.read_chat(chat["id"]) == updated
     ctx.runtime["journal"].event("reserve-chat-update", chat_id=chat["id"], fields=["llm_id", "tenant_llm_id"])
     with Session(ctx.runtime["engine"]) as db:
         db.execute(sa.update(Dialog).where(Dialog.id == chat["id"]).values(llm_id="", tenant_llm_id=None))
@@ -697,6 +752,27 @@ def test_final_completion_replaces_partial_citations_and_commits_decorated_answe
     assert reopened["data"]["messages"][-1]["content"] == final["answer"]
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_thinking_override_is_distinct_from_retrieval_and_does_not_mutate_the_chat(rest_chat_contract: RestChatContract, stream: bool) -> None:
+    ctx = rest_chat_contract
+    for settings, inherited in (({}, "disabled"), ({"thinking": "enabled"}, "enabled"), ({"thinking": "disabled"}, "disabled")):
+        chat = ctx.create_chat(llm_setting=settings, prompt_config={"system": "Compare", "parameters": [], "refine_multiturn": False})
+        saved = ctx.read_chat(chat["id"])
+        before = ctx.snapshot()
+        for mode, expected in ((None, inherited), ("enabled", "enabled"), ("disabled", "disabled"), ("default", "disabled"), (None, inherited)):
+            body: dict[str, Any] = {"chat_id": chat["id"], "messages": [{"role": "user", "content": "Question"}], "stream": stream, "store_history_messages": False, "reasoning": 0, "temperature": 0}
+            if mode is not None:
+                body["thinking"] = mode
+            response = ctx.request("POST", "/chat/completions", json=body)
+            if stream:
+                assert sse_frames(response)[-1]["data"] is True, response.text
+            else:
+                assert response.json()["code"] == 0, response.text
+            sent = ctx.provider["calls"][-1]["gen_conf"]
+            assert sent["thinking"] == expected and sent["temperature"] == 0
+            assert ctx.read_chat(chat["id"]) == saved and ctx.snapshot() == before
+
+
 @pytest.mark.parametrize("credential", ["jwt", "api_key"])
 def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_contract: RestChatContract, credential: str) -> None:
     ctx = rest_chat_contract
@@ -713,15 +789,32 @@ def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_
         "chat_id": chat["id"],
         "messages": messages,
         "llm_id": ctx.model_id("chat", credential=credential),
-        "pass_all_history_messages": True,
         "store_history_messages": False,
-        "thinking": False,
+        "thinking": "disabled",
         "reasoning": 0,
         "internet": False,
         "temperature": 0,
         "stream": False,
     }
-    for update in ({"session_id": original["id"]}, {"conversation_id": original["id"]}, {"store_history_messages": 0}, {"pass_all_history_messages": False}):
+    assert ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": chat["id"], "store_history_messages": False, "question": "no messages"}).status_code == 422
+    for invalid in (False, True, None, "", "enable", "default ", 0, {"type": "enabled"}):
+        denied = ctx.request("POST", "/chat/completions", credential=credential, json={**request, "thinking": invalid})
+        assert denied.status_code == 422, denied.text
+        assert ctx.provider["calls"] == [] and ctx.snapshot() == before
+    for update in (
+        {"session_id": original["id"]},
+        {"conversation_id": original["id"]},
+        {"store_history_messages": 0},
+        {"store_history_messages": True},
+        {"store_history_messages": None},
+        {"store_history_messages": "false"},
+        {"pass_all_history_messages": False},
+        {"pass_all_history_messages": True},
+        {"pass_all_history": True},
+        {"store_history": False},
+        {"messages": []},
+        {"messages": [{"role": "assistant", "content": "not a question"}]},
+    ):
         response = ctx.request("POST", "/chat/completions", credential=credential, json={**request, **update})
         assert response.status_code == 422, response.text
     assert ctx.request("POST", "/chat/completions", credential=other, json=request).json()["code"] != 0
@@ -742,7 +835,7 @@ def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_
         assert ctx.snapshot() == before
         call = ctx.provider["calls"][-1]
         assert call["gen_conf"]["temperature"] == 0 and call["gen_conf"]["thinking"] == "disabled"
-        assert "store_history_messages" not in call["gen_conf"]
+        assert not {"store_history_messages", "pass_all_history_messages", "store_history", "pass_all_history"}.intersection(call["gen_conf"])
         assert [msg["content"] for msg in call["history"]] == [msg["content"] for msg in messages]
     ctx.provider["failure"] = True
     failed = ctx.request("POST", "/chat/completions", credential=credential, json=request)
@@ -767,7 +860,7 @@ def test_empty_search_returns_one_answer_across_completion_protocols(rest_chat_c
         return {"total": 0, "chunks": [], "doc_aggs": []}
 
     monkeypatch.setattr(settings.retriever, "retrieval", empty_search)
-    fallback = "No matching passages."
+    fallback = '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>'
     config = {"system": "Answer from {knowledge}", "parameters": [{"key": "knowledge"}], "empty_response": fallback, "refine_multiturn": False}
     chat = ctx.create_chat(credential=credential, dataset_ids=[kb], prompt_config=config)
     chat_id = chat["id"]
@@ -952,7 +1045,7 @@ def test_comparison_uses_the_selected_instance_of_a_shared_model_name(rest_chat_
         db.commit()
     assert original != alternate
     before = ctx.snapshot()
-    body = {"chat_id": chat["id"], "pass_all_history_messages": True, "store_history_messages": False, "messages": [{"role": "user", "content": "Which instance?"}]}
+    body = {"chat_id": chat["id"], "store_history_messages": False, "messages": [{"role": "user", "content": "Which instance?"}]}
     for stream, reference, expected in [(True, alternate, "other"), (False, original, "first"), (False, alternate, "other"), (True, original, "first")]:
         response = ctx.request("POST", "/chat/completions", credential=credential, json={**body, "stream": stream, "llm_id": reference})
         if stream:
@@ -975,3 +1068,31 @@ def test_comparison_uses_the_selected_instance_of_a_shared_model_name(rest_chat_
     assert denied.json()["code"] != 0
     assert selected == ["other", "first", "other", "first"]
     assert ctx.snapshot() == before
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_chat_limits_keep_window_and_output_separate(rest_chat_contract: RestChatContract, stream: bool) -> None:
+    from api.db.db_models import TenantModel
+
+    ctx = rest_chat_contract
+    identifier = ctx.model_id("chat")
+    with Session(ctx.runtime["engine"]) as db:
+        registered = db.get_one(TenantModel, identifier)
+        registered.extra = {**registered.extra, "max_tokens": 200000, "max_output": 64000}
+        db.commit()
+    chat = ctx.create_chat(llm_id=identifier, prompt_config={"system": "Answer directly", "parameters": [], "refine_multiturn": False})
+    snapshot = ctx.snapshot()
+    for requested, expected in ((None, 64000), (128, 128), (100000, 64000), (0, 0)):
+        body: dict[str, Any] = {"chat_id": chat["id"], "messages": [{"role": "user", "content": "Question"}], "stream": stream, "store_history_messages": False}
+        if requested is not None:
+            body["max_tokens"] = requested
+        response = ctx.request("POST", "/chat/completions", json=body)
+        if stream:
+            assert sse_frames(response)[-1]["data"] is True, response.text
+        else:
+            assert response.json()["code"] == 0, response.text
+        assert ctx.provider["calls"][-1]["gen_conf"]["max_tokens"] == expected
+        assert ctx.snapshot() == snapshot
+    with Session(ctx.runtime["engine"]) as db:
+        stored = db.get_one(TenantModel, identifier)
+        assert (stored.max_tokens, stored.extra["max_output"]) == (200000, 64000)

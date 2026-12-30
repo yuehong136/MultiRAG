@@ -11,6 +11,7 @@ import httpx2
 import pytest
 import requests
 
+from common import model_http
 from core.llm import ChatModel, CvModel, EmbeddingModel, RerankModel, chat
 
 
@@ -61,7 +62,7 @@ async def test_nvidia_vision_sdk_messages_and_stream_usage(mode: str, monkeypatc
     calls = []
     usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
 
-    async def send(_self: httpx2.AsyncHTTPTransport, request: httpx2.Request) -> httpx2.Response:
+    async def send(_self: model_http.AsyncSDKTransport, request: httpx2.Request) -> httpx2.Response:
         calls.append((request.url.path, json.loads(request.content)))
         assert request.headers["authorization"] == "Bearer fixture-key"
         if mode == "plain":
@@ -71,7 +72,7 @@ async def test_nvidia_vision_sdk_messages_and_stream_usage(mode: str, monkeypatc
         data = "".join("data: " + json.dumps(item) + "\n\n" for item in frames)
         return httpx2.Response(200, text=data + "data: [DONE]\n\n", headers={"content-type": "text/event-stream"})
 
-    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", send)
     model = CvModel["NVIDIA"]("fixture-key", "org/group/model", base_url="http://127.0.0.1:1/private")
     history = [{"role": "user", "content": "describe"}]
     options = {"temperature": 0.2, "extra_body": {"top_p": 0.3, "stream": False, "model": "replacement"}}
@@ -103,7 +104,9 @@ def test_private_embedding_keeps_alias_and_usage(monkeypatch: pytest.MonkeyPatch
     sent = []
 
     def post(url: str, **kwargs: Any) -> requests.Response:
+        assert kwargs["timeout"] == 30
         body = kwargs["json"]
+        assert body["encoding_format"] == "float" and body["truncate"] == "END"
         sent.append((url, body["input_type"], body["model"]))
         rows = [{"index": i, "embedding": [int(value), 1]} for i, value in enumerate(body["input"])]
         response = requests.Response()
@@ -111,7 +114,7 @@ def test_private_embedding_keeps_alias_and_usage(monkeypatch: pytest.MonkeyPatch
         response._content = json.dumps({"data": rows[::-1], "usage": {"prompt_tokens": len(rows), "total_tokens": len(rows)}}).encode()
         return response
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     alias = "nvidia/embed-qa-4"
     model = EmbeddingModel["NVIDIA"]("fixture", alias, root)
     values, count = model.encode([str(i) for i in range(33)])

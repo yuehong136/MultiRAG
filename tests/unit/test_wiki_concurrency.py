@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.advanced_rag.knowlege_compile import _common, wiki
+from core.advanced_rag.knowlege_compile import _common, structure, wiki
 from core.advanced_rag.knowlege_compile.structure import LLMCallPool, PooledChatModel
 from core.svr import knowledge_compilation as worker
 from core.utils.compilation_store import CompilationStore
@@ -74,7 +74,11 @@ async def test_failed_phase_drains_workers_without_success(cancel: bool) -> None
     callback.assert_not_called()
 
 
-async def test_pool_bounds_admission_before_queuing_and_recovers_canceled_slots() -> None:
+@pytest.mark.parametrize("available", [10, 20])
+async def test_pool_bounds_admission_before_queuing_and_recovers_canceled_slots(monkeypatch: pytest.MonkeyPatch, available: int) -> None:
+    # The process-wide model limit may be below this Wiki's local admission limit.
+    gate = asyncio.Semaphore(available)
+    monkeypatch.setattr(structure, "chat_limiter", gate)
     pool = LLMCallPool(20, max_pending=25)
     assert LLMCallPool(2, 1).max_pending == 2
     release = asyncio.Event()
@@ -98,13 +102,18 @@ async def test_pool_bounds_admission_before_queuing_and_recovers_canceled_slots(
             with pytest.raises(asyncio.CancelledError):
                 await tasks[index]
         await asyncio.sleep(0)
-        assert len(started) == 21 and started[-1] == "20"
+        if available == 20:
+            assert len(started) == 21 and started[-1] == "20"
+        else:
+            assert started == [str(i) for i in range(11)]
+        assert gate.locked()
         assert (pool.active_count, pool.pending_count) == (20, 25)
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
     assert started == [str(i) for i in range(30) if i not in (22, 29)]
     assert pool.active_count == pool.pending_count == 0
+    assert not gate.locked()
     assert await proxy.async_chat("reuse", []) == "reuse"
 
 
@@ -112,7 +121,7 @@ def document(index: int) -> Row:
     return {
         "id": str(index),
         "chunks": [{"id": f"chunk-{index}", "doc_id": str(index), "content_with_weight": f"Document number {index}"}],
-        "templates": [{"id": str(index % 2), "kind": "artifacts", "config": {"example": f"Style {index % 2}"}}],
+        "templates": [{"id": str(index % 2), "kind": "wiki", "config": {"example": f"Style {index % 2}"}}],
     }
 
 
@@ -162,10 +171,16 @@ async def test_slow_first_document_selects_shared_reduction_and_refinement(monke
     monkeypatch.setattr(wiki, "wiki_refine_from_plan", write)
     with store.activate():
         async with asyncio.timeout(10):
-            await worker.compile_artifacts(store, docs, task, models, Embedding(), "Planets", "")
+            await worker.compile_wiki(store, docs, task, {doc["id"]: models[doc["templates"][0]["id"]] for doc in docs}, Embedding(), "Planets", "")
     assert sorted(map(int, order)) == list(range(len(docs)))
     assert peak == 20 and len(pools) == 1
-    assert stage == [{}, {"kb_name": "Planets", "kb_description": ""}, {"max_workers": 20, "example": "Style 0"}]
+    sources = stage[1]["writers"]
+    assert stage == [{"mode": "entity"}, {"kb_name": "Planets", "kb_description": "", "mode": "entity", "writers": sources}, {"max_workers": 20, "writers": sources}]
+    assert set(sources) == {f"chunk-{index}" for index in range(len(docs))}
+    for i in range(len(docs)):
+        bound, blueprint, instruction = sources[f"chunk-{i}"]
+        assert bound.pool in pools and bound.chat_model is models[str(i % 2)]
+        assert blueprint == f"Style {i % 2}" and instruction is None
 
 
 async def test_large_document_is_compared_once_per_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,7 +218,7 @@ async def test_map_failure_never_enters_reduce(failure: str, monkeypatch: pytest
         monkeypatch.setattr(store, "search" if failure == "read" else "insert", Mock(side_effect=ValueError("controlled")))
     models = {str(i): SimpleNamespace(max_length=8192) for i in range(2)}
     with store.activate(), pytest.raises(ValueError, match="controlled"):
-        await worker.compile_artifacts(store, docs, {"id": "task", "language": "en"}, models, Embedding(), "Book", "")
+        await worker.compile_wiki(store, docs, {"id": "task", "language": "en"}, models, Embedding(), "Book", "")
     reduce.assert_not_awaited()
     assert not store.rows
 
@@ -212,7 +227,8 @@ async def test_refinement_interleaves_cached_and_pending_in_plan_order(monkeypat
     specs = [{"slug": f"concept/{i}", "priority": i, "title": str(i)} for i in range(30)]
     cached = {"slug": "concept/1", "content_md_rendered": "Saved page", "content_md": "Saved page", "outlinks": [], "summary": "Saved page"}
     monkeypatch.setattr(wiki, "_wiki_load_plan_resume", AsyncMock(return_value=({"pages": specs[::-1]}, "current")))
-    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(return_value={"concept/1": (cached, "current"), "concept/4": ({"slug": "concept/4"}, "old")}))
+    cache_key = wiki._chunk_hash("current\0" + wiki.WIKI_REFINE_WRITER_SYSTEM)
+    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(return_value={"concept/1": (cached, cache_key), "concept/4": ({"slug": "concept/4"}, "old")}))
     ready = asyncio.Event()
     count = 0
     peak = 0
@@ -255,10 +271,10 @@ async def test_incomplete_plan_is_never_published(slugs: list[str], monkeypatch:
     monkeypatch.setattr(wiki, "wiki_reduce_from_extracts", AsyncMock())
     monkeypatch.setattr(wiki, "wiki_plan_from_reduction", AsyncMock(return_value={"pages": [{"slug": "expected"}]}))
     monkeypatch.setattr(wiki, "wiki_refine_from_plan", AsyncMock(return_value=[{"slug": s} for s in slugs]))
-    previous = {"id": "prior", "compile_kwd": "artifact_page", "doc_id": "kb", "content_with_weight": "unchanged"}
+    previous = {"id": "prior", "compile_kwd": "wiki_page", "doc_id": "kb", "content_with_weight": "unchanged"}
     store = CompilationStore("t", "kb", [], [previous])
     with store.activate(), pytest.raises(ValueError, match="Incomplete"):
-        await worker.compile_artifacts(store, [document(0)], {"id": "task", "language": "en"}, {"0": object()}, Embedding(), "book", "")
+        await worker.compile_wiki(store, [document(0)], {"id": "task", "language": "en"}, {"0": object()}, Embedding(), "book", "")
     assert list(store.rows) == ["prior"] and store.rows["prior"]["content_with_weight"] == "unchanged"
 
 
@@ -268,7 +284,8 @@ async def test_refinement_repairs_cached_links_without_losing_raw_or_rewriting_c
     stale = {"slug": "concept/a", "title": "Alpha", "content_md_raw": raw, "outlinks": ["concept/lost"]}
     second = {"slug": "concept/b", "title": "Beta", "content_md_raw": "Beta", "content_md": "Beta", "content_md_rendered": "Beta", "summary": "Beta", "outlinks": []}
     monkeypatch.setattr(wiki, "_wiki_load_plan_resume", AsyncMock(return_value=(plan, "same")))
-    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(side_effect=lambda *_: {"concept/a": (dict(stale), "same"), "concept/b": (dict(second), "same")}))
+    cache_key = wiki._chunk_hash("same\0" + wiki.WIKI_REFINE_WRITER_SYSTEM)
+    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(side_effect=lambda *_: {"concept/a": (dict(stale), cache_key), "concept/b": (dict(second), cache_key)}))
     save = AsyncMock(side_effect=RuntimeError("cleanup write failed"))
     monkeypatch.setattr(wiki, "_wiki_persist_draft", save)
     model = SimpleNamespace(async_chat=AsyncMock())
@@ -280,7 +297,7 @@ async def test_refinement_repairs_cached_links_without_losing_raw_or_rewriting_c
     assert page["content_md"] == page["content_md_rendered"] == "See [Beta](artifact/kb/concept/b) and a memory."
     assert page["summary"] == page["content_md"] and page["outlinks"] == ["concept/b"]
     assert other == second
-    save.assert_awaited_once_with(page, "t", "kb", plan_input_hash="same")
+    save.assert_awaited_once_with(page, "t", "kb", plan_input_hash=cache_key)
     stale.update(page)
     assert await wiki.wiki_refine_from_plan(model, Embedding(), "t", "kb") == [page, other]
     assert save.await_count == 1

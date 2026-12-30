@@ -9,8 +9,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/service"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -30,17 +28,10 @@ func ingestionQuery(values url.Values) (dao.IngestionQuery, error) {
 			return q, fmt.Errorf("invalid %s", key)
 		}
 	}
-	for key, target := range map[string]*int{"page": &q.Page, "page_size": &q.PageSize} {
-		if v, ok := values[key]; ok {
-			if strings.ContainsFunc(v[0], func(r rune) bool { return r < '0' || r > '9' }) {
-				return q, fmt.Errorf("invalid %s", key)
-			}
-			n, err := strconv.Atoi(v[0])
-			if err != nil {
-				return q, fmt.Errorf("invalid %s", key)
-			}
-			*target = n
-		}
+	var err error
+	q.Page, q.PageSize, err = common.ParsePagination(values)
+	if err != nil {
+		return q, err
 	}
 	if v, ok := values["orderby"]; ok {
 		q.OrderBy = v[0]

@@ -3,6 +3,7 @@ import json
 import logging
 import random
 import re
+import sys
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from enum import StrEnum
 from importlib import metadata as importlib_metadata
 from typing import Annotated
 from urllib.parse import quote, unquote
+from uuid import UUID
 
 import click
 import httpx
@@ -71,7 +73,6 @@ class DatasetInfo(BaseModel):
     name: str = ""
     description: str = ""
     embedding_model: str = ""
-    embd_id: str = Field("", description="Legacy alias of embedding_model for older MCP consumers.")
 
 
 class ChatInfo(BaseModel):
@@ -259,7 +260,7 @@ class MultiRAGConnector:
     # -- Public API ---------------------------------------------------------
 
     async def list_chats(self, *, api_key: str, page: int = 1, page_size: int = 30, orderby: str = "create_time", desc: bool = True) -> list[ChatInfo]:
-        if page < 1 or not 1 <= page_size <= 100:
+        if type(page) is not int or type(page_size) is not int or not 1 <= page_size <= 100 or not 1 <= page <= sys.maxsize // page_size:
             raise ToolError("Invalid chat pagination")
         response = await self._get("/chats", api_key, {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc})
         if response is None or response.status_code != 200:
@@ -268,11 +269,11 @@ class MultiRAGConnector:
             result = response.json()
         except ValueError as exc:
             raise ToolError("Invalid chat response.") from exc
-        if not isinstance(result, dict) or result.get("code") != 0:
+        if not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 0 or "retcode" in result:
             raise ToolError("Cannot list chats.")
         data = result.get("data")
-        rows = data.get("chats") if isinstance(data, dict) else data
-        if not isinstance(rows, list):
+        rows = data.get("chats") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or len(rows) > page_size or type(data.get("total")) is not int or data["total"] < len(rows):
             raise ToolError("Invalid chat response.")
         chats = []
         for row in rows:
@@ -290,113 +291,118 @@ class MultiRAGConnector:
         orderby: str = "create_time",
         desc: bool = True,
         id: str | None = None,
+        ids: list[str] | None = None,
         name: str | None = None,
     ) -> dict:
         """Fetch one structured page of accessible datasets from the backend API."""
         params: dict = {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc}
+        if ids is not None:
+            if id is not None or not ids:
+                raise ToolError("Invalid dataset selection.")
+            params["ids"] = ids
         if id:
             params["id"] = id
         if name:
             params["name"] = name
 
         res = await self._get("/datasets", api_key, params)
-        if res is None or res.status_code != 200:
-            error_message = None
-            if res is not None:
-                try:
-                    error_message = res.json().get("message")
-                except Exception:
-                    error_message = None
-            raise ToolError(error_message or "Cannot process this operation.")
-
-        res_json = res.json()
-        if res_json.get("code") != 0:
-            raise ToolError(res_json.get("message") or "Cannot process this operation.")
-
-        return res_json
+        if res is None:
+            raise ToolError("Cannot list datasets.")
+        try:
+            result = res.json()
+        except ValueError as exc:
+            raise ToolError("Invalid dataset list response.") from exc
+        if not isinstance(result, dict):
+            raise ToolError("Invalid dataset list response.")
+        if res.status_code != 200 or type(result.get("code")) is not int or result["code"] != 0 or "retcode" in result:
+            raise ToolError(result.get("message") or "Cannot list datasets.")
+        return result
 
     async def list_datasets_structured(
-        self, api_key: str, *, page: int = 1, page_size: int = -1, orderby: str = "create_time", desc: bool = True, id: str | None = None, name: str | None = None
+        self,
+        api_key: str,
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+        orderby: str = "create_time",
+        desc: bool = True,
+        id: str | None = None,
+        name: str | None = None,
+        ids: list[str] | None = None,
     ) -> list[dict]:
-        """A size of -1 discovers the full catalog. Explicit pages use the REST size limit."""
-        fetch_all = page_size == -1
-        if fetch_all:
-            page = 1
-        elif page < 1 or page_size < 1:
+        """Only an omitted window discovers the entire catalog."""
+        fetch_all = page is None and page_size is None
+        page = 1 if page is None else page
+        size = self._DATASET_PAGE_SIZE if page_size is None else page_size
+        if type(page) is not int or type(size) is not int or not 1 <= size <= self._DATASET_PAGE_SIZE or not 1 <= page <= sys.maxsize // size:
             raise ToolError("Invalid dataset pagination.")
-        size = self._DATASET_PAGE_SIZE if fetch_all else min(page_size, self._DATASET_PAGE_SIZE)
         datasets: list[dict] = []
         seen_ids: set[str] = set()
         expected_total: int | None = None
 
         while True:
-            logging.debug("list_datasets_structured fetching /datasets page=%s page_size=%s", page, size)
-            res_json = await self._fetch_datasets_page(api_key=api_key, page=page, page_size=size, orderby=orderby, desc=desc, id=id, name=name)
-            page_datasets = res_json.get("data")
-            if not isinstance(page_datasets, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"] for row in page_datasets):
+            result = await self._fetch_datasets_page(api_key=api_key, page=page, page_size=size, orderby=orderby, desc=desc, id=id, ids=ids, name=name)
+            rows = result.get("data")
+            if not isinstance(rows, list) or len(rows) > size:
                 raise ToolError("Invalid dataset list response.")
+            total = result.get("total_datasets")
+            if type(total) is not int or total < len(rows) or "total" in result:
+                raise ToolError("Invalid dataset total.")
+            if expected_total is not None and total != expected_total:
+                raise ToolError("Dataset total changed between pages.")
+            expected_total = total
             previous = len(seen_ids)
-            for d in page_datasets:
-                if not d.get("id") or d["id"] in seen_ids:
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"] or not isinstance(row.get("name"), str):
+                    raise ToolError("Invalid dataset entry.")
+                if row["id"] in seen_ids:
                     continue
-                seen_ids.add(d["id"])
-                embedding_model = d.get("embedding_model") or d.get("embd_id", "")
+                seen_ids.add(row["id"])
                 datasets.append(
                     {
-                        "id": d["id"],
-                        "name": d.get("name", ""),
-                        "description": d.get("description", ""),
-                        "embedding_model": embedding_model,
-                        # Keep the legacy alias for older MCP consumers.
-                        "embd_id": embedding_model,
+                        "id": row["id"],
+                        "name": row["name"],
+                        "description": row.get("description") or "",
+                        "embedding_model": row.get("embedding_model") or "",
                     }
                 )
-            totals = [res_json[key] for key in ("total_datasets", "total") if key in res_json]
-            if totals and (any(type(value) is not int or value < len(seen_ids) for value in totals) or len(set(totals)) != 1):
+            if ids is not None and total > len(ids):
                 raise ToolError("Invalid dataset total.")
-            if totals:
-                declared_total = totals[0]
-                if expected_total is not None and declared_total != expected_total:
-                    raise ToolError("Dataset total changed between pages.")
-                expected_total = declared_total
-            total = expected_total
-            if not fetch_all or (total is not None and len(seen_ids) == total):
-                break
-            if not page_datasets:
-                # Without a total, a nonempty page can be shorter than requested.
-                if total is None:
-                    break
-                raise ToolError("Dataset pagination stopped before the declared total.")
+            if len(seen_ids) > total:
+                raise ToolError("Invalid dataset total.")
+            if not fetch_all or len(seen_ids) == total:
+                return datasets
             if len(seen_ids) == previous:
                 raise ToolError("Dataset pagination stopped before making progress.")
             page += 1
 
-        logging.info("list_datasets_structured resolved %s accessible datasets", len(datasets))
-        return datasets
-
-    @staticmethod
-    def _embedding_model_from_dataset(dataset: dict) -> str:
-        return dataset.get("embedding_model") or dataset.get("embd_id") or ""
-
     async def _resolve_retrieval_dataset_ids(self, api_key: str, dataset_ids: list[str]) -> list[str]:
         if not dataset_ids:
-            logging.info("MCP retrieval omitted dataset_ids; resolving accessible datasets")
-        datasets = await self.list_datasets_structured(api_key)
-        if not datasets:
-            raise ToolError("No accessible datasets available for retrieval.")
-
-        selected = datasets
-        if dataset_ids:
-            dataset_id_set = set(dataset_ids)
-            selected = [d for d in datasets if d["id"] in dataset_id_set]
-            found_ids = {d["id"] for d in selected}
-            missing_ids = [dataset_id for dataset_id in dataset_ids if dataset_id not in found_ids]
-            if missing_ids:
-                raise ToolError("Unknown or inaccessible dataset_ids: " + ", ".join(missing_ids))
+            selected = await self.list_datasets_structured(api_key)
+            if not selected:
+                raise ToolError("No accessible datasets available for retrieval.")
+        else:
+            ordered: dict[str, None] = {}
+            for value in dataset_ids:
+                if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})", value.strip()):
+                    raise ToolError("Invalid dataset_ids.")
+                identifier = UUID(value.strip())
+                if not identifier.int:
+                    raise ToolError("Invalid dataset_ids.")
+                ordered[identifier.hex] = None
+            unique = list(ordered)
+            selected = []
+            for start in range(0, len(unique), self._DATASET_PAGE_SIZE):
+                batch = unique[start : start + self._DATASET_PAGE_SIZE]
+                rows = await self.list_datasets_structured(api_key, ids=batch, page=1, page_size=len(batch))
+                found = {row["id"]: row for row in rows}
+                if found.keys() != set(batch):
+                    raise ToolError("Unknown or inaccessible dataset_ids.")
+                selected.extend(found[identifier] for identifier in batch)
 
         grouped: dict[str, list[dict]] = {}
         for dataset in selected:
-            grouped.setdefault(self._embedding_model_from_dataset(dataset), []).append(dataset)
+            grouped.setdefault(dataset["embedding_model"], []).append(dataset)
 
         if len(grouped) > 1:
             group_desc = "; ".join(f"{embedding_model or '<unknown>'}: " + ", ".join(dataset.get("name") or dataset["id"] for dataset in group) for embedding_model, group in grouped.items())
@@ -507,8 +513,8 @@ class MultiRAGConnector:
                     doc_id_meta_list: list[tuple[str, dict]] = []
                     docs = {}
                     while True:
-                        # Batch imports can share create_time. Use a unique ordering across pages.
-                        params = {"page": page, "page_size": page_size, "orderby": "id"}
+                        # The document API breaks create_time ties by document ID.
+                        params = {"page": page, "page_size": page_size, "orderby": "create_time"}
                         docs_res = await self._get(f"/datasets/{dataset_id}/documents", api_key, params)
                         if docs_res is None or docs_res.status_code != 200:
                             raise ValueError("Document metadata request failed")
@@ -842,7 +848,7 @@ def _register_tools(server: FastMCP):
         if page is None and page_size is None:
             datasets = await connector.list_datasets_structured(api_key=api_key)
         else:
-            datasets = await connector.list_datasets_structured(api_key=api_key, page=page or 1, page_size=page_size or 100)
+            datasets = await connector.list_datasets_structured(api_key=api_key, page=page, page_size=page_size)
         return [DatasetInfo(**d) for d in datasets]
 
     @server.tool(

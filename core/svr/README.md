@@ -42,8 +42,17 @@ responsibility.
 
 ## Chunk writes and failed runs
 
-`insert_source_chunks` writes one batch, then saves its chunk IDs and counts
-under the document, task and image locks. Every supported store replaces rows
+The worker sends `DOC_BULK_SIZE` rows per store request (default 32, positive
+integer). A checkpoint groups whole requests up to 256 rows, or one request
+when the configured size is larger. `insert_source_chunks` keeps the document,
+task and image locks until that checkpoint is visible and its IDs and counts
+are committed. Parent rows precede their children and are excluded from the
+counts. History probes stay bounded by the request size.
+
+Elasticsearch and OpenSearch refresh once per worker checkpoint before the
+locks are released. Direct inserts retain `wait_for`. Failure cleanup refreshes
+again under the current owner's lock to find partially accepted rows, including
+rows after the last successful checkpoint. Every supported store replaces rows
 by chunk ID, so a failed store write is tried up to three times, 100 ms and
 200 ms apart. SQL failures are not retried because their outcome is unknown.
 

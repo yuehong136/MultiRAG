@@ -276,7 +276,7 @@ def test_searxng_uses_pinned_saved_url_and_raw_data(tool_canvas: Canvas, monkeyp
     params.update({"top_n": "1", "searxng_url": "https://search.example.test/"})
     params.check()
     node = searxng.SearXNG(tool_canvas, "SearXNG:test", params)
-    get = Mock(side_effect=[_json_response({"results": [raw, raw]}), _json_response({}, 302)])
+    get = Mock(side_effect=[_json_response({"results": [raw, raw]}), _json_response({}, 302), _json_response(None), _json_response({"results": [42]})])
     monkeypatch.setattr(requests, "get", get)
     with monkeypatch.context() as patched:
         resolve = Mock(return_value=("search.example.test", "8.8.8.8"))
@@ -288,9 +288,11 @@ def test_searxng_uses_pinned_saved_url_and_raw_data(tool_canvas: Canvas, monkeyp
         assert node.output("json") == [raw]
         assert 94 in tool_canvas.get_reference()["chunks"]
         assert "Unexpected SearXNG" in node.invoke(query="other") and node.output("json") == []
+        assert "invalid response from SearXNG" in node.invoke(query="invalid") and node.output("json") == []
+        assert "invalid results format from SearXNG" in node.invoke(query="malformed") and node.output("json") == []
     params.searxng_url = "http://127.0.0.1"
     assert "blocked" in node.invoke(query="blocked")
-    assert get.call_count == 2
+    assert get.call_count == 4
 
 
 @pytest.mark.parametrize(

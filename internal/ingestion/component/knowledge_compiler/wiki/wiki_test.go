@@ -25,8 +25,8 @@ func TestReduceExtracts_MergesProvenance(t *testing.T) {
 	if ids := reduced.Entities[0].SourceChunkIDs; len(ids) != 2 {
 		t.Fatalf("entity provenance = %#v, want 2 chunk ids", ids)
 	}
-	if len(reduced.Claims) != 2 {
-		t.Fatalf("claims=%d, want 2", len(reduced.Claims))
+	if len(reduced.Claims) != 1 || strings.Join(reduced.Claims[0].SourceChunkIDs, ",") != "c1,c2" {
+		t.Fatalf("expected one claim with both independent sources, got %#v", reduced.Claims)
 	}
 }
 
@@ -199,5 +199,44 @@ func TestMapBatchLimitsEvidenceToItsOwnChunks(t *testing.T) {
 	}
 	if len(extract.Entities) != 1 || extract.Entities[0].Name != "valid" || len(extract.Entities[0].SourceChunkIDs) != 1 || extract.Entities[0].SourceChunkIDs[0] != "c1" || len(extract.Claims) != 1 || extract.Claims[0].Statement != "approved" || len(extract.Relations) != 0 || len(extract.Concepts) != 0 {
 		t.Fatalf("unverified provenance reached wiki evidence: %+v", extract)
+	}
+}
+
+type wikiWriterCapture struct{ systems []string }
+
+func (c *wikiWriterCapture) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	c.systems = append(c.systems, req.SystemPrompt)
+	return &common.ChatResponse{Content: "# Mars\n\nA planet."}, nil
+}
+
+func TestWikiWriterUsesSelectedBlueprint(t *testing.T) {
+	capture := &wikiWriterCapture{}
+	cfg := map[string]any{"instruction": map[string]any{"zh": "先交代背景\n\n再给结论", "en": "English directions"}, "example": "## 火星\n{template_instruction}", "global_rules": "only for extraction"}
+	p := &wikiPipeline{
+		ctx: t.Context(), deps: common.Deps{Chat: capture}, param: common.Param{Language: "zh"},
+		inputs: common.Inputs{VariantSpecific: map[string]any{"parser_config": cfg}},
+		plan:   wikiPlan{Pages: []wikiPlanPage{{Slug: "concept/mars", PageType: "concept", Title: "Mars", Action: "CREATE"}}},
+	}
+	pages, err := p.runRefine()
+	if err != nil || len(pages) != 1 || len(capture.systems) != 1 {
+		t.Fatalf("writer: %v pages=%d calls=%d", err, len(pages), len(capture.systems))
+	}
+	prompt := capture.systems[0]
+	if !strings.Contains(prompt, "## 火星\n{template_instruction}") || strings.Count(prompt, "先交代背景\n\n再给结论") != 1 || strings.Contains(prompt, "English directions") || strings.Contains(prompt, "only for extraction") {
+		t.Fatalf("wrong blueprint: %q", prompt)
+	}
+	delete(cfg, "example")
+	if !strings.Contains(p.wikiRefineSystemPrompt(), wikiRefineWriterExample) || !strings.Contains(p.wikiRefineSystemPrompt(), "再给结论") {
+		t.Fatal("instruction-only blueprint lost")
+	}
+	cfg["instruction"] = " "
+	if p.wikiRefineSystemPrompt() != buildWikiRefineWriterSystem("", "") {
+		t.Fatal("empty settings must use default writer")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	p.ctx = ctx
+	if _, err := p.runRefine(); err != context.Canceled || len(capture.systems) != 1 {
+		t.Fatal("cancelled run called writer", err)
 	}
 }

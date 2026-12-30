@@ -49,6 +49,8 @@ func NewNatsEngine(host string, port int) *NatsEngine {
 	}
 }
 
+func (*NatsEngine) Type() string { return "nats" }
+
 func (n *NatsEngine) Init() error {
 	var err error
 	n.nc, err = nats.Connect("nats://" + net.JoinHostPort(n.host, strconv.Itoa(n.port)))

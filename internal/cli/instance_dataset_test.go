@@ -33,7 +33,7 @@ func TestDatasetFilesAndIngestionTasks(t *testing.T) {
 					if name == "" || !strings.Contains(tc.text, "'"+name+"'") {
 						t.Error("name lookup lost")
 					}
-					fmt.Fprintf(w, `{"code":0,"data":[{"name":%q,"id":"%s"}]}`, name, id)
+					fmt.Fprintf(w, `{"code":0,"total_datasets":1,"data":[{"name":%q,"id":"%s"}]}`, name, id)
 				case "/api/v1/datasets/" + id + "/documents":
 					if !tc.files || r.URL.RawQuery != "" {
 						t.Error("unexpected files request")

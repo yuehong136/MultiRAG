@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 
 	"bytes"
@@ -91,7 +92,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	var cfg struct {
 		Host, User, Password, Database string
 		Port                           int
-		Elasticsearch                  server.ElasticsearchConfig
+		Elasticsearch                  serverconfig.ElasticsearchConfig
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(raw, &cfg) != nil || cfg.Host != "127.0.0.1" || cfg.Port != 5432 || cfg.Database != database || cfg.Elasticsearch.Hosts != "http://localhost:1200" {
@@ -108,7 +109,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// The source endpoint payload stays private. Register the derived server
@@ -153,7 +154,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 		t.Fatal("write owned runtime configuration")
 	}
 
-	if server.FromConfigFile(configPath) != nil || server.InitVariables(nil) != nil {
+	if server.Init(configPath) != nil || server.InitVariables(t.Context(), nil) != nil {
 		t.Fatal("load owned runtime configuration")
 	}
 	// InitDB migrates only this already-owned scratch database and loads the
@@ -343,7 +344,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	if err := nlp.InitQueryBuilderFromTokenizer("resource"); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.Init(&server.DocEngineConfig{Type: server.EngineElasticsearch, ES: &cfg.Elasticsearch}); err != nil {
+	if err := engine.InitWithConfig(serverconfig.DocEngineConfig{Type: serverconfig.EngineElasticsearch, ES: &cfg.Elasticsearch}); err != nil {
 		message := err.Error()
 		for _, value := range []string{cfg.Elasticsearch.Username, cfg.Elasticsearch.Password} {
 			if value != "" {
@@ -417,6 +418,9 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	journal.Event("reserve-chunk-input-before-INSERT", map[string]interface{}{"index": index, "row_count": len(rows), "input_sha256": fmt.Sprintf("%x", sha256.Sum256(rowInput))})
 	if failed, err := store.InsertChunks(ctx, rows, index, kb); err != nil || len(failed) != 0 {
 		t.Fatal("owned chunk INSERT failed")
+	}
+	if err := store.CreateMetadataStore(ctx, owner); err != nil {
+		t.Fatal(err)
 	}
 	if failed, err := store.InsertMetadata(ctx, []map[string]interface{}{{"id": documentID, "kb_id": kb, "meta_fields": map[string]interface{}{"large": json.Number("9007199254740993"), "zero": 0, "false": false}}}, owner); err != nil || len(failed) != 0 {
 		t.Fatal("owned metadata INSERT failed")
@@ -521,7 +525,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	call := func(callctx context.Context, body map[string]interface{}) (int, envelope, error) {
 		endpoint := "/api/v1/datasets/search"
 		if searchbot {
-			endpoint = "/api/v1/searchbots/retrieval_test"
+			endpoint = "/api/v1/searchbots/retrieval"
 			mapped := make(map[string]interface{}, len(body))
 			for key, value := range body {
 				if key != "dataset_ids" {

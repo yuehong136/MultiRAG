@@ -11,7 +11,7 @@ import pytest
 from selenium.common.exceptions import TimeoutException, WebDriverException
 from sqlalchemy.orm import Session
 
-from api.utils import web_utils
+from api.utils import browser_fetch, web_utils
 
 PDF = b"%PDF-1.4\nconversion result\n%%EOF\n"
 
@@ -38,6 +38,8 @@ def test_html2pdf_prints_and_quits_after_wait(browser: tuple[MagicMock, MagicMoc
 
     assert web_utils.html2pdf("https://example.test/page", install_driver=install_driver, print_options=print_options) == PDF
 
+    driver.set_page_load_timeout.assert_called_once_with(browser_fetch._limits.timeout)
+    driver.set_script_timeout.assert_called_once_with(browser_fetch._limits.timeout)
     driver.quit.assert_called_once_with()
     driver.execute_cdp_cmd.assert_called_once_with("Page.printToPDF", {"landscape": True, "displayHeaderFooter": False, "printBackground": True, "preferCSSPageSize": True, "scale": 0.75})
     assert print_options == {"landscape": True, "scale": 0.75}
@@ -47,11 +49,11 @@ def test_html2pdf_prints_and_quits_after_wait(browser: tuple[MagicMock, MagicMoc
         assert "service" not in factory.call_args.kwargs
 
 
-@pytest.mark.parametrize("stage", ["get", "find_element", "wait", "print", "missing_data", "decode"])
+@pytest.mark.parametrize("stage", ["set_page_load_timeout", "set_script_timeout", "get", "find_element", "wait", "print", "missing_data", "decode"])
 def test_html2pdf_quits_on_conversion_failure(browser: tuple[MagicMock, MagicMock, MagicMock], stage: str) -> None:
     driver, _, wait = browser
     error = WebDriverException(f"{stage} failed")
-    if stage in {"get", "find_element"}:
+    if stage in {"set_page_load_timeout", "set_script_timeout", "get", "find_element"}:
         getattr(driver, stage).side_effect = error
     elif stage == "wait":
         wait.until.side_effect = error

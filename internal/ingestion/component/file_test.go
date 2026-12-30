@@ -93,7 +93,7 @@ func TestFileComponent_Registered(t *testing.T) {
 // even when explicit storage overrides are supplied.
 func TestFileComponent_Invoke_HappyPath(t *testing.T) {
 	ms := withMemoryStorage(t)
-	if err := ms.Put("bucketA", "path/to/file.txt", []byte("hello, multirag")); err != nil {
+	if err := ms.Put(t.Context(), "bucketA", "path/to/file.txt", []byte("hello, multirag")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestFileComponent_Invoke_ResolvesDocIDViaDocumentLocation(t *testing.T) {
 	ms := withMemoryStorage(t)
 	db := withFileComponentTestDB(t)
 	location := "docs/from-document.bin"
-	if err := ms.Put("kb-doc", location, []byte("doc-location")); err != nil {
+	if err := ms.Put(t.Context(), "kb-doc", location, []byte("doc-location")); err != nil {
 		t.Fatalf("seed storage: %v", err)
 	}
 	docName := "report.pdf"
@@ -163,7 +163,7 @@ func TestFileComponent_Invoke_ResolvesDocIDViaFileMapping(t *testing.T) {
 	ms := withMemoryStorage(t)
 	db := withFileComponentTestDB(t)
 	location := "tenant-root/from-file.bin"
-	if err := ms.Put("folder-1", location, []byte("file-mapping")); err != nil {
+	if err := ms.Put(t.Context(), "folder-1", location, []byte("file-mapping")); err != nil {
 		t.Fatalf("seed storage: %v", err)
 	}
 	docName := "deck.pptx"
@@ -260,7 +260,7 @@ func TestFileComponent_Invoke_MissingDoc(t *testing.T) {
 func TestFileComponent_Invoke_IncludesCheckpointPath(t *testing.T) {
 	ms := withMemoryStorage(t)
 	const wantPath = "checkpoint/expected/path.bin"
-	if err := ms.Put("b", wantPath, []byte("x")); err != nil {
+	if err := ms.Put(t.Context(), "b", wantPath, []byte("x")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	c := &FileComponent{}

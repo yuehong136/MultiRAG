@@ -24,7 +24,7 @@ type OllamaModel struct {
 }
 
 func NewOllamaModel(baseURL map[string]string, suffix URLSuffix) *OllamaModel {
-	return &OllamaModel{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
+	return &OllamaModel{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: localModelTransport(), CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
 }
 func (o *OllamaModel) Name() string { return "Ollama" }
 
@@ -39,6 +39,7 @@ func ollamaBody(name string, messages []Message, config *ChatConfig, stream bool
 		return nil, err
 	}
 	history := make([]map[string]any, 0, len(messages))
+	toolNames := make(map[string]string)
 	for _, message := range messages {
 		role := message.Role
 		if role == "model" {
@@ -48,7 +49,31 @@ func ollamaBody(name string, messages []Message, config *ChatConfig, stream bool
 		if message.ReasoningContent != nil {
 			item["thinking"] = *message.ReasoningContent
 		}
-		if text, ok := message.Content.(string); ok {
+		if len(message.ToolCalls) > 0 {
+			if role != "assistant" {
+				return nil, fmt.Errorf("ollama: tool request requires assistant role")
+			}
+			calls, err := toolCallsFromInternal(message.ToolCalls)
+			if err != nil {
+				return nil, err
+			}
+			native := make([]map[string]any, 0, len(calls))
+			for _, call := range calls {
+				toolNames[call.ID] = call.Function.Name
+				native = append(native, map[string]any{"function": map[string]any{"name": call.Function.Name, "arguments": json.RawMessage(call.Function.Arguments)}})
+			}
+			item["tool_calls"] = native
+		}
+		if role == "tool" {
+			name, ok := toolNames[message.ToolCallID]
+			if !ok {
+				return nil, fmt.Errorf("ollama: tool result has no matching request")
+			}
+			item["tool_name"] = name
+		}
+		if message.Content == nil && len(message.ToolCalls) > 0 {
+			item["content"] = ""
+		} else if text, ok := message.Content.(string); ok {
 			item["content"] = text
 		} else {
 			parts, err := ContentParts(message.Content)
@@ -81,6 +106,9 @@ func ollamaBody(name string, messages []Message, config *ChatConfig, stream bool
 	body := map[string]any{"model": name, "messages": history, "stream": stream}
 	options := map[string]any{}
 	if config != nil {
+		if config.Tools != nil && (config.ToolChoice == nil || !strings.EqualFold(*config.ToolChoice, "none")) {
+			body["tools"] = config.Tools
+		}
 		if config.MaxTokens != nil {
 			options["num_predict"] = *config.MaxTokens
 		}
@@ -148,14 +176,49 @@ func (o *OllamaModel) request(method, suffix string, api *APIConfig, body any) (
 
 type ollamaResponse struct {
 	Message struct {
-		Content  *string `json:"content"`
-		Thinking *string `json:"thinking"`
+		Content   *string `json:"content"`
+		Thinking  *string `json:"thinking"`
+		ToolCalls []struct {
+			ID       string `json:"id"`
+			Function struct {
+				Name      string                     `json:"name"`
+				Arguments map[string]json.RawMessage `json:"arguments"`
+			} `json:"function"`
+		} `json:"tool_calls"`
 	} `json:"message"`
-	Done  bool            `json:"done"`
-	Error json.RawMessage `json:"error"`
+	PromptEvalCount *int            `json:"prompt_eval_count"`
+	EvalCount       *int            `json:"eval_count"`
+	Done            bool            `json:"done"`
+	Error           json.RawMessage `json:"error"`
 }
 
-func (o *OllamaModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+// Native tool arguments are objects. Convert once at the boundary and provide
+// stable IDs for the tool loop when Ollama omits them.
+func (r *ollamaResponse) appendCalls(calls []map[string]any) ([]map[string]any, error) {
+	for _, call := range r.Message.ToolCalls {
+		id := call.ID
+		if id == "" {
+			id = fmt.Sprintf("call_%d", len(calls))
+		}
+		arguments := "{}"
+		if call.Function.Arguments != nil {
+			raw, err := json.Marshal(call.Function.Arguments)
+			if err != nil {
+				return nil, err
+			}
+			arguments = string(raw)
+		}
+		calls = append(calls, map[string]any{"id": id, "type": "function", "function": map[string]any{"name": call.Function.Name, "arguments": arguments}})
+	}
+	return calls, nil
+}
+
+func (r *ollamaResponse) usage() (*TokenUsage, error) {
+	return (&replyUsage{Prompt: r.PromptEvalCount, Completion: r.EvalCount}).counts()
+}
+
+func (o *OllamaModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportChatUsage(modelUsage, api, reply, callErr) }()
 	api = api.withContext(ctx)
 
 	body, err := ollamaBody(name, messages, config, false)
@@ -180,7 +243,18 @@ func (o *OllamaModel) ChatWithMessages(ctx context.Context, name string, message
 	if !payload.Done {
 		return nil, io.ErrUnexpectedEOF
 	}
-	if err := ValidateChatResponse(result); err != nil {
+	result.ToolCalls, err = payload.appendCalls(nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNativeToolCalls(config, result.ToolCalls); err != nil {
+		return nil, err
+	}
+	result.Usage, err = payload.usage()
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateChatResponse(result); err != nil && len(result.ToolCalls) == 0 {
 		return nil, err
 	}
 	if err := requestContext(local).Err(); err != nil {
@@ -190,6 +264,12 @@ func (o *OllamaModel) ChatWithMessages(ctx context.Context, name string, message
 }
 
 func (o *OllamaModel) ChatStreamlyWithSender(parent context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+	results := resetToolStream(config, modelUsage)
+	defer func() {
+		if streamErr != nil {
+			resetToolStream(results, modelUsage)
+		}
+	}()
 	api, cancelCall := modelStreamConfig(parent, api)
 	defer cancelCall()
 	if sender == nil {
@@ -226,6 +306,7 @@ func (o *OllamaModel) ChatStreamlyWithSender(parent context.Context, name string
 	defer response.Body.Close()
 	scanner := bufio.NewScanner(&activeModelStream{ReadCloser: response.Body, active: func() { timer.Reset(timeout) }})
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var calls []map[string]any
 	received := false
 	for {
 		var payload ollamaResponse
@@ -250,6 +331,10 @@ func (o *OllamaModel) ChatStreamlyWithSender(parent context.Context, name string
 		if len(payload.Error) > 0 && string(payload.Error) != "null" {
 			return fmt.Errorf("ollama: provider stream error")
 		}
+		calls, err = payload.appendCalls(calls)
+		if err != nil {
+			return err
+		}
 		if r := payload.Message.Thinking; r != nil && *r != "" {
 			if err := sender(nil, r); err != nil {
 				return err
@@ -265,14 +350,20 @@ func (o *OllamaModel) ChatStreamlyWithSender(parent context.Context, name string
 			}
 		}
 		if payload.Done {
-			if !received {
+			if err := validateNativeToolCalls(config, calls); err != nil {
+				return err
+			}
+			if !received && len(calls) == 0 {
 				return fmt.Errorf("ollama: stream returned no answer")
 			}
 			if err := requestContext(api).Err(); err != nil {
 				return err
 			}
-			done := "[DONE]"
-			return sender(&done, nil)
+			counts, err := payload.usage()
+			if err != nil {
+				return err
+			}
+			return finishToolStream(results, calls, counts, modelUsage, sender)
 		}
 	}
 }

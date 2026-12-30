@@ -10,8 +10,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Document, Knowledgebase, PipelineOperationLog, Task, UserCanvas
+from api.db.services.document_service import DocumentService
 from api.db.services.task_service import TaskService
 from common import settings
+from common.constants import TaskStatus
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.document_ingest import evidence, index_snapshot, post, source, tasks
 from tests.support.document_ingest import ingest_api as ingest_api
@@ -46,6 +48,23 @@ def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], mon
             assert texts == ["ok"]
             return [[1.0] * 768], 0
 
+    terminal_reads: list[tuple[Any, ...]] = []
+    publish = TaskService.update_progress
+
+    def observe(db: Session, task_id: str, info: dict[str, Any]) -> Any:
+        if info.get("progress") == 1:
+            # Stop on the writer's side of the visibility boundary. A poller using
+            # its own connection must see final counts, but no finished document.
+            with Session(env["engine"]) as reader:
+                reader.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
+                DocumentService._sync_progress(reader, [{"id": doc_id}], strict=True)
+                doc = reader.get_one(Document, doc_id)
+                dataset = reader.get_one(Knowledgebase, env["kb"])
+                task_row = reader.get_one(Task, task_id)
+                terminal_reads.append((doc.run, task_row.progress, doc.chunk_num, doc.token_num, dataset.chunk_num, dataset.token_num, set(task_row.chunk_ids.split())))
+        return publish(db, task_id, info)
+
+    monkeypatch.setattr(TaskService, "update_progress", observe)
     monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
     monkeypatch.setattr(worker, "LLMBundle", lambda *args, **kwargs: Encoder())
     monkeypatch.setattr(Pipeline, "run", pipeline_output)
@@ -60,11 +79,17 @@ def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], mon
     assert sorted(row["content_with_weight"] for row in rows) == ["x", "y", "z"]
     ids = {row["pk"] for row in rows}
     assert len(ids) == 3 and all(ids)
+    assert len(terminal_reads) == 1
+    run, progress, *counts = terminal_reads[0]
+    assert run == TaskStatus.RUNNING.value and 0 <= progress < 1
+    assert counts == [3, 17, 3, 17, ids]
     with Session(env["engine"]) as db:
+        DocumentService._sync_progress(db, [{"id": doc_id}], strict=True)
         doc, kb, task_row = db.get(Document, doc_id), db.get(Knowledgebase, env["kb"]), db.get(Task, task_id)
         assert doc is not None and kb is not None and task_row is not None
         assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (3, 17, 3, 17)
         assert task_row.progress == 1 and set(task_row.chunk_ids.split()) == ids
+        assert doc.run == TaskStatus.DONE.value and doc.progress == 1
     evidence(env, "distinct-pipeline-chunks", {"chunks": sorted(ids), "tokens": 17})
 
 
@@ -246,7 +271,7 @@ def _compiler_flow() -> dict[str, Any]:
         "Parser:initial": {"setups": {"text&code": {"output_format": "json", "suffix": ["txt"], "preprocess": ["main_content"]}}},
         "TokenChunker:fixture": {"delimiter_mode": "token_size", "chunk_token_size": 512},
         "Extractor:fixture": {"enable_metadata": 0, "metadata": []},
-        "Compiler:fixture": {"compilation_template_group_ids": ["fixture-group"], "llm_id": "a" * 32},
+        "Compiler:fixture": {"compilation_template_group_id": "fixture-group", "llm_id": "a" * 32},
         "Tokenizer:fixture": {"search_method": ["embedding", "full_text"], "filename_embd_weight": 0.1, "fields": "text"},
     }
     keys = list(steps)
@@ -280,7 +305,7 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     dsl = _compiler_flow()
     stale_id = "model:" + uuid4().hex
     dsl["components"]["Tokenizer:fixture"]["obj"]["params"]["setups"] = {"embedding_model": stale_id}
-    dsl["components"]["Compiler:fixture"]["obj"]["params"]["compilation_template_group_ids"] = [group]
+    dsl["components"]["Compiler:fixture"]["obj"]["params"]["compilation_template_group_id"] = group
     with Session(env["engine"]) as db:
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
@@ -458,7 +483,9 @@ def test_pipeline_checkpoint_is_scoped_and_progress_survives_restart(ingest_api:
         assert asyncio.run(runner.run())["name"]
         assert calls == ["File"] * (2 if mode == "changed" else 1) + ["Parser", "TokenChunker", "Tokenizer"]
         traces = runner.fetch_logs()
-        assert [step["component_index"] for step in traces[:-1]] == [0, 1, 2, 3]
+        # The non-preview END signal carries no output or message.
+        assert [step["component_id"] for step in traces] == ["File", "Parser", "TokenChunker", "Tokenizer"]
+        assert [step["component_index"] for step in traces] == [0, 1, 2, 3]
         assert all(step["trace"][-1]["phase"] == "exit" for step in traces)
         with Session(env["engine"]) as db:
             row = db.get(Document, doc)
@@ -800,8 +827,15 @@ def test_uploaded_dutch_pipeline_preserves_terms_and_tags(ingest_api: dict[str, 
         assert json.loads(match["tag_feas"]) == {"RAG": 1, "ops_example": 1}
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+@pytest.mark.parametrize(
+    ("delimiter", "expected"),
+    [
+        pytest.param("。*`@@`", ["第一条。", "第二条*", "第三条", "第四条."], id="custom"),
+        pytest.param("。*@", ["第一条。", "第二条*", "第三条@@", "第四条."], id="bare"),
+        pytest.param("", [], id="disabled"),
+    ],
+)
+def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, delimiter: str, expected: list[str]) -> None:
     import numpy as np
 
     from api.utils.api_utils import get_parser_config
@@ -809,7 +843,7 @@ def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkey
 
     env, doc_id = ingest_api, ingest_api["b"]
     text = "第一条。第二条*第三条@@第四条."
-    delimiter = "。*`@@`" if enabled else ""
+    enabled = bool(delimiter)
     config = get_parser_config("naive", {"enable_children": enabled, "children_delimiter": delimiter, "enable_metadata": False})
     env["storage_adapter"].put(env["kb"], "b.txt", text.encode())
     with Session(env["engine"]) as db:
@@ -840,7 +874,7 @@ def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkey
     children = sorted((row for row in rows if row["available_int"] == 1), key=lambda row: row["chunk_order_int"])
     parents = [row for row in rows if row["available_int"] == 0]
     assert len(rows) == (5 if enabled else 1)
-    assert [row["content_with_weight"].strip() for row in children] == (["第一条。", "第二条*", "第三条@@", "第四条."] if enabled else [text])
+    assert [row["content_with_weight"].strip() for row in children] == (expected if enabled else [text])
     assert [row["content_with_weight"].strip() for row in parents] == ([text] if enabled else [])
     if enabled:
         assert {row["mom_id"] for row in children} == {parents[0]["pk"]}

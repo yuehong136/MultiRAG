@@ -18,16 +18,18 @@ from api.db.services.compilation_service import document_mark, page_version
 from api.db.services.compilation_template_group_service import resolve_pipeline_templates, resolve_templates
 from api.db.services.document_ingest_service import writable_kb
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, has_canceled
+from api.utils.compiler_selector import CompilerSelection, compiler_selection
 from common import settings
 from common.constants import TaskStatus
 from common.exceptions import TaskCanceledException
+from common.raptor_config import ParserRaptorSettings
 from core.utils.redis_conn import REDIS_CONN
 
 Row = dict[str, Any]
 
 
 def queue_compilation(db: Session, kb: Knowledgebase, user: str, domain: str) -> tuple[bool, Any]:
-    if domain not in {"artifact", "skill"} or not writable_kb(db, kb.id, user, lock=True):
+    if domain not in {"wiki", "skill"} or not writable_kb(db, kb.id, user, lock=True):
         return False, "No authorization."
     db.refresh(kb, with_for_update=True)
     binding = f"{domain}_task_id"
@@ -37,8 +39,11 @@ def queue_compilation(db: Session, kb: Knowledgebase, user: str, domain: str) ->
         return False, "A compilation task is already running."
     docs = db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value).order_by(Document.id))
     fingerprint = ""
-    if domain == "artifact":
-        selected = wiki_sources.bindings(db, kb, docs, user=user)
+    if domain == "wiki":
+        try:
+            selected = wiki_sources.bindings(db, kb, docs, user=user)
+        except ValueError as exc:
+            return False, str(exc)
         fingerprint = wiki_sources.digest(selected)
         ids = list(selected)
     else:
@@ -61,7 +66,7 @@ def queue_compilation(db: Session, kb: Knowledgebase, user: str, domain: str) ->
 
 def admit_compilation(db: Session, message: Row) -> bool:
     domain = message.get("task_type")
-    if domain not in {"artifact", "skill"}:
+    if domain not in {"wiki", "skill"}:
         return False
     kb = db.scalar(select(Knowledgebase).where(Knowledgebase.id == message.get("compilation_dataset_id"), Knowledgebase.status == "1").with_for_update(read=True))
     ids = message.get("doc_ids") or []
@@ -106,19 +111,13 @@ def claim_finalizer(db: Session, task: Row) -> Iterator[None]:
 
 def raptor_settings(config: Row) -> Row:
     """Use identical dataset defaults for explicit jobs and document finalizers."""
-    defaults = {
-        "use_raptor": True,
-        "prompt": "Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize.",
-        "max_token": 256,
-        "threshold": 0.1,
-        "max_cluster": 64,
-        "random_seed": 0,
-        "scope": "file",
-        "clustering_method": "gmm",
-        "tree_builder": "raptor",
-    }
-    current = config.get("raptor") or {}
-    return {**config, "raptor": {**defaults, **current} if current.get("use_raptor") else defaults}
+    current = config.get("raptor", {})
+    settings = ParserRaptorSettings.from_stored(current)
+    # First activation uses file scope. A dormant dataset-wide selection must
+    # not silently turn a document finalizer into a dataset-wide model call.
+    if not settings.use_raptor:
+        settings = ParserRaptorSettings(use_raptor=True)
+    return {**config, "raptor": {**current, **settings.model_dump()}}
 
 
 def prepare_document_raptor(db: Session, task: Row) -> tuple[Row, list[str], str, str | None]:
@@ -157,31 +156,38 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
     current = db.scalar(select(Task).where(Task.id == task["id"]).with_for_update().execution_options(populate_existing=True))
     if kb is None or current is None or current.progress < 0 or current.progress >= 1 or has_canceled(current.id) or ids != set(docs):
         raise TaskCanceledException("Superseded compilation")
-    selected = wiki_sources.bindings(db, kb, docs.values(), lock=True) if domain == "artifact" else {}
-    if domain == "artifact" and (set(selected) != ids or (current.digest and current.digest != wiki_sources.digest(selected))):
+    try:
+        selected = wiki_sources.bindings(db, kb, docs.values(), lock=True) if domain == "wiki" else {}
+    except ValueError as exc:
+        raise TaskCanceledException("Wiki mode changed") from exc
+    if domain == "wiki" and (set(selected) != ids or (current.digest and current.digest != wiki_sources.digest(selected))):
         raise TaskCanceledException("Wiki source binding changed")
     for source in sources:
         doc = docs[source["id"]]
         if domain != "structure" and (doc.run != TaskStatus.DONE.value or source.get("update_time", doc.update_time) != doc.update_time):
             raise TaskCanceledException("Compilation input no longer current")
-        if domain == "artifact":
-            if [selected[doc.id].template] != [template for template in source["templates"] if template["kind"] == "artifacts"]:
+        if domain == "wiki":
+            if [selected[doc.id].template] != [template for template in source["templates"] if template["kind"] == "wiki"]:
                 raise TaskCanceledException("Wiki template changed")
             continue
         if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source.get("bound_templates", source["templates"])):
             raise TaskCanceledException("Compilation source changed")
-        snapshots: dict[tuple[str, ...], dict[str, Row]] = {}
+        snapshots: dict[CompilerSelection, dict[str, Row]] = {}
         for template in source["templates"]:
-            groups = tuple(template.get("pipeline_groups", ()))
-            if not groups:
+            if "pipeline_selector" not in template and "pipeline_template_ids" not in template:
                 continue
-            if groups not in snapshots:
-                active = resolve_pipeline_templates(db, tenant, list(groups), lock=True)
-                snapshots[groups] = {t["id"]: t for t in active}
-            snapshot = snapshots[groups]
+            try:
+                selection = compiler_selection(template.get("pipeline_selector"))
+                if selection not in snapshots:
+                    active = resolve_pipeline_templates(db, tenant, selection.parameters(), lock=True)
+                    snapshots[selection] = {t["id"]: t for t in active}
+            except ValueError as exc:
+                raise TaskCanceledException("Pipeline compilation selection unavailable") from exc
+            snapshot = snapshots[selection]
             saved = snapshot.get(template["id"])
-            if list(snapshot) != template["pipeline_template_ids"] or not saved or saved != {k: v for k, v in template.items() if not k.startswith("pipeline_")}:
-                raise TaskCanceledException("Pipeline compilation group changed")
+            expected = {k: v for k, v in template.items() if k == "pipeline_origin_group" or not k.startswith("pipeline_")}
+            if list(snapshot) != template.get("pipeline_template_ids") or not saved or saved != expected:
+                raise TaskCanceledException("Pipeline compilation selection changed")
     scope = [CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain]
     if domain == "structure":
         if current.doc_id != task["doc_id"] or ids != {task["doc_id"]}:
@@ -202,28 +208,28 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
 
     index = CompilationIndex(tenant, kb_id, kb.name)
     old_manifests = list(db.scalars(select(CompilationRow.payload).where(*scope)))
-    previous = {row["id"]: row for row in index.read([r for r in old_manifests if r["compile_kwd"] == "artifact_page"])}
-    if domain == "artifact":
+    previous = {row["id"]: row for row in index.read([r for r in old_manifests if r["compile_kwd"] == "wiki_page"])}
+    if domain == "wiki":
         wiki_sources.stamp(rows, ids)
     manifest = index.write(rows)
     try:
         if has_canceled(current.id):
             raise TaskCanceledException("Compilation cancelled during publication")
         db.execute(delete(CompilationRow).where(*scope))
-        if domain == "artifact":
+        if domain == "wiki":
             wiki_sources.stage(db, tenant, kb_id, old_manifests)
         if domain != "structure":
             # Keep one input receipt per published dataset, even for sources
             # which produced no entities or wiki pages.
-            receipt = next((m for m in manifest if m["compile_kwd"] in {"artifact_compilation_plan", "skill_all"}), manifest[0])
+            receipt = next((m for m in manifest if m["compile_kwd"] in {"wiki_compilation_plan", "skill_all"}), manifest[0])
             receipt["input_document_ids"] = sorted(ids)
             if domain == "skill":
                 receipt["method_generation"] = {"build": current.id, "documents": {key: document_mark(value) for key, value in docs.items()}}
         for row, entry in zip(rows, manifest, strict=True):
-            if row["compile_kwd"] == "artifact_page":
+            if row["compile_kwd"] == "wiki_page":
                 old = previous.get(row["id"], {}).get("content_with_weight", "")
                 if old != row["content_with_weight"]:
-                    db.add(page_version(tenant, kb_id, old, row, "", "Generate artifact", ""))
+                    db.add(page_version(tenant, kb_id, old, row, "", "Generate Wiki page", ""))
             db.add(CompilationRow(tenant_id=tenant, kb_id=kb_id, domain=domain, id=row["id"], doc_id=row.get("doc_id") or kb_id, kind=row["compile_kwd"], payload=entry))
         db.commit()
     except BaseException:
@@ -232,7 +238,7 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
         if not visible or visible == old_manifests or not any(entry in visible for entry in manifest):
             index.remove(manifest)
         raise
-    if domain == "artifact":
+    if domain == "wiki":
         try:
             wiki_sources.drain(db, index)
         except Exception:

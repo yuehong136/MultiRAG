@@ -100,13 +100,13 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private config load failed")
 	}
-	cfg := server.GetConfig().Database
+	cfg := server.GetConfig().Database()
 	if !strings.HasPrefix(cfg.Database, "multirag_after53_d_") || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
 		t.Fatal("unowned database")
 	}
@@ -128,7 +128,7 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { readback.Close() })
-	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_users"}
+	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"}
 	for _, table := range tables {
 		var n int
 		if err := readback.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
@@ -148,7 +148,7 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 			}
 		}
 	})
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned D after53 acceptance")
@@ -166,6 +166,9 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 		dAfter53Record(t, map[string]any{"action": "intent", "kind": "sql-identity", "database": cfg.Database, "user": id, "tenant": id + "-tenant"})
 		email := id + "@owned.invalid"
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
@@ -275,9 +278,17 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 		for _, kind := range []string{"embedding", "chat"} {
 			success("POST", "/api/v1/providers/GPUStack/instances/"+instance+"/models", map[string]any{"model_name": "tenant-" + kind, "model_type": kind, "max_tokens": 1024})
 		}
-		var storedType, storedExtra string
-		if err := readback.QueryRow(`SELECT m.model_type,i.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1 AND i.instance_name=$2 AND m.model_name='tenant-embedding'`, "after53-d-owner-tenant", instance).Scan(&storedType, &storedExtra); err != nil || storedType != "embedding" || !strings.Contains(storedExtra, base) {
+		var storedType entity.ModelType
+		var storedExtra, declaration string
+		if err := readback.QueryRow(`SELECT m.model_type,i.extra,m.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1 AND i.instance_name=$2 AND m.model_name='tenant-embedding'`, "after53-d-owner-tenant", instance).Scan(&storedType, &storedExtra, &declaration); err != nil || storedType != entity.ModelTypeEmbedding || !strings.Contains(storedExtra, base) {
 			t.Fatal("committed SQL model/instance readback", storedType, err)
+		}
+		var info struct {
+			Types  []string `json:"model_types"`
+			Tokens int      `json:"max_tokens"`
+		}
+		if err := json.Unmarshal([]byte(declaration), &info); err != nil || len(info.Types) != 1 || info.Types[0] != "embedding" || info.Tokens != 1024 {
+			t.Fatal("invalid persisted embedding declaration", info, err)
 		}
 	}
 	before := snapshot()

@@ -20,8 +20,8 @@ import logging
 import math
 import os
 import re
-from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
@@ -32,6 +32,7 @@ import pdfplumber
 import requests
 from PIL import Image
 
+from common import model_http
 from common.constants import MAXIMUM_PAGE_NUMBER
 from common.pdf_pages import pdf_page_windows
 from common.ssrf_guard import assert_url_is_safe, pin_dns
@@ -83,19 +84,22 @@ class MistralParser(RAGFlowPdfParser):
         self._images: dict[int, Image.Image] = {}
         self.page_from = 0
 
-    def _destination(self) -> AbstractContextManager[None]:
+    @contextmanager
+    def _destination(self) -> Iterator[requests.Session]:
         if not self.api_key or not self.model:
             raise RuntimeError("Mistral OCR requires a model and API key")
         if not _valid_url(self.base_url):
             raise RuntimeError("Invalid Mistral OCR endpoint")
-        if self.base_url == os.getenv("MISTRAL_OCR_BASE_URL", "").strip().rstrip("/"):
-            return nullcontext()
-        return pin_dns(*assert_url_is_safe(self.base_url))
+        local = model_http.configured_endpoint(self.base_url, os.getenv("MISTRAL_OCR_BASE_URL"))
+        pin = nullcontext() if local else pin_dns(*assert_url_is_safe(self.base_url))
+        with pin, requests.Session() as session:
+            session.trust_env = False
+            yield session
 
     def _request(self, method: str, path: str, action: str, **kwargs: Any) -> dict[str, Any]:
         try:
-            with self._destination():
-                resp = requests.request(
+            with self._destination() as session:
+                resp = session.request(
                     method,
                     self.base_url + path,
                     headers={"Authorization": f"Bearer {self.api_key}"},

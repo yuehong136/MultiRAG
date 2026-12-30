@@ -86,7 +86,17 @@ async def test_prose_route_uses_one_configured_search_with_no_extra_authority() 
     result = empty()
     await tools.research(result, "question", "query", 2)
     assert lookups == [
-        {"question": "query", "tenant_id": ["owner"], "kb_ids": ["dataset"], "kb_names": ["library"], "top": 55, "filter_exp": "country", "doc_ids": ["doc"], "search_mode": {"sparse": {}}}
+        {
+            "question": "query",
+            "tenant_id": ["owner"],
+            "kb_ids": ["dataset"],
+            "kb_names": ["library"],
+            "must_not": {"exists": "compile_kwd"},
+            "top": 55,
+            "filter_exp": "country",
+            "doc_ids": ["doc"],
+            "search_mode": {"sparse": {}},
+        }
     ]
     assert [row["chunk_id"] for row in result["chunks"]] == ["query"]
 
@@ -187,6 +197,16 @@ async def test_recent_history_excludes_stale_ids_progress_and_tool_output() -> N
     assert tools.outcome == "insufficient" and "unverified" in tools.report_prompt()
 
 
+@pytest.mark.parametrize(("key", "enabled"), [("configured", False), ("", True), ("  ", True), (None, True), (True, True)])
+async def test_web_search_requires_opt_in_and_a_real_key(key: object, enabled: bool) -> None:
+    tools = RAGTools(Model(), {"tavily_api_key": key}, internet_enabled=enabled, messages=[{"role": "user", "content": "original"}])
+    for level in (1, 2, 3, 4):
+        tools.mode = get_mode(level)
+        assert "web_search" not in get_gated_tools(tools, False)
+        assert "web_search" not in get_gated_tools(tools, True, has_claim=True)
+    assert not (await tools.web())["chunks"]
+
+
 async def test_web_only_receives_explicit_current_question_once(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[str] = []
 
@@ -199,10 +219,16 @@ async def test_web_only_receives_explicit_current_question_once(monkeypatch: pyt
             return evidence("public")
 
     monkeypatch.setattr(agentic_rag, "Tavily", Controlled)
-    tools = RAGTools(Model(), {"tavily_api_key": "configured"}, internet_enabled=True, messages=[{"role": "user", "content": "original"}])
+    tools = RAGTools(Model(), {"tavily_api_key": " configured "}, internet_enabled=True, messages=[{"role": "user", "content": "original"}])
     await asyncio.gather(tools.web(), tools.web())
     assert sent == ["original"]
     assert set(get_gated_tools(tools, False)) == {"web_search"}
+    for level in (3, 4):
+        tools.mode = get_mode(level)
+        session = ResearchToolSession(tools, ClaimTarget("Question", "original"))
+        assert "web_search" in session.names
+        assert "public" in await session.tool_call_async("web_search", {"query": "private document context"})
+        assert sent == ["original"]
 
 
 async def test_claim_failure_drains_sibling_and_never_publishes_failed_results() -> None:
@@ -287,7 +313,7 @@ async def test_deadline_preserves_seed_but_never_masks_provider_timeout(monkeypa
         ("page_index", "ontology_navigate", 3),
         ("hypergraph", "graph_explore", 3),
         ("mind_map", "mindmap_navigate", 4),
-        ("artifact_page", "wiki_query", 4),
+        ("wiki_page", "wiki_query", 4),
     ],
 )
 async def test_navigation_resolves_only_selected_original_sources(monkeypatch: pytest.MonkeyPatch, kind: str, name: str, level: int) -> None:
@@ -299,6 +325,9 @@ async def test_navigation_resolves_only_selected_original_sources(monkeypatch: p
 
     monkeypatch.setitem(vars(settings), "docStoreConn", SimpleNamespace(db_type=lambda: "elasticsearch"))
     rows = [{"id": doc, "kb_id": "dataset", "doc_id": doc, "compile_kwd": kind, "content_with_weight": "entries", "compilation_template_ids": [doc]} for doc in ("doc", "excluded")]
+    if name == "graph_explore":
+        for row in rows:
+            row["source_chunk_ids"] = ["original"]
     tools = RAGTools(Model(), {}, partial(retrieve, tenant_id=["owner"], kb_ids=["dataset"], kb_names=["library"], doc_ids=["doc"]), compilation={"dataset": rows})
     tools.mode = get_mode(level)
     assert [r["doc_id"] for r in tools.compilation["dataset"]] == ["doc"]
@@ -314,7 +343,10 @@ async def test_navigation_resolves_only_selected_original_sources(monkeypatch: p
 async def test_structured_lookup_uses_only_server_sql_results_and_rechecks_doc_scope() -> None:
     queries: list[str] = []
 
-    async def query(question: str) -> Row:
+    scopes: list[list[str] | None] = []
+
+    async def query(question: str, *, doc_ids: list[str] | None) -> Row:
+        scopes.append(doc_ids)
         queries.append(question)
         return {"answer": "Not source text", "reference": {"chunks": [{"kb_id": "dataset", "doc_id": "doc"}, {"kb_id": "foreign", "doc_id": "other"}]}}
 
@@ -327,6 +359,17 @@ async def test_structured_lookup_uses_only_server_sql_results_and_rechecks_doc_s
     session = ResearchToolSession(tools)
     result = await session.tool_call_async("structured_query", {"query": "What was the total?"})
     assert "from source" in result and "Not source text" not in result and len(queries) == 1
+    assert scopes == [None]
+    selected = ["doc", "doc"]
+    bounded = RAGTools(Model(), {}, partial(retrieve, kb_ids=["dataset"], kb_names=["name"], tenant_id=["owner"], doc_ids=selected), sql=query)
+    selected.append("foreign")
+    bounded.mode = get_mode(4)
+    assert "from source" in await ResearchToolSession(bounded).tool_call_async("structured_query", {"query": "What was the total?"})
+    assert scopes == [None, ["doc"]]
+    for denied in ([], ["-999"]):
+        empty = RAGTools(Model(), {}, partial(retrieve, kb_ids=["dataset"], kb_names=["name"], tenant_id=["owner"], doc_ids=denied), sql=query)
+        empty.mode = get_mode(4)
+        assert "structured_query" not in ResearchToolSession(empty).names
     restricted = RAGTools(Model(), {}, partial(retrieve, doc_ids=["doc"]), sql=query)
     restricted.mode = get_mode(4)
     assert "structured_query" not in ResearchToolSession(restricted).names

@@ -1,5 +1,6 @@
 """Embedding input normalization preserves provider results and bundle boundaries."""
 
+import logging
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import MagicMock
@@ -10,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from api.db.services.llm_service import LLMBundle
 from api.db.services.tenant_llm_service import TenantLangfuseService, TenantLLMService
+from common.log_utils import sanitize_message
+from common.token_utils import encoder
 
 
 class _Embedding:
@@ -140,14 +143,38 @@ def test_provider_error_propagates_without_accounting_or_success_trace(make_bund
 
 
 @pytest.mark.parametrize("token_count", [95, 96, 101])
-def test_batch_keeps_the_truncation_safety_margin(make_bundle: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, token_count: int) -> None:
+def test_batch_keeps_the_truncation_safety_margin(make_bundle: Callable[..., Any], token_count: int) -> None:
     bundle, model, _ = make_bundle()
-    text = "long text " * 20
-    monkeypatch.setattr("api.db.services.llm_service.num_tokens_from_string", lambda value: token_count)
-
+    text = " token" * token_count
+    assert len(encoder.encode(text)) == token_count
     bundle.encode([text])
+    assert model.inputs == [[" token" * min(token_count, 95)]]
 
-    assert model.inputs == [[text if token_count == 95 else text[:95]]]
+
+def test_embedding_token_budget_preserves_utf8_and_private_text(make_bundle: Callable[..., Any], caplog: pytest.LogCaptureFixture) -> None:
+    bundle, model, _ = make_bundle()
+    text = "private-value嵌入😀🚀" * 100
+    with caplog.at_level(logging.DEBUG):
+        bundle.encode([None, text, "   "])
+    assert len(model.inputs) == 1
+    batch = model.inputs[0]
+    assert isinstance(batch, list) and batch[0] == batch[2] == "None"
+    prefix = batch[1]
+    assert text.startswith(prefix) and 90 <= len(encoder.encode(prefix)) <= 95
+    assert "private-value" not in caplog.text
+    expected = f"Embedding input truncated (tokens): model=embedding-model input_index=1 original={len(encoder.encode_ordinary(text))} budget=95"
+    assert expected in caplog.messages
+    assert sanitize_message(expected) == expected
+
+
+def test_tiny_embedding_limit_rejects_impossible_character_without_usage(make_bundle: Callable[..., Any]) -> None:
+    bundle, model, accounting = make_bundle()
+    bundle.max_length = 1
+    with pytest.raises(ValueError, match="first character"):
+        bundle.encode(["🚀"])
+    assert not model.inputs and not accounting
+    bundle.encode(["a"])
+    assert model.inputs == [["a"]]
 
 
 @pytest.mark.parametrize("query", [False, True])

@@ -20,12 +20,25 @@
 
 ## 配置与资源
 
+Go 管理端心跳间隔 `general.heartbeat_interval` 使用带单位的正时长，默认 `3s`。现有部署应在升级前把裸秒数改为带单位的值，比如把 `3` 改成 `3s`。注册开关的环境变量迁移见[混合认证](references/hybrid-authentication.md)。
+
 - 新代码通过 `get_app_config()` 读类型化配置，路由通过 `api/apps/deps.py` 注入资源；资源生命周期由 `common/resources.py` 管理。需要应用资源的新入口先调用 `common.bootstrap.ensure_initialized()`。
 - `common/settings.py` 是兼容 facade。紧跟 RAGFlow 的文件可以保留 `settings.X`，避免无关重构增加上游合并成本；对应关系见 [RAGFLOW_PORTING_MAP](enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)。
 - 配置优先级：`MULTIRAG_<SECTION>__<FIELD>` 环境变量 > `MULTIRAG_CONFIG_OVERLAY_FILE` 外部文件 > `configs/local.service_conf.yaml` > `configs/service_conf.yaml`。文件覆盖按顶层 section **整体替换**，覆盖时必须写全该 section 所需字段。合并只在 `common/config_utils.py` 的 `read_config` 里做一次，类型化配置、`settings.X` 和 `get_base_config` 都用这份结果，数据库引擎与 Redis 也一样。
+- 网页转 PDF 和运行时 URL 上传共享每个 Python 进程的浏览器并发上限。用 `MULTIRAG_BROWSER_FETCH__CONCURRENCY` 设置并发数（默认 2），`MULTIRAG_BROWSER_FETCH__ACQUIRE_TIMEOUT` 设置排队秒数（默认 5，0 表示不排队），`MULTIRAG_BROWSER_FETCH__TIMEOUT` 设置 Selenium 页面加载与脚本各自的超时和异步抓取的总超时（默认 60 秒）。多进程的总并发上限随进程数增加。排队超时返回服务错误，可稍后重试。
 - 环境变量要在进程启动前设好。`api/db/db_models.py` 和 `core/utils/redis_conn.py` 在导入时就建引擎和客户端，进程内再改 `os.environ` 只会影响之后才读取的配置。值按 YAML 标量解析，纯数字的密码要带引号，如 `'"123456"'`；启用 `encrypt_password` 时，密码变量和文件里一样填密文。
 - 起隔离实例时，先用应用自己的引擎执行 `select current_database()`，确认不是正式库再写数据。`MULTIRAG_POSTGRESQL__DBNAME` 留空会直接报错，不会退回默认库。测试给子进程单独的 overlay 时，用 `tests/support/overlay_environment.py` 去掉继承来的同名变量，否则它们会盖过 overlay。
 - 遵守 `pyproject.toml` 的 import-linter 依赖契约。共享逻辑下沉或通过接口注入，避免底层反向依赖路由和业务层；运行代码不依赖已停用的 `server/`。
+
+### SereneDB 文档引擎
+
+`DOC_ENGINE=serenedb` 显式选择独立文档库。两端优先使用完整的 `SERENEDB_DSN`，设置后忽略分项。
+否则 `SERENEDB_HOST`、`SERENEDB_PORT`、`SERENEDB_USER`、`SERENEDB_PASSWORD`、
+`SERENEDB_DBNAME`、`SERENEDB_SSLMODE` 逐项覆盖 `serenedb` 节中的 `host`、`port`、
+`user`、`password`、`db_name`、`sslmode`。默认主机 `serenedb`，端口 7890，用户和库名均为
+`postgres`。容器内网默认 `sslmode=disable`，外部实例可使用 `verify-full` 并配置受信任的 CA。
+业务库与文档库分开管理。更换引擎后需要重建索引并验证检索，详见
+[容器配置](../docker/README.md#可选的-serenedb-文档存储)和[验收方法](../tests/README.md#serenedb-独立验收)。
 
 ## 异步 SQLAlchemy 编码规范
 
@@ -40,6 +53,21 @@
 - `run_sync` 的同步 facade session 不得逸出回调。遗留 `LLMBundle` 构造后若持有它，必须在回调内剥离（`bundle.db = None`），避免后续 rollback 过期 ORM 状态并触发 `MissingGreenlet`。
 - 使用 `get_async_db` 的 handler，鉴权依赖也用异步版本：`async_token_required`、`async_beta_token_required`、`async_current_tenant_id`、`async_current_user`（`api/utils/api_utils.py`）。
 - `uv run --no-sync python scripts/check_async_sync_db.py` 只检查 `api/apps/` 的 async 路由和纯异步清单文件有没有混入同步 Session 或同步鉴权，其余约定要自己核对。基线文件 `scripts/async_sync_db_baseline.txt` 只删不加；确已处理阻塞的写法在 `async def` 行或上一行注明 `# async-db-ok: <原因>`。
+
+## 离线词表
+
+安装依赖后，首次运行 Python 或 Go 前，在项目根目录准备 cl100k_base。下面第一条命令只读校验。第二条仅在所有本地位置都没有文件时从 OpenAI 下载并校验，再原子发布到首个缓存目录。运行时不会下载或改写本地词表。
+
+```bash
+python scripts/provision_tokenizer.py
+python scripts/provision_tokenizer.py --download
+```
+
+离线部署可把已校验的 `cl100k_base.tiktoken` 放在项目根目录或 `ragflow_deps/`，也可沿用镜像中根目录的 `9b5ad71b2ce5302211f9c61530b329a4922fc6a4` 文件。
+按顺序先找 `TIKTOKEN_CACHE_DIR` 和 `DATA_GYM_CACHE_DIR` 中的该哈希文件，再找项目根的哈希文件、原名词表与随包词表。
+项目根可由 `RAG_PROJECT_BASE` 或 `RAG_DEPLOY_BASE` 指定。Go 也从工作目录及可执行文件所在目录向上查找。
+哈希文件名来自下载地址，词表内容按 SHA-256 校验。已存在的文件损坏或不可读时，按报错路径检查权限或更换为正确的离线文件，再重新启动进程。
+借用 Python 环境的 worktree 另备自己的词表，或把缓存变量指向已准备的只读哈希目录。
 
 ## Worktree 与 Windows
 

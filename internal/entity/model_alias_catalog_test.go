@@ -83,7 +83,7 @@ func TestDeepSeekCatalogMetadataAndAliases(t *testing.T) {
 	}{
 		{"deepseek-ai/deepseek-v4-flash", "DEEPSEEK-CHAT", []string{"chat"}, 1048576, true},
 		{"deepseek-ai/deepseek-v4-pro", "DeepSeek-AI/DeepSeek-V4-Pro", []string{"chat"}, 1048576, true},
-		{"deepseek-ai/deepseek-r1", "DeepSeek-AI/DEEPSEEK-R1", []string{"chat"}, 163840, false},
+		{"deepseek-ai/deepseek-r1", "DeepSeek-AI/DEEPSEEK-R1", []string{"chat"}, 131072, false},
 		{"deepseek-ai/deepseek-r1-distill-qwen-32b", "DEEPSEEK-R1-DISTILL-QWEN-32B-250120", []string{"chat"}, 131072, false},
 		{"deepseek-ai/deepseek-ocr-2", "DEEPSEEK-AI/DEEPSEEK-OCR-2", []string{"ocr"}, 8192, false},
 		{"deepseek-ai/deepseek-vl2-tiny", "DEEPSEEK-AI/DEEPSEEK-VL2-TINY", []string{"image2text"}, 4096, false},
@@ -92,6 +92,16 @@ func TestDeepSeekCatalogMetadataAndAliases(t *testing.T) {
 		model, err := pm.GetModelByNameOrAlias(tc.alias)
 		if err != nil || model.Name != tc.name || model.MaxTokens != tc.tokens || !reflect.DeepEqual(model.ModelTypes, tc.types) || (model.Thinking != nil) != tc.thinking {
 			t.Fatalf("alias %q: %#v %v", tc.alias, model, err)
+		}
+		if tc.types[0] == "chat" && strings.HasPrefix(tc.name, "deepseek-ai/deepseek-r1") {
+			if model.MaxOutput == nil || *model.MaxOutput != 32768 {
+				t.Fatalf("R1 alias %q lost its 32768 output limit", tc.alias)
+			}
+		}
+		if strings.HasPrefix(tc.name, "deepseek-ai/deepseek-v4-") {
+			if model.MaxOutput == nil || *model.MaxOutput != 393216 {
+				t.Fatalf("V4 alias %q lost its 393216 output limit", tc.alias)
+			}
 		}
 	}
 	count := 0

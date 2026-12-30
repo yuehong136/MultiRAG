@@ -121,11 +121,11 @@ type Knowledgebase struct {
 	MindmapTaskID          *string    `gorm:"column:mindmap_task_id;size:32;index" json:"mindmap_task_id,omitempty"`
 	MindmapTaskFinishAt    *time.Time `gorm:"column:mindmap_task_finish_at" json:"mindmap_task_finish_at,omitempty"`
 	// Compilation timestamps are local wall times in the production schema.
-	ArtifactTaskID       *string    `gorm:"column:artifact_task_id;size:32;index" json:"artifact_task_id,omitempty"`
-	ArtifactTaskFinishAt *time.Time `gorm:"column:artifact_task_finish_at;type:timestamp" json:"artifact_task_finish_at,omitempty"`
-	SkillTaskID          *string    `gorm:"column:skill_task_id;size:32;index" json:"skill_task_id,omitempty"`
-	SkillTaskFinishAt    *time.Time `gorm:"column:skill_task_finish_at;type:timestamp" json:"skill_task_finish_at,omitempty"`
-	Status               *string    `gorm:"column:status;size:1;index;default:'1'" json:"status,omitempty"`
+	WikiTaskID        *string    `gorm:"column:wiki_task_id;size:32;index" json:"wiki_task_id,omitempty"`
+	WikiTaskFinishAt  *time.Time `gorm:"column:wiki_task_finish_at;type:timestamp" json:"wiki_task_finish_at,omitempty"`
+	SkillTaskID       *string    `gorm:"column:skill_task_id;size:32;index" json:"skill_task_id,omitempty"`
+	SkillTaskFinishAt *time.Time `gorm:"column:skill_task_finish_at;type:timestamp" json:"skill_task_finish_at,omitempty"`
+	Status            *string    `gorm:"column:status;size:1;index;default:'1'" json:"status,omitempty"`
 	BaseModel
 }
 
@@ -184,11 +184,11 @@ func (kb *Knowledgebase) ToMap() map[string]interface{} {
 	if kb.MindmapTaskFinishAt != nil {
 		result["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
 	}
-	if kb.ArtifactTaskID != nil {
-		result["artifact_task_id"] = *kb.ArtifactTaskID
+	if kb.WikiTaskID != nil {
+		result["wiki_task_id"] = *kb.WikiTaskID
 	}
-	if kb.ArtifactTaskFinishAt != nil {
-		result["artifact_task_finish_at"] = kb.ArtifactTaskFinishAt.Format("2006-01-02 15:04:05")
+	if kb.WikiTaskFinishAt != nil {
+		result["wiki_task_finish_at"] = kb.WikiTaskFinishAt.Format("2006-01-02 15:04:05")
 	}
 	if kb.SkillTaskID != nil {
 		result["skill_task_id"] = *kb.SkillTaskID
@@ -227,8 +227,8 @@ type KnowledgebaseDetail struct {
 	RaptorTaskFinishAt   *string  `json:"raptor_task_finish_at,omitempty"`
 	MindmapTaskID        *string  `json:"mindmap_task_id,omitempty"`
 	MindmapTaskFinishAt  *string  `json:"mindmap_task_finish_at,omitempty"`
-	ArtifactTaskID       *string  `json:"artifact_task_id,omitempty"`
-	ArtifactTaskFinishAt *string  `json:"artifact_task_finish_at,omitempty"`
+	WikiTaskID           *string  `json:"wiki_task_id,omitempty"`
+	WikiTaskFinishAt     *string  `json:"wiki_task_finish_at,omitempty"`
 	SkillTaskID          *string  `json:"skill_task_id,omitempty"`
 	SkillTaskFinishAt    *string  `json:"skill_task_finish_at,omitempty"`
 	CreateTime           *int64   `json:"create_time,omitempty"`
@@ -240,10 +240,10 @@ type KnowledgebaseDetail struct {
 // KnowledgebaseListItem represents a knowledge base item in list responses
 type KnowledgebaseListItem struct {
 	ID           string  `json:"id"`
-	Avatar       *string `json:"avatar,omitempty"`
+	Avatar       *string `json:"avatar"`
 	Name         string  `json:"name"`
-	Language     *string `json:"language,omitempty"`
-	Description  *string `json:"description,omitempty"`
+	Language     *string `json:"language"`
+	Description  *string `json:"description"`
 	TenantID     string  `json:"tenant_id"`
 	Permission   string  `json:"permission"`
 	DocNum       int64   `json:"doc_num"`
@@ -255,6 +255,8 @@ type KnowledgebaseListItem struct {
 	Nickname     string  `json:"nickname"`
 	TenantAvatar *string `json:"tenant_avatar,omitempty"`
 	UpdateTime   *int64  `json:"update_time,omitempty"`
+	ParserConfig JSONMap `json:"parser_config"`
+	Pagerank     int64   `json:"pagerank"`
 }
 
 // DatasetOwnerFilter counts the readable datasets belonging to one owner.

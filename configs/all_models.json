@@ -130,9 +130,7 @@
       "wan2.6",
       "wan-2-6"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "alibaba/wan2.7",
@@ -140,9 +138,7 @@
       "wan2.7",
       "wan2-7"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "allam-2-7b",
@@ -338,21 +334,15 @@
   },
   {
     "name": "animate-anyone-detect-gen2",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "animate-anyone-gen2",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "animate-anyone-template-gen2",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "anthracite-org/magnum-v4-72b",
@@ -1946,9 +1936,7 @@
     "alias": [
       "nava"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "baidu/qianfan-ocr",
@@ -2516,54 +2504,42 @@
     "alias": [
       "video_eraser"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Bria/video_foreground_mask",
     "alias": [
       "video_foreground_mask"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Bria/video_increase_resolution",
     "alias": [
       "video_increase_resolution"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Bria/video_mask_by_key_points",
     "alias": [
       "video_mask_by_key_points"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Bria/video_mask_by_prompt",
     "alias": [
       "video_mask_by_prompt"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Bria/video_remove_background",
     "alias": [
       "video_remove_background"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "bria/bria-remove-background",
@@ -2711,9 +2687,7 @@
       "Seedance-1.0-lite",
       "ByteDance Seedance 1.0 Lite"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "ByteDance/Seedance-1.0-pro",
@@ -2721,18 +2695,14 @@
       "Seedance-1.0-pro",
       "ByteDance Seedance 1.0 Pro"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "ByteDance/Seedance-1.5-Pro",
     "alias": [
       "Seedance-1.5-Pro"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "ByteDance/Seedance-2.0",
@@ -2740,9 +2710,7 @@
       "Seedance-2.0",
       "ByteDance Seedance 2.0"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "ByteDance/Seedream-4",
@@ -2847,9 +2815,7 @@
       "doubao-seedance-1-5-pro",
       "doubao-seedance-1-5-pro-251215"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "bytedance-seed/doubao-seedream-4-5-251128",
@@ -2894,9 +2860,7 @@
     "alias": [
       "doubao-seedance-2-0"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "bytedance-seed/seed-1.6",
@@ -2964,8 +2928,7 @@
       "dreamina-seedance-2-0-260128"
     ],
     "model_types": [
-      "chat",
-      "video_generation"
+      "chat"
     ]
   },
   {
@@ -3109,9 +3072,7 @@
   },
   {
     "name": "chanjing-video",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "chat-latest",
@@ -3415,7 +3376,8 @@
     "alias": [],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 64000
   },
   {
     "name": "claude-sonnet-4-5-20250929-thinking",
@@ -3523,9 +3485,7 @@
   },
   {
     "name": "cogvideox",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "cogview-4",
@@ -4122,7 +4082,7 @@
   },
   {
     "name": "deepseek/deepseek-r1-distill-llama-8b",
-    "max_tokens": 32000,
+    "max_tokens": 131072,
     "model_types": [
       "chat"
     ],
@@ -4132,7 +4092,8 @@
     },
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 32768
   },
   {
     "name": "deepseek/deepseek-r1-turbo",
@@ -4151,7 +4112,7 @@
   },
   {
     "name": "deepseek/deepseek-r1/community",
-    "max_tokens": 64000,
+    "max_tokens": 131072,
     "model_types": [
       "chat"
     ],
@@ -4159,21 +4120,21 @@
       "default_value": true,
       "clear_thinking": true
     },
-    "max_completion_tokens": 8000,
+    "max_completion_tokens": 32768,
     "tools": {
       "support": true
     }
   },
   {
     "name": "deepseek/deepseek-v3/community",
-    "max_tokens": 64000,
+    "max_tokens": 131072,
     "model_types": [
       "chat"
     ],
     "alias": [
       "community"
     ],
-    "max_completion_tokens": 8000,
+    "max_completion_tokens": 8192,
     "tools": {
       "support": true
     }
@@ -4198,7 +4159,8 @@
     },
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 393216
   },
   {
     "name": "deepseek-ai/deepseek-v4-flash-base",
@@ -4230,7 +4192,8 @@
     },
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 393216
   },
   {
     "name": "deepseek-ai/deepseek-v4-pro-base",
@@ -4367,7 +4330,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 163840
+    "max_tokens": 131072,
+    "max_completion_tokens": 8192
   },
   {
     "name": "deepseek-ai/deepseek-v3-base",
@@ -4635,7 +4599,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 163840
+    "max_tokens": 131072,
+    "max_completion_tokens": 32768
   },
   {
     "name": "deepseek-ai/deepseek-r1-distill-qwen-32b",
@@ -4646,7 +4611,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 131072
+    "max_tokens": 131072,
+    "max_completion_tokens": 32768
   },
   {
     "name": "deepseek-ai/deepseek-r1-distill-qwen-7b",
@@ -4688,7 +4654,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 131072
+    "max_tokens": 131072,
+    "max_completion_tokens": 32768
   },
   {
     "name": "deepseek-ai/deepseek-r1-distill-llama-8b",
@@ -5120,7 +5087,7 @@
     "model_types": [
       "chat"
     ],
-    "max_completion_tokens": 16384,
+    "max_completion_tokens": 32768,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -5753,9 +5720,7 @@
     "alias": [
       "doubao-seaweed"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "doubao-seed-1-6-250615",
@@ -6049,52 +6014,40 @@
   },
   {
     "name": "doubao-seedance-1-0-lite-i2v-250428",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "doubao-seedance-1-0-lite-i2v"
     ]
   },
   {
     "name": "doubao-seedance-1-0-lite-t2v-250428",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "doubao-seedance-1-0-lite-t2v"
     ]
   },
   {
     "name": "doubao-seedance-1-0-pro-250528",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "doubao-seedance-1-0-pro"
     ]
   },
   {
     "name": "doubao-seedance-1-0-pro-fast-251015",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "doubao-seedance-1-0-pro-fast"
     ]
   },
   {
     "name": "doubao-seedance-2-0-260128",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": []
   },
   {
     "name": "doubao-seedance-2-0-fast-260128",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "doubao-seedance-2-0-fast"
     ]
@@ -6203,9 +6156,7 @@
   },
   {
     "name": "dreamina-seedance-2-0-fast-260128",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "dubbingx",
@@ -6230,15 +6181,11 @@
   },
   {
     "name": "emo-detect-v1",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "emo-v1",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "ERNIE-3.5-8K",
@@ -6431,9 +6378,7 @@
     "alias": [
       "LTX2-Distilled-Diffusers"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "firecrawl",
@@ -6679,7 +6624,9 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_tokens": 128000,
+    "max_completion_tokens": 4096
   },
   {
     "name": "glm-4-0520",
@@ -6689,7 +6636,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 4096
   },
   {
     "name": "glm-4-5-air-20250728",
@@ -6723,7 +6671,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 16384
   },
   {
     "name": "glm-4-air-250414",
@@ -6734,13 +6683,14 @@
   },
   {
     "name": "glm-4-airx",
-    "max_tokens": 8000,
+    "max_tokens": 8192,
     "model_types": [
       "chat"
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 4096
   },
   {
     "name": "glm-4-flash",
@@ -6750,7 +6700,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 16384
   },
   {
     "name": "glm-4-flash-250414",
@@ -6770,7 +6721,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 4096
   },
   {
     "name": "glm-4-plus",
@@ -6780,7 +6732,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 4096
   },
   {
     "name": "glm-4.1v-thinking-flash",
@@ -6812,7 +6765,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 96000
   },
   {
     "name": "glm-4.5-flash",
@@ -6822,7 +6776,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 96000
   },
   {
     "name": "glm-4.5-x",
@@ -6832,7 +6787,8 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 96000
   },
   {
     "name": "glm-4.7-coding-preview",
@@ -6853,7 +6809,8 @@
     },
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 128000
   },
   {
     "name": "glm-4.7-preview",
@@ -6864,12 +6821,13 @@
   },
   {
     "name": "glm-4v",
-    "max_tokens": 32000,
+    "max_tokens": 16384,
     "model_types": [
       "chat",
       "image2text",
       "vision"
-    ]
+    ],
+    "max_completion_tokens": 1024
   },
   {
     "name": "glm-4v-plus",
@@ -6889,7 +6847,7 @@
     "alias": [
       "zai-org/glm-5-turbo"
     ],
-    "max_completion_tokens": 131072,
+    "max_completion_tokens": 128000,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -6907,7 +6865,7 @@
       "image2text"
     ],
     "alias": [],
-    "max_completion_tokens": 131072,
+    "max_completion_tokens": 128000,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -7150,7 +7108,6 @@
       "chat",
       "vision",
       "image2text",
-      "video_generation",
       "speech2text"
     ]
   },
@@ -8754,9 +8711,7 @@
       "omni-fast",
       "gemini-omni-fast"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/paligemma-3b-mix-224-keras",
@@ -9921,9 +9876,7 @@
       "models/veo-3.1-fast-generate-preview",
       "veo-3.1-fast-generate-preview"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/veo-3.1-generate-preview",
@@ -9931,9 +9884,7 @@
       "models/veo-3.1-generate-preview",
       "veo-3.1-generate-preview"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/veo-3.1-lite-generate-preview",
@@ -9941,27 +9892,21 @@
       "models/veo-3.1-lite-generate-preview",
       "veo-3.1-lite-generate-preview"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/veo3",
     "alias": [
       "veo3"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/veo3-fast",
     "alias": [
       "veo3-fast"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/veo3.1",
@@ -9969,9 +9914,7 @@
       "veo3.1",
       "veo3-1"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/veo3.1-fast",
@@ -9979,9 +9922,7 @@
       "veo3.1-fast",
       "veo3-1-fast"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/veo4",
@@ -9989,9 +9930,7 @@
       "veo4",
       "veo-4"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "google/videoprism-base-f16r288",
@@ -10432,8 +10371,7 @@
   {
     "name": "gpt-4o-realtime-preview-2024-10-01",
     "model_types": [
-      "chat",
-      "video_generation"
+      "chat"
     ]
   },
   {
@@ -10901,9 +10839,7 @@
   },
   {
     "name": "gpt-audio-2025-08-28",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "gpt-image-1",
@@ -10989,8 +10925,7 @@
     "name": "gpt-realtime-2025-08-28",
     "max_tokens": 32000,
     "model_types": [
-      "chat",
-      "video_generation"
+      "chat"
     ]
   },
   {
@@ -11189,9 +11124,7 @@
   },
   {
     "name": "grok-imagine-video-1.5-preview",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "xai/grok-imagine-video-1.5-preview",
       "grok-imagine-video-1.5-2026-05-30"
@@ -11199,15 +11132,11 @@
   },
   {
     "name": "grok-video-3",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "grok-video-3-10s",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "groq/compound",
@@ -11270,9 +11199,7 @@
   },
   {
     "name": "happyhorse-1.0-i2v",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "alibaba/happyhorse-1.0-i2v",
       "HappyHorse 1.0 I2V"
@@ -11280,9 +11207,7 @@
   },
   {
     "name": "happyhorse-1.0-r2v",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "alibaba/happyhorse-1.0-r2v",
       "HappyHorse 1.0 R2V"
@@ -11290,9 +11215,7 @@
   },
   {
     "name": "happyhorse-1.0-t2v",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "alias": [
       "alibaba/happyhorse-1.0-t2v",
       "HappyHorse 1.0 T2V"
@@ -11301,7 +11224,6 @@
   {
     "name": "happyhorse-1.0-video-edit",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
@@ -11541,21 +11463,15 @@
   },
   {
     "name": "I2V-01",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "I2V-01-Director",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "I2V-01-live",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "ibm-granite/granite-4.0-h-micro",
@@ -14000,7 +13916,6 @@
   {
     "name": "kimi-k2.7-code",
     "model_types": [
-      "video_generation",
       "chat",
       "vision",
       "image2text"
@@ -14010,7 +13925,7 @@
       "kimi/kimi-k2.7-code"
     ],
     "max_tokens": 262144,
-    "max_completion_tokens": 262144,
+    "max_completion_tokens": 131072,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -14046,15 +13961,11 @@
   },
   {
     "name": "Kling-3.0",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Kling-3.0-Omni",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kling-4.0",
@@ -14076,14 +13987,11 @@
   },
   {
     "name": "kling-advanced-custom-elements",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kling-advanced-lip-sync",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
@@ -14096,15 +14004,12 @@
   {
     "name": "kling-avatar-image2video",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "kling-custom-elements",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kling-custom-voices",
@@ -14114,9 +14019,7 @@
   },
   {
     "name": "kling-effects",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kling-image",
@@ -14152,22 +14055,18 @@
   {
     "name": "kling-motion-control",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "kling-multi-elements",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "Kling-O1",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -14182,9 +14081,7 @@
   },
   {
     "name": "kling-omni-video",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -14261,9 +14158,7 @@
   },
   {
     "name": "kling-video",
-    "model_types": [
-      "video_generation"
-    ],
+    "model_types": [],
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -14271,9 +14166,7 @@
   },
   {
     "name": "kling-video-extend",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "klingai",
@@ -14309,9 +14202,7 @@
       "kling_advanced_lip_syn",
       "kling-advanced-lip-syn"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_audio_text_to_audio",
@@ -14329,36 +14220,28 @@
       "kling_audio_video_to_audio",
       "kling-audio-video-to-audio"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_avatar_image2video",
     "alias": [
       "kling_avatar_image2video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_effects",
     "alias": [
       "kling_effects"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_extend",
     "alias": [
       "kling_extend"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_identify_face",
@@ -14366,9 +14249,7 @@
       "kling_identify_face",
       "kling-identify-face"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_image",
@@ -14395,9 +14276,7 @@
     "alias": [
       "kling_image_recognize"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_multi_elements_submit",
@@ -14405,9 +14284,7 @@
       "kling_multi_elements_submit",
       "kling-multi-elements-submit"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_multi_image2image",
@@ -14435,9 +14312,7 @@
     "alias": [
       "kling_video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kuaishou/kling_virtual_try_on",
@@ -14493,9 +14368,7 @@
       "kling-1.6-pro",
       "Kling 1.6 Pro"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kwaivgI/kling-1.6-standard",
@@ -14503,9 +14376,7 @@
       "kling-1.6-standard",
       "Kling 1.6 Standard"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kwaivgI/kling-2.0-master",
@@ -14513,9 +14384,7 @@
       "kling-2.0-master",
       "Kling 2.0 Master"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kwaivgI/kling-2.1-master",
@@ -14523,9 +14392,7 @@
       "kling-2.1-master",
       "Kling 2.1 Master"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kwaivgI/kling-2.1-pro",
@@ -14533,9 +14400,7 @@
       "kling-2.1-pro",
       "Kling 2.1 Pro"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "kwaivgI/kling-2.1-standard",
@@ -14543,9 +14408,7 @@
       "kling-2.1-standard",
       "Kling 2.1 Standard"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "liquid/lfm-2-24b-a2b",
@@ -14591,15 +14454,11 @@
   },
   {
     "name": "liveportrait",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "liveportrait-detect",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "lizpreciatior/lzlv_70b_fp16_hf",
@@ -15050,27 +14909,21 @@
     "alias": [
       "LongCat-Video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "meituan-longcat/longcat-video-avatar",
     "alias": [
       "LongCat-Video-Avatar"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "meituan-longcat/longcat-video-avatar-1.5",
     "alias": [
       "LongCat-Video-Avatar-1.5"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "meituan-longcat/wbench-weights",
@@ -15386,7 +15239,7 @@
       "chat"
     ],
     "max_tokens": 131072,
-    "max_completion_tokens": 32000
+    "max_completion_tokens": 8192
   },
   {
     "name": "meta-llama/Llama-3.2-3B-Instruct-QLORA_INT4_EO8",
@@ -15494,7 +15347,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 131072
+    "max_tokens": 131072,
+    "max_completion_tokens": 8192
   },
   {
     "name": "meta-llama/Llama-3.1-8B",
@@ -15517,7 +15371,7 @@
       "chat"
     ],
     "max_tokens": 131072,
-    "max_completion_tokens": 16384
+    "max_completion_tokens": 8192
   },
   {
     "name": "meta-llama/llama-3-70b-instruct",
@@ -16315,9 +16169,7 @@
       "mj_fast_video",
       "mj-fast-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "midjourney/mj_fast_zoom",
@@ -16560,8 +16412,7 @@
     "model_types": [
       "chat",
       "image2text",
-      "vision",
-      "video_generation"
+      "vision"
     ],
     "alias": [
       "XiaomiMiMo/MiMo-V2.5"
@@ -16606,9 +16457,7 @@
       "hailuo-02",
       "MiniMax Hailuo 02"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "minimax/happyhorse-1.0",
@@ -16616,9 +16465,7 @@
       "happyhorse-1.0",
       "happy-horse-1-0"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "minimax/minimax-m1",
@@ -16706,9 +16553,7 @@
       "minimax_video-01",
       "minimax-video-01"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "minimax/video-01-director",
@@ -16716,9 +16561,7 @@
       "video-01-director",
       "MiniMax 01 Director"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "MiniMax-File-Upload",
@@ -16739,15 +16582,12 @@
   },
   {
     "name": "MiniMax-Hailuo-02",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "MiniMax-Hailuo-2.3",
     "model_types": [
       "chat",
-      "video_generation",
       "video_understanding"
     ]
   },
@@ -17116,21 +16956,15 @@
   },
   {
     "name": "minimaxi_text2voice",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "minimaxi_video-01",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "minimaxi_video-01-live2d",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "ministral-14b-2512",
@@ -17842,9 +17676,7 @@
     "alias": [
       "mj-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "mj_zoom",
@@ -18084,8 +17916,7 @@
     "model_types": [
       "chat",
       "vision",
-      "image2text",
-      "video_generation"
+      "image2text"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -20078,18 +19909,14 @@
     "alias": [
       "cosmos-predict2.5-14b"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/Cosmos-Predict2.5-2B",
     "alias": [
       "Cosmos-Predict2.5-2B"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/cosmos-reason1-7b",
@@ -20125,36 +19952,28 @@
     "alias": [
       "cosmos-transfer-lidargen"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/cosmos-transfer1-7b",
     "alias": [
       "cosmos-transfer1-7b"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/Cosmos-Transfer2.5-2B",
     "alias": [
       "Cosmos-Transfer2.5-2B"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/Cosmos3-Nano",
     "alias": [
       "Cosmos3-Nano"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/Cosmos3-Super",
@@ -20162,8 +19981,7 @@
       "Cosmos3-Super"
     ],
     "model_types": [
-      "other",
-      "video_generation"
+      "other"
     ]
   },
   {
@@ -20209,9 +20027,7 @@
     "alias": [
       "DreamDojo"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/eagle2.5-8b",
@@ -21563,9 +21379,7 @@
     "alias": [
       "NVILA-8B-HD-Video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/nvpanoptix-3d",
@@ -21581,9 +21395,7 @@
     "alias": [
       "omni-dreams-models"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "nvidia/omnivinci",
@@ -23563,9 +23375,7 @@
   {
     "name": "openai/sora-2",
     "alias": [],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "openai/sora-2-pro",
@@ -23573,9 +23383,7 @@
       "sora-2-pro",
       "Sora 2 Pro"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "openai/text-embedding-3-large",
@@ -24500,36 +24308,28 @@
     "alias": [
       "Pixverse-6-I2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Pixverse/Pixverse-6-T2V",
     "alias": [
       "Pixverse-6-T2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Pixverse/Pixverse-T2V",
     "alias": [
       "Pixverse-T2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Pixverse/Pixverse-T2V-HD",
     "alias": [
       "Pixverse-T2V-HD"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "pixverse/pixverse-v6",
@@ -24537,9 +24337,7 @@
       "pixverse-v6",
       "PixVerse v6"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "pixverse/pixverse-v5.6",
@@ -24547,9 +24345,7 @@
       "pixverse-v5.6",
       "PixVerse v5.6"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "pixverse/pixverse-v5",
@@ -24557,15 +24353,11 @@
       "pixverse-v5",
       "PixVerse v5"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "pixverse-image-template",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "pixverse-lipsync",
@@ -24576,36 +24368,30 @@
   {
     "name": "pixverse-mask-selection",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "pixverse-mimic",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "pixverse-modify",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "pixverse-multi-transition",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "pixverse-restyle",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "pixverse-sound-effect",
@@ -24616,7 +24402,6 @@
   {
     "name": "pixverse-swap",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
@@ -24628,9 +24413,7 @@
   },
   {
     "name": "pixverse-video",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "playai-tts",
@@ -24809,18 +24592,14 @@
     "alias": [
       "p-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "PrunaAI/p-video-avatar",
     "alias": [
       "p-video-avatar"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "qvq-max",
@@ -25179,8 +24958,7 @@
       "chat",
       "image2text",
       "vision",
-      "video_understanding",
-      "video_generation"
+      "video_understanding"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -25536,8 +25314,7 @@
       "chat",
       "image2text",
       "vision",
-      "video_understanding",
-      "video_generation"
+      "video_understanding"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -25788,7 +25565,8 @@
     },
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 32768
   },
   {
     "name": "qwen/qwen3.5-4b-base",
@@ -26361,10 +26139,11 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 32768,
+    "max_tokens": 131072,
     "tools": {
       "support": true
-    }
+    },
+    "max_completion_tokens": 32768
   },
   {
     "name": "qwen/qwen3-8b-base",
@@ -26409,7 +26188,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 32768
+    "max_tokens": 32768,
+    "max_completion_tokens": 32768
   },
   {
     "name": "qwen/qwen3-0.6b-base",
@@ -28067,8 +27847,7 @@
       "chat",
       "image2text",
       "vision",
-      "ocr",
-      "video_generation"
+      "ocr"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -28113,8 +27892,7 @@
     "model_types": [
       "chat",
       "image2text",
-      "vision",
-      "video_generation"
+      "vision"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -28210,8 +27988,7 @@
       "qwen3-vl-32b-thinking"
     ],
     "model_types": [
-      "chat",
-      "video_generation"
+      "chat"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -28343,8 +28120,7 @@
     "model_types": [
       "chat",
       "image2text",
-      "vision",
-      "video_generation"
+      "vision"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -28389,8 +28165,7 @@
     "model_types": [
       "chat",
       "image2text",
-      "vision",
-      "video_generation"
+      "vision"
     ],
     "max_tokens": 262144,
     "thinking": {
@@ -28479,8 +28254,7 @@
       "chat",
       "image2text",
       "vision",
-      "video_understanding",
-      "video_generation"
+      "video_understanding"
     ],
     "thinking": {
       "default_value": true,
@@ -28824,7 +28598,7 @@
       "chat"
     ],
     "max_tokens": 131072,
-    "max_completion_tokens": 32000,
+    "max_completion_tokens": 32768,
     "tools": {
       "support": true
     }
@@ -29962,8 +29736,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 32768,
-    "max_completion_tokens": 32768
+    "max_tokens": 131072,
+    "max_completion_tokens": 8192
   },
   {
     "name": "qwen/qwen2-7b-instruct-awq",
@@ -30184,7 +29958,7 @@
       "image2text"
     ],
     "max_tokens": 32768,
-    "max_completion_tokens": 120000
+    "max_completion_tokens": 8192
   },
   {
     "name": "qwen/qwen2-vl-72b-instruct-awq",
@@ -32760,9 +32534,7 @@
       "runway_act_one",
       "runway-act-one"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "runwayml/runway_video",
@@ -32770,9 +32542,7 @@
       "runway_video",
       "runway-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "runwayml/runway_video2video",
@@ -32780,9 +32550,7 @@
       "runway_video2video",
       "runway-video2video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "runwayml/runwayml_character_performance",
@@ -32790,9 +32558,7 @@
       "runwayml_character_performance",
       "runwayml-character-performance"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "runwayml/runwayml_image_to_video",
@@ -32800,9 +32566,7 @@
       "runwayml_image_to_video",
       "runwayml-image-to-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "runwayml/runwayml_text_to_image",
@@ -32821,9 +32585,7 @@
       "runwayml_upscale_video",
       "runwayml-upscale-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "runwayml/runwayml_video_to_video",
@@ -32831,9 +32593,7 @@
       "runwayml_video_to_video",
       "runwayml-video-to-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "s1",
@@ -33048,27 +32808,19 @@
   },
   {
     "name": "Seedance 2.0",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "seedance-1-0-pro-250528",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "seedance-1-0-pro-fast-251015",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "seedance-1-5-pro-251215",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "seededit_v3.0",
@@ -33271,9 +33023,7 @@
       "vidu-q3",
       "viduq3"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "shengshu-ai/viduq3-turbo",
@@ -33281,9 +33031,7 @@
       "vidu-q3-turbo",
       "viduq3-turbo"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "shibing624/text2vec-base-chinese",
@@ -33802,8 +33550,7 @@
     "name": "sora-2",
     "max_tokens": 60000,
     "model_types": [
-      "chat",
-      "video_generation"
+      "chat"
     ],
     "alias": [
       "Sora 2"
@@ -34601,18 +34348,14 @@
     "alias": [
       "suno-concat-open"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "suno_lyrics_open",
     "alias": [
       "suno-lyrics-open"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "suno_music_open",
@@ -34628,18 +34371,14 @@
     "alias": [
       "suno-persona-open"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "suno_upload_open",
     "alias": [
       "suno-upload-open"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "suno_uploads",
@@ -34655,18 +34394,14 @@
     "alias": [
       "suno-upsample-tags"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "suno_upsample_open",
     "alias": [
       "suno-upsample-open"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "switchpoint/router",
@@ -34691,15 +34426,11 @@
   },
   {
     "name": "T2V-01",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "T2V-01-Director",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tavily",
@@ -35089,9 +34820,7 @@
     "alias": [
       "Hunyuan-GameCraft-1.0"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/hunyuan-large",
@@ -35111,7 +34840,8 @@
       "chat",
       "translation"
     ],
-    "max_tokens": 262144
+    "max_tokens": 32768,
+    "max_completion_tokens": 8192
   },
   {
     "name": "tencent/Hunyuan-MT-7B-fp8",
@@ -35260,9 +34990,7 @@
     "alias": [
       "HunyuanCustom"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HunyuanImage-2.1",
@@ -35322,36 +35050,28 @@
     "alias": [
       "HunyuanPortrait"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HunyuanVideo",
     "alias": [
       "HunyuanVideo"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HunyuanVideo-1.5",
     "alias": [
       "HunyuanVideo-1.5"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HunyuanVideo-Avatar",
     "alias": [
       "HunyuanVideo-Avatar"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HunyuanVideo-Foley",
@@ -35367,9 +35087,7 @@
     "alias": [
       "HunyuanVideo-I2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HunyuanVideo-PromptRewrite",
@@ -35404,9 +35122,7 @@
     "alias": [
       "HunyuanWorld-Voyager"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HY-Embodied-0.5",
@@ -35688,18 +35404,14 @@
     "alias": [
       "HY-OmniWeaving"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HY-Video-PRFL",
     "alias": [
       "HY-Video-PRFL"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HY-World-2.0",
@@ -35715,9 +35427,7 @@
     "alias": [
       "HY-WorldPlay"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/HY-WU",
@@ -35786,9 +35496,7 @@
     "alias": [
       "MimicMotion"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "tencent/Penguin-Encoder",
@@ -36238,7 +35946,8 @@
     "max_tokens": 128000,
     "model_types": [
       "chat"
-    ]
+    ],
+    "max_completion_tokens": 16384
   },
   {
     "name": "THUDM/GLM-Z1-32B-0414",
@@ -36451,9 +36160,7 @@
       "vidu-2.0",
       "Vidu 2.0"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "vidu/vidu-q1",
@@ -36461,27 +36168,21 @@
       "vidu-q1",
       "Vidu Q1"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "vidu/vidu-q3",
     "alias": [
       "Vidu Q3"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "vidu/vidu-q3-turbo",
     "alias": [
       "Vidu Q3 Turbo"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "vidu-tts",
@@ -36491,21 +36192,15 @@
   },
   {
     "name": "vidu2.0",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "viduq1",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "viduq1-classic",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "viduq2",
@@ -36518,27 +36213,20 @@
   {
     "name": "viduq2-pro",
     "model_types": [
-      "video_generation",
       "video_understanding"
     ]
   },
   {
     "name": "viduq2-turbo",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "viduq3-mix",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "viduq3-pro",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "voyage/rerank-1",
@@ -36951,27 +36639,21 @@
       "Wan2.7-R2V",
       "Wan 2.7 R2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.1-T2V-1.3B",
     "alias": [
       "Wan2.1-T2V-1.3B"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.1-T2V-14B",
     "alias": [
       "Wan2.1-T2V-14B"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.2-I2V-A14B",
@@ -36979,9 +36661,7 @@
       "Wan2.2-I2V-A14B",
       "Wan 2.2 I2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.2-T2V-A14B",
@@ -36989,18 +36669,14 @@
       "Wan2.2-T2V-A14B",
       "Wan 2.2 T2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.6-I2V",
     "alias": [
       "Wan2.6-I2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.6-image",
@@ -37038,9 +36714,7 @@
     "alias": [
       "Wan2.6-T2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.7-I2V",
@@ -37048,9 +36722,7 @@
       "Wan2.7-I2V",
       "Wan 2.7 I2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "Wan-AI/Wan2.7-Image-Edit",
@@ -37068,9 +36740,7 @@
       "wan2.7-t2v",
       "Wan 2.7 T2V"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2-1-14b-i2v-250225",
@@ -37079,33 +36749,23 @@
       "wan2-1-14b-t2v-250225",
       "wan2-1-14b-flf2v-250417"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.2-animate-mix",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.2-animate-move",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.2-kf2v-flash",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.2-t2v-plus",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.5-i2i-preview",
@@ -37116,33 +36776,23 @@
   },
   {
     "name": "wan2.5-i2v-preview",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.6-i2v-flash",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.6-i2v-us",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.6-r2v",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.6-r2v-flash",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wan2.7-image",
@@ -37162,9 +36812,7 @@
   },
   {
     "name": "wan2.7-videoedit",
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "wanx2.0-t2i-turbo",
@@ -37422,9 +37070,7 @@
       "grok-imagine-video",
       "xai/grok-imagine-video"
     ],
-    "model_types": [
-      "video_generation"
-    ]
+    "model_types": []
   },
   {
     "name": "xai/grok-2-1212",
@@ -37701,7 +37347,9 @@
     ],
     "tools": {
       "support": true
-    }
+    },
+    "max_tokens": 1000000,
+    "max_completion_tokens": 128000
   },
   {
     "name": "zai-org/GLM-5.1",
@@ -37716,12 +37364,12 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 202752,
+    "max_tokens": 200000,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
     },
-    "max_completion_tokens": 131072,
+    "max_completion_tokens": 128000,
     "tools": {
       "support": true
     }
@@ -37751,12 +37399,12 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 202752,
+    "max_tokens": 200000,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
     },
-    "max_completion_tokens": 131072
+    "max_completion_tokens": 128000
   },
   {
     "name": "zai-org/GLM-5-FP4",
@@ -37812,12 +37460,12 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 202752,
+    "max_tokens": 200000,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
     },
-    "max_completion_tokens": 131072
+    "max_completion_tokens": 128000
   },
   {
     "name": "zai-org/GLM-4.7-Flash",
@@ -37828,7 +37476,7 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 202752,
+    "max_tokens": 200000,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -37888,12 +37536,12 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 202752,
+    "max_tokens": 200000,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
     },
-    "max_completion_tokens": 131072
+    "max_completion_tokens": 128000
   },
   {
     "name": "zai-org/GLM-4.6-FP8",
@@ -37943,7 +37591,8 @@
     "thinking": {
       "default_value": true,
       "clear_thinking": true
-    }
+    },
+    "max_completion_tokens": 32768
   },
   {
     "name": "zai-org/GLM-4.6V-FP8",
@@ -37977,7 +37626,7 @@
       "default_value": true,
       "clear_thinking": true
     },
-    "max_completion_tokens": 98304
+    "max_completion_tokens": 96000
   },
   {
     "name": "zai-org/GLM-4.5-Air",
@@ -37996,7 +37645,7 @@
       "default_value": true,
       "clear_thinking": true
     },
-    "max_completion_tokens": 98304
+    "max_completion_tokens": 96000
   },
   {
     "name": "zai-org/GLM-4.5-Air-Base",
@@ -38068,7 +37717,7 @@
       "image2text",
       "vision"
     ],
-    "max_tokens": 128000,
+    "max_tokens": 65536,
     "thinking": {
       "default_value": true,
       "clear_thinking": true
@@ -38149,7 +37798,8 @@
     "model_types": [
       "chat"
     ],
-    "max_tokens": 8000
+    "max_tokens": 128000,
+    "max_completion_tokens": 16384
   },
   {
     "name": "zai-org/GLM-4-9B-0414",
@@ -39781,5 +39431,77 @@
     ],
     "max_tokens": 32768,
     "public_spec": true
+  },
+  {
+    "name": "kimi-k3",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 1000000,
+    "max_completion_tokens": 131072
+  },
+  {
+    "name": "kimi-k2.7-code-highspeed",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 262144,
+    "max_completion_tokens": 131072
+  },
+  {
+    "name": "baichuan/baichuan2-13b-chat",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 196608,
+    "max_completion_tokens": 8192
+  },
+  {
+    "name": "01-ai/yi-1.5-34b-chat",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 16384,
+    "max_completion_tokens": 8192
+  },
+  {
+    "name": "01-ai/yi-1.5-9b-chat",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 16384,
+    "max_completion_tokens": 8192
+  },
+  {
+    "name": "Pro/deepseek-ai/DeepSeek-V4-Pro",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 1048576,
+    "max_completion_tokens": 393216
+  },
+  {
+    "name": "Pro/deepseek-ai/DeepSeek-V4-Flash",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 1048576,
+    "max_completion_tokens": 393216
+  },
+  {
+    "name": "Pro/moonshotai/Kimi-K2.6",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 262144,
+    "max_completion_tokens": 65536
+  },
+  {
+    "name": "glm-4-flashx",
+    "model_types": [
+      "chat"
+    ],
+    "max_tokens": 128000,
+    "max_completion_tokens": 16384
   }
 ]

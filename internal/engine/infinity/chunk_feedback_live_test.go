@@ -22,12 +22,12 @@ func TestChunkFeedbackInfinityScratch(t *testing.T) {
 	t.Run("pool lifecycle", testInfinityPoolLifecycle)
 	t.Run("single slot provisioning", testSingleSlotProvisioning)
 	ctx := t.Context()
-	engine, err := NewEngine(&cfg)
+	engine, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { engine.Close() })
-	reader, err := NewEngine(&cfg)
+	reader, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

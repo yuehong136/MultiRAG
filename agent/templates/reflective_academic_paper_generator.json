@@ -55,12 +55,14 @@
                         "tools": [
                             {
                                 "component_name": "Retrieval",
+                                "id": "Retrieval:NewPumasLick",
                                 "name": "Retrieval",
                                 "params": {
                                     "cross_languages": [],
                                     "description": "",
                                     "empty_response": "",
-                                    "kb_ids": [],
+                                    "dataset_ids": [],
+                                    "retrieval_from": "dataset",
                                     "keywords_similarity_weight": 0.7,
                                     "outputs": {
                                         "formalized_content": {
@@ -254,12 +256,14 @@
                             "tools": [
                                 {
                                     "component_name": "Retrieval",
+                                    "id": "Retrieval:NewPumasLick",
                                     "name": "Retrieval",
                                     "params": {
                                         "cross_languages": [],
                                         "description": "",
                                         "empty_response": "",
-                                        "kb_ids": [],
+                                        "dataset_ids": [],
+                                        "retrieval_from": "dataset",
                                         "keywords_similarity_weight": 0.7,
                                         "outputs": {
                                             "formalized_content": {
@@ -305,7 +309,7 @@
                             "user_prompt": "This is the order you need to send to the agent."
                         },
                         "label": "Tool",
-                        "name": "flow.tool_10"
+                        "name": "Knowledge search"
                     },
                     "dragging": false,
                     "id": "Tool:AllBirdsNail",

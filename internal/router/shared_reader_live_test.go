@@ -61,7 +61,7 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 	}
 	raw := []byte("document contents")
 	for k, b := range map[string][]byte{key: raster.Bytes(), name: raw} {
-		if err := f.Store.Put(kb, k, b); err != nil {
+		if err := f.Store.Put(t.Context(), kb, k, b); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -70,12 +70,13 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 	f.router.documentHandler = handler.NewDocumentHandler(docsvc.NewDocumentService())
 	call := f.serve(t)
 	for _, auth := range []string{f.beta, f.jwt, f.key, bound, "", "invalid"} {
-		ok := auth == f.beta || auth == f.jwt || auth == f.key
+		searchAllowed := auth == f.beta || auth == f.jwt
+		readAllowed := searchAllowed || auth == f.key
 		for _, selection := range []string{`"` + kb + `"`, `["` + kb + `"]`} {
-			call("POST", "searchbots/retrieval_test", auth, `{"question":"q","kb_id":`+selection+`}`, ok)
+			call("POST", "searchbots/retrieval", auth, `{"question":"q","kb_id":`+selection+`}`, searchAllowed)
 		}
-		data := call("GET", "thumbnails?doc_ids=%20"+doc+"%20&doc_ids=&doc_ids="+empty+"&doc_ids="+base64ID+"&doc_ids="+foreignID+"&doc_ids="+base64ID, auth, "", ok)
-		if ok {
+		data := call("GET", "thumbnails?doc_ids=%20"+doc+"%20&doc_ids=&doc_ids="+empty+"&doc_ids="+base64ID+"&doc_ids="+foreignID+"&doc_ids="+base64ID, auth, "", readAllowed)
+		if readAllowed {
 			thumbs := data.(map[string]any)
 			if len(thumbs) != 3 || thumbs[doc] != "/api/v1/documents/images/"+kb+"-"+key || thumbs[base64ID] != dataURI {
 				t.Fatal("incorrect thumbnail scope", thumbs)
@@ -86,7 +87,7 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 		}
 	}
 	call("GET", "thumbnails?doc_ids=%20&doc_ids=", f.key, "", false)
-	if probe.calls.Load() != 6 {
+	if probe.calls.Load() != 4 {
 		t.Fatal("rejected requests reached retrieval")
 	}
 	app := gin.New()

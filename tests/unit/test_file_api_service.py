@@ -298,7 +298,7 @@ def test_get_file_content_not_found(monkeypatch, db):
     monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, fid: None)
     ok, msg = svc.get_file_content(db, "t1", "f1")
     assert ok is False
-    assert "Document not found" in msg
+    assert msg == "document not found"
 
 
 def test_get_file_content_no_permission(monkeypatch, db):
@@ -325,7 +325,7 @@ def test_upload_folder_not_found(monkeypatch, db):
     monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, pid: None)
     ok, msg = svc.upload_file(db, "t1", "pf1", [(b"x", "a.txt")])
     assert ok is False
-    assert "Can't find this folder" in msg
+    assert "can't find this folder" in msg
 
 
 def test_upload_exceeds_max_file_num(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
@@ -406,7 +406,7 @@ def test_move_folder_rejects_invalid_destination_before_mutation(db: Session, mo
 
 def test_upload_rejects_foreign_parent_before_storage(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
     monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, pid: _file(id=pid, tenant_id="other", type="folder"))
-    assert svc.upload_file(db, "t1", "pf1", [(b"x", "a.txt")]) == (False, "Can't find this folder!")
+    assert svc.upload_file(db, "t1", "pf1", [(b"x", "a.txt")]) == (False, "can't find this folder")
 
 
 def test_move_rejects_same_tenant_collision_before_storage(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:

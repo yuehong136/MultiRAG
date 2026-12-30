@@ -198,8 +198,8 @@ def _auth_switch(name: str, default: bool) -> bool:
     raise ValueError(f"Invalid authentication switch: {name}")
 
 
-def _register_enabled() -> int:
-    return int(_auth_switch("REGISTER_ENABLED", get_app_config().authentication.enable_register))
+def _enable_register() -> bool:
+    return _auth_switch("ENABLE_REGISTER", get_app_config().authentication.enable_register)
 
 
 def _disable_password_login() -> bool:
@@ -231,12 +231,20 @@ def _lazy_class(module_name: str, attr: str) -> Any:
 
 _INFINITY_DEFAULT = {"uri": "infinity:23817", "postgres_port": 5432, "db_name": "default_db"}
 
+
+def _document_bulk_size() -> int:
+    size = int(os.environ.get("DOC_BULK_SIZE", 32))
+    if size < 1:
+        raise ValueError("DOC_BULK_SIZE must be positive")
+    return size
+
+
 _LAZY: dict[str, Callable[[], Any]] = {
     # ---- 服务 ----
     "HOST_IP": lambda: get_app_config().multirag.host,
     "HOST_PORT": lambda: get_app_config().multirag.http_port,
     "ADMIN_REQUIRE_SUPERUSER": lambda: get_app_config().multirag.admin_require_superuser,
-    "REGISTER_ENABLED": _register_enabled,
+    "ENABLE_REGISTER": _enable_register,
     "DISABLE_PASSWORD_LOGIN": _disable_password_login,
     # ---- 认证与 OAuth ----
     "CLIENT_AUTHENTICATION": lambda: get_app_config().authentication.client.get("switch", False),
@@ -266,9 +274,11 @@ _LAZY: dict[str, Callable[[], Any]] = {
     # ---- 文档引擎（仅选中引擎的 section 非空，镜像旧行为）----
     "DOC_ENGINE": _doc_engine,
     "DOC_ENGINE_INFINITY": lambda: _doc_engine() == "infinity",
+    "DOC_ENGINE_SERENEDB": lambda: _doc_engine() == "serenedb",
     "DOC_ENGINE_OCEANBASE": lambda: _doc_engine() == "oceanbase",
     "ES": lambda: _engine_gated("es", {"elasticsearch"}),
     "MILVUS": lambda: _engine_gated("milvus", {"milvus"}),
+    "SERENEDB": lambda: get_app_config().serenedb.model_dump() if _doc_engine() == "serenedb" and not os.environ.get("SERENEDB_DSN") else {},
     "INFINITY": lambda: _engine_gated("infinity", {"infinity"}, _INFINITY_DEFAULT),
     "OS": lambda: _engine_gated("os", {"opensearch"}),
     "OB": lambda: _engine_gated("oceanbase", {"oceanbase"}) or _engine_gated("seekdb", {"seekdb"}),
@@ -292,7 +302,7 @@ _LAZY: dict[str, Callable[[], Any]] = {
     "MAIL_FRONTEND_URL": lambda: get_app_config().smtp.mail_frontend_url,
     # ---- 运行参数（env 随取随算）----
     "DOC_MAXIMUM_SIZE": lambda: int(os.environ.get("MAX_CONTENT_LENGTH", 1024 * 1024 * 1024)),
-    "DOC_BULK_SIZE": lambda: int(os.environ.get("DOC_BULK_SIZE", 4)),
+    "DOC_BULK_SIZE": _document_bulk_size,
     "EMBEDDING_BATCH_SIZE": lambda: int(os.environ.get("EMBEDDING_BATCH_SIZE", 16)),
     "SANDBOX_HOST": _sandbox_host,
     # ---- 资源句柄（委托 resources；核心资源未初始化会 fail-fast）----

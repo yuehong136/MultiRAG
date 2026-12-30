@@ -32,6 +32,12 @@ func (KnowledgeCompileDoc) TableName() string { return "knowledge_compile_docs" 
 // A pending manifest is committed before the first index mutation, allowing
 // another worker to undo an interrupted publication after the lease expires.
 type KnowledgeCompileJob struct {
+	// WikiState is the private extraction cache for Published only. A pending
+	// index write never replaces it, including during crash recovery.
+	WikiState       string `gorm:"column:wiki_state;type:text;not null;default:''" json:"-"`
+	WikiTaskID      string `gorm:"column:wiki_task_id;size:32;not null;default:''"`
+	WikiActor       string `gorm:"column:wiki_actor;size:32;not null;default:''"`
+	NavApplied      int64  `gorm:"column:nav_applied;not null;default:0"`
 	PendingRevision int64  `gorm:"column:pending_revision;not null;default:0"`
 	TenantID        string `gorm:"column:tenant_id;primaryKey;size:32"`
 	DatasetID       string `gorm:"column:dataset_id;primaryKey;size:32"`

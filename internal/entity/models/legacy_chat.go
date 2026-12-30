@@ -1,7 +1,6 @@
 package models
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -63,30 +62,12 @@ func thinkingChatBody(name string, messages []Message, config *ChatConfig, strea
 // Decoder state is local to one HTTP response. Providers that stream tool IDs
 // in fragments opt in without weakening the single-ID check on other drivers.
 type legacyChatDecoder struct {
-	compatible    *openAIChatDriver
-	fragmentedIDs bool
-	boundTools    map[string]bool
-	strictUsage   bool
-	requestID     string
-	beforeDone    func(hasCalls bool) error
-}
-
-func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) {
-	if !d.strictUsage {
-		return extractUsageFromMap(raw), nil
-	}
-	var requestID string
-	if len(id) > 0 && json.Unmarshal(id, &requestID) != nil {
-		return nil, fmt.Errorf("invalid model request ID")
-	}
-	if requestID != "" {
-		d.requestID = requestID
-	}
-	var usage *replyUsage
-	if len(raw) > 0 && json.Unmarshal(raw, &usage) != nil {
-		return nil, fmt.Errorf("invalid token usage")
-	}
-	return usage.counts()
+	compatible      *openAIChatDriver
+	fragmentedIDs   bool
+	boundTools      map[string]bool
+	usageParser     func(json.RawMessage) (*TokenUsage, error)
+	reasoningParser func(content, reasoning *string) *string
+	requestID       string
 }
 
 // Plain sampling options may be reused by concurrent callers. Only a tool
@@ -110,7 +91,7 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 }
 
 func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse, error) {
-	return new(legacyChatDecoder).decode(reader, allowTools)
+	return HandleNonStreamingResponse(reader, allowTools, ParserConfig{})
 }
 
 func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResponse, error) {
@@ -163,7 +144,7 @@ func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResp
 			return nil, err
 		}
 	}
-	counts, err := d.usage(response.Usage, response.RequestID)
+	counts, err := parseChatUsage(response.Usage, d.usageParser)
 	if err != nil {
 		return nil, err
 	}
@@ -194,18 +175,6 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 	return new(legacyChatDecoder).stream(reader, api, requireDone, sender, config, modelUsage)
 }
 
-// readIndexedToolStream accepts identity fragments only while their function
-// names are still incomplete. Other providers keep their own ID contracts.
-func readIndexedToolStream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, usage *common.ModelUsage) error {
-	var decoder legacyChatDecoder
-	if config != nil && config.Tools != nil {
-		decoder.boundTools = boundToolNames(config.Tools)
-	}
-	return decoder.stream(reader, api, requireDone, sender, config, usage)
-}
-
-// IDs have no standard delimiter. Once a name identifies a bound tool,
-// another ID for the same index is a conflict, not a continuation.
 func (d *legacyChatDecoder) continuesName(current, part string) bool {
 	if d.boundTools[current] {
 		return false
@@ -257,9 +226,10 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 	if sender == nil {
 		return fmt.Errorf("model stream sender is required")
 	}
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner := newChatEventReader(reader, d.compatible, true)
+	cleaner := d.compatible.minimaxFilter()
 	receivedAnswer, finished := false, false
+	rootStop := false
 	var toolChoice int
 	var calls map[int]*openAIToolDelta
 	if config != nil && config.Tools != nil {
@@ -298,6 +268,11 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 				}
 			}
 		}
+		if tail := cleaner.flush(); tail != "" {
+			if err := emit(tail, ""); err != nil {
+				return err
+			}
+		}
 		if toolFinish && len(calls) == 0 {
 			return fmt.Errorf("missing streamed tool calls")
 		}
@@ -317,13 +292,8 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 			if _, err := toolCallsFromInternal(result); err != nil {
 				return err
 			}
-		} else if !receivedAnswer {
+		} else if !receivedAnswer && !rootStop {
 			return fmt.Errorf("model stream returned no text answer")
-		}
-		if d.beforeDone != nil {
-			if err := d.beforeDone(len(result) > 0); err != nil {
-				return err
-			}
 		}
 		if err := requestContext(api).Err(); err != nil {
 			return err
@@ -340,7 +310,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
-		data, ok, err := nextOpenAIStreamData(scanner, true)
+		data, ok, err := scanner.next()
 		if ctxErr := requestContext(api).Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -379,19 +349,24 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if err := validateModelResponseCode(event.Code); err != nil {
 			return err
 		}
-		if id := event.id(); !d.strictUsage && id != "" {
+		if id := event.id(); id != "" {
 			d.requestID = id
 		}
-		if usage, err := d.usage(event.Usage, event.RequestID); err != nil {
+		if usage, err := parseChatUsage(event.Usage, d.usageParser); err != nil {
 			return err
 		} else if usage != nil {
 			counts = usage
 		}
-		if d.compatible != nil && d.compatible.rootFinishReason && event.FinishReason != nil && *event.FinishReason != "" {
+		if event.FinishReason != nil && *event.FinishReason != "" {
 			if err := validateStrictChatFinish(event.FinishReason); err != nil {
 				return err
 			}
 			if event.Choices == nil || len(*event.Choices) == 0 {
+				rootStop = *event.FinishReason == "stop"
+				if requireDone || !rootStop || config != nil && config.collectUsage {
+					finished = true
+					continue
+				}
 				return complete()
 			}
 			if choice := (*event.Choices)[0]; choice != nil && choice.FinishReason == nil {
@@ -443,6 +418,9 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 						return fmt.Errorf("invalid model stream content")
 					}
 				}
+				if d.compatible == nil && d.reasoningParser != nil {
+					delta.Reasoning = d.reasoningParser(delta.Reasoning, delta.RouterReasoning)
+				}
 				if delta.Reasoning != nil {
 					thought = *delta.Reasoning + thought
 				}
@@ -479,12 +457,12 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 				if err := emit("", reasoning); err != nil {
 					return err
 				}
-				for _, segment := range extractor.Feed(content) {
+				for _, segment := range extractor.feedDelta(content, delta, d.compatible) {
 					if err := emit(segment.content, segment.reasoning); err != nil {
 						return err
 					}
 				}
-			} else if err := emit(content, reasoning); err != nil {
+			} else if err := emit(cleaner.feed(content), reasoning); err != nil {
 				return err
 			}
 		}
@@ -509,32 +487,6 @@ func addBoundChatTools(body map[string]any, config *ChatConfig, stream bool) {
 			*config.ToolCallsResult = nil
 		}
 	}
-}
-
-func decodeBoundToolResponse(reader io.Reader, api *APIConfig) (*ChatResponse, error) {
-	response, err := decodeLegacyChatWithTools(reader, true)
-	if ctxErr := requestContext(api).Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	if response.ReasoningContent != nil {
-		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
-		response.ReasoningContent = &reason
-	}
-	return response, nil
-}
-
-func decodeIndexedToolResponse(reader io.Reader, api *APIConfig, tools any) (*ChatResponse, error) {
-	response, err := decodeBoundToolResponse(reader, api)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := validateBoundToolCalls(response.ToolCalls, tools); err != nil {
-		return nil, err
-	}
-	return response, nil
 }
 
 // Commit the call list and cumulative usage only after the terminal write succeeds.

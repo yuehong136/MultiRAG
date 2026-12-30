@@ -94,7 +94,7 @@ func TestBotLifecycleScratch(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("expected private Redis client")
 	}
-	if err := redisengine.Init(&f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -323,4 +323,74 @@ func TestBotLifecycleScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("POST", base+"/completions", beta, ask("blocked"), false)
+}
+
+type sharedSearchProbe struct {
+	calls atomic.Int64
+}
+
+func (p *sharedSearchProbe) RetrievalTest(context.Context, *service.RetrievalTestRequest, string) (*service.RetrievalTestResponse, error) {
+	p.calls.Add(1)
+	return &service.RetrievalTestResponse{}, nil
+}
+
+func TestSharedSearchRetrievalRouteScratch(t *testing.T) {
+	f := newChatRESTFixture(t)
+	probe := &sharedSearchProbe{}
+	f.router.SetSearchbotHandler(handler.NewSearchbotHandler(nil, probe))
+	app := gin.New()
+	f.router.Setup(app)
+	server := testsupport.NewHTTP(t, app)
+	for _, tc := range []struct {
+		name   string
+		token  string
+		status int
+		code   int
+	}{
+		{"retrieval_test", f.beta, http.StatusNotFound, 0},
+		{"retrieval-test", f.beta, http.StatusNotFound, 0},
+		{"retrieval", "", http.StatusOK, 102},
+		{"retrieval", f.key, http.StatusOK, 102},
+		{"retrieval", f.beta, http.StatusOK, 0},
+		{"retrieval", f.jwt, http.StatusOK, 0},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/searchbots/"+tc.name, strings.NewReader(`{"kb_id":"dataset","question":"text"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		before := probe.calls.Load()
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Code    *int   `json:"code"`
+			Message string `json:"message"`
+		}
+		if tc.status == http.StatusOK {
+			err = json.NewDecoder(resp.Body).Decode(&result)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.status {
+			t.Fatalf("%s: HTTP %d, want %d", tc.name, resp.StatusCode, tc.status)
+		}
+		wantCalls := int64(0)
+		if tc.status == http.StatusOK {
+			if err != nil || result.Code == nil || *result.Code != tc.code || resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("retrieval invalid response code or cache policy: %v %v", result, err)
+			}
+			if tc.code == 0 {
+				wantCalls = 1
+			} else if result.Message != "Authorization is not valid!" {
+				t.Fatalf("unexpected denial: %s", result.Message)
+			}
+		}
+		if got := probe.calls.Load() - before; got != wantCalls {
+			t.Fatalf("%s calls %d, want %d", tc.name, got, wantCalls)
+		}
+	}
 }

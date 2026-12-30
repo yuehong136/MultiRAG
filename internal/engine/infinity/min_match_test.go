@@ -16,7 +16,7 @@ func TestHybridMinimumShouldMatchInfinityScratch(t *testing.T) {
 	j := testsupport.NewCase(t)
 	ctx := t.Context()
 	t.Chdir("../../..")
-	eng, err := NewEngine(&cfg)
+	eng, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

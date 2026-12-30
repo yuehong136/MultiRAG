@@ -1,14 +1,13 @@
 package task
 
 import (
-	docsvc "multirag/internal/service/document"
-
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	pipelinepkg "multirag/internal/ingestion/pipeline"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +19,9 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	pipelinepkg "multirag/internal/ingestion/pipeline"
+	"multirag/internal/ingestion/task/indexdoc"
+	docsvc "multirag/internal/service/document"
 )
 
 // =============================================================================
@@ -161,7 +163,7 @@ func TestNewPipelineExecutor_Basic(t *testing.T) {
 	if svc.taskCtx == nil {
 		t.Error("taskCtx should not be nil")
 	}
-	if svc.docSvc == nil || svc.chunkCounter == nil || svc.insertChunksFunc == nil || svc.logCreateFunc == nil || svc.getEmbeddingModelFunc == nil || svc.loadDSLFunc == nil || svc.runPipelineFunc == nil {
+	if svc.docSvc == nil || svc.chunkCounter == nil || svc.indexWriter == nil || svc.logCreateFunc == nil || svc.getEmbeddingModelFunc == nil || svc.loadDSLFunc == nil || svc.runPipelineFunc == nil {
 		t.Fatal("expected production dependencies to be fully initialized")
 	}
 }
@@ -186,6 +188,12 @@ func TestNewPipelineExecutor_RejectsIncompleteTaskContext(t *testing.T) {
 		mutate func(*TaskContext)
 	}{
 		{name: "missing doc id", mutate: func(ctx *TaskContext) { ctx.Doc.ID = "" }},
+		{name: "preview sentinel", mutate: func(ctx *TaskContext) {
+			ctx.Doc.ID = CanvasDebugDocID
+			ctx.IngestionTask.DocumentID = CanvasDebugDocID
+		}},
+		{name: "preview task on real document", mutate: func(ctx *TaskContext) { ctx.IngestionTask.DocumentID = CanvasDebugDocID }},
+		{name: "wrong task document", mutate: func(ctx *TaskContext) { ctx.IngestionTask.DocumentID = "another-doc" }},
 		{name: "missing kb id", mutate: func(ctx *TaskContext) { ctx.Doc.KbID = "" }},
 		{name: "missing doc name", mutate: func(ctx *TaskContext) { ctx.Doc.Name = nil }},
 		{name: "missing knowledgebase id", mutate: func(ctx *TaskContext) { ctx.KB.ID = "" }},
@@ -202,6 +210,19 @@ func TestNewPipelineExecutor_RejectsIncompleteTaskContext(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
+	}
+}
+
+func TestPipelineExecutorRejectsPreviewBeforeReadingDSL(t *testing.T) {
+	task := makeTaskCtx()
+	svc := mustNewPipelineExecutor(t, task, "flow-1", 0, 0)
+	svc.loadDSLFunc = func(context.Context, string) (string, string, error) {
+		t.Fatal("preview reached the document pipeline")
+		return "", "", nil
+	}
+	task.Doc.ID, task.IngestionTask.DocumentID = CanvasDebugDocID, CanvasDebugDocID
+	if err := svc.Execute(t.Context()); err == nil {
+		t.Fatal("preview reported a successful document run")
 	}
 }
 
@@ -259,7 +280,7 @@ func TestPipelineExecutor_ProcessChunks_WrapsProcessChunksForPipeline(t *testing
 		t.Errorf("doc_id = %q, want \"doc-1\"", chunks[0]["doc_id"])
 	}
 	if meta != nil {
-		// No need to verify the detailed content of meta as ProcessChunksForPipeline already has comprehensive tests
+		// No need to verify the detailed content of meta as indexdoc.ProcessChunksForPipeline already has comprehensive tests
 	}
 }
 
@@ -287,7 +308,7 @@ func TestEmbedChunks_Success(t *testing.T) {
 	}
 	// vectors should be attached (q_*_vec keys)
 	if result[0]["q_2_vec"] == nil {
-		t.Errorf("expected q_2_vec in chunk[0], got keys: %v", chunkKeys(result[0]))
+		t.Errorf("expected q_2_vec in chunk[0], got keys: %v", slices.Sorted(maps.Keys(result[0])))
 	}
 	// token consumption should include initial + new tokens
 	if tc < 5 {
@@ -452,10 +473,14 @@ func TestRecordPipelineLog(t *testing.T) {
 			if bound != ctx || db != tx || log.DocumentID != "doc-1" || log.TenantID != "tenant-1" || log.OperationStatus != "done" {
 				t.Fatal("log scope or payload changed")
 			}
+			expected := entity.JSONMap{"components": map[string]any{}, "fields": []any{map[string]any{"q_2_vector": "keep", "vector": "static"}}}
+			if !reflect.DeepEqual(log.DSL, expected) {
+				t.Fatalf("execution-only data reached the log: %#v", log.DSL)
+			}
 			return failed
 		},
 	)
-	if err := svc.recordPipelineLog(ctx, tx, "doc-1", `{"components": {}}`, "done"); !errors.Is(err, failed) || calls != 1 {
+	if err := svc.recordPipelineLog(ctx, tx, "doc-1", `{"components": {}, "state": "removed", "fields": [{"q_2_vec": [1,2], "q_2_vector":"keep","vector":"static"}]}`, "done"); !errors.Is(err, failed) || calls != 1 {
 		t.Fatalf("log failure: %v attempts=%d", err, calls)
 	}
 	if err := svc.recordPipelineLog(ctx, tx, "doc-1", "invalid", "done"); err == nil || calls != 1 {
@@ -990,6 +1015,7 @@ func TestPipelineTagObjectAndItemFailure(t *testing.T) {
 func TestRunDataflowCountsDistinctStoredIDs(t *testing.T) {
 	counter := &stubChunkCounter{}
 	var stored []string
+	completed := 0
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 2, 2).
 		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			for _, chunk := range chunks {
@@ -1002,15 +1028,219 @@ func TestRunDataflowCountsDistinctStoredIDs(t *testing.T) {
 		}).
 		WithDocService(&stubDocService{}).
 		WithChunkCounter(counter).
-		WithProgressFunc(func(float64, string) {})
+		WithProgressFunc(func(progress float64, _ string) {
+			if progress == 1 {
+				completed++
+				if len(stored) != 3 || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 {
+					t.Fatal("completion before accounting and indexing")
+				}
+			}
+		})
 	var input []map[string]any
 	for _, text := range []string{"x", "y", "x", "z", "y"} {
 		input = append(input, map[string]any{"id": "untrusted", "text": text, "q_2_vec": []float64{1, 2}})
 	}
-	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": input, EmbeddingTokenConsumptionKey: 17}); err != nil {
+	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": input, indexdoc.EmbeddingTokenConsumptionKey: 17}); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(stored, []string{"x", "y", "z"}) || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 || counter.lastDocID != svc.Doc().ID || counter.lastKbID != svc.KB().ID {
+	if completed != 1 || !reflect.DeepEqual(stored, []string{"x", "y", "z"}) || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 || counter.lastDocID != svc.Doc().ID || counter.lastKbID != svc.KB().ID {
 		t.Fatalf("stored=%v, counters=%+v", stored, counter)
+	}
+}
+
+func TestRunDataflowFailuresDoNotPublishCompletion(t *testing.T) {
+	for _, stage := range []string{"count", "index", "cancel"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			counter := &stubChunkCounter{}
+			failed := errors.New("controlled " + stage)
+			if stage == "count" {
+				counter.err = failed
+			}
+			indexed := false
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 2, 2).
+				WithChunkCounter(counter).
+				WithDocService(&stubDocService{}).
+				WithInsertChunksFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+					indexed = true
+					if stage == "cancel" {
+						cancel()
+						return nil, nil
+					}
+					return nil, failed
+				}).
+				WithProgressFunc(func(progress float64, _ string) {
+					if progress >= 1 {
+						t.Fatal("premature completion")
+					}
+				})
+			output := map[string]any{"chunks": []map[string]any{{"text": "x", "q_2_vec": []float64{1, 2}}}, indexdoc.EmbeddingTokenConsumptionKey: 17}
+			err := svc.processOutput(ctx, time.Now(), output)
+			if stage == "cancel" {
+				failed = context.Canceled
+			}
+			if !errors.Is(err, failed) || counter.callCount != 1 || indexed != (stage != "count") {
+				t.Fatalf("stage %s: err=%v indexed=%v counts=%d", stage, err, indexed, counter.callCount)
+			}
+		})
+	}
+}
+
+func TestInsertChunksBoundariesAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		bulk, total int
+		batches     []int
+		cancelAt    int
+	}{
+		{"defaults", 0, 65, []int{32, 32, 1}, 0},
+		{"negative default", -3, 64, []int{32, 32}, 0},
+		{"explicit", 20, 65, []int{20, 20, 20, 5}, 0},
+		{"single", 100, 1, []int{1}, 0},
+		{"empty", 0, 0, []int{0}, 0},
+		{"cancel between", 0, 65, []int{32}, 1},
+		{"cancel last", 0, 33, []int{32, 1}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			chunks := make([]map[string]any, tc.total)
+			for i := range chunks {
+				chunks[i] = map[string]any{"position": i}
+				if i%2 == 0 {
+					chunks[i]["available_int"] = 0
+				}
+			}
+			var batches []int
+			seen, updates := 0, 0
+			var previous float64
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, tc.bulk).
+				WithInsertChunksFunc(func(call context.Context, batch []map[string]any, base, dataset string) ([]string, error) {
+					if call != ctx || base != "multirag_tenant-1" || dataset != "kb-1" {
+						t.Fatal("scope or cancellation context changed")
+					}
+					batches = append(batches, len(batch))
+					for _, row := range batch {
+						if row["position"] != seen || row["kb_id"] != dataset || row["available_int"] != seen%2 {
+							t.Fatalf("invalid chunk %d: %+v", seen, row)
+						}
+						seen++
+					}
+					return nil, nil
+				}).WithProgressFunc(func(progress float64, msg string) {
+				updates++
+				if progress <= previous || progress >= 1 || msg != "" || updates != len(batches) {
+					t.Fatalf("indexing progress %f after %f, batch %v message %q", progress, previous, batches, msg)
+				}
+				previous = progress
+				if updates == tc.cancelAt {
+					cancel()
+				}
+			})
+			err := svc.insertChunks(ctx, chunks)
+			if tc.cancelAt > 0 && !errors.Is(err, context.Canceled) || tc.cancelAt == 0 && err != nil {
+				t.Fatalf("unexpected cancellation result %v", err)
+			}
+			if !reflect.DeepEqual(batches, tc.batches) || tc.total > 0 && updates != len(tc.batches) || tc.total == 0 && updates != 0 {
+				t.Fatalf("batches=%v, updates=%d", batches, updates)
+			}
+		})
+	}
+}
+
+func TestInsertChunksRefreshBeforeCompensation(t *testing.T) {
+	rejected := errors.New("shard rejected")
+	refreshFailed := errors.New("refresh failed")
+	cleanupFailed := errors.New("cleanup failed")
+	for _, tc := range []struct {
+		name                         string
+		failBatch                    bool
+		failedIDs                    bool
+		cancelBatch                  bool
+		failRefresh                  bool
+		failCleanup                  bool
+		wantErr                      error
+		batches, progress, refreshes int
+	}{
+		{name: "success", batches: 3, progress: 3, refreshes: 1},
+		{name: "partially applied", failBatch: true, wantErr: rejected, batches: 2, progress: 1, refreshes: 1},
+		{name: "item rejection", failedIDs: true, batches: 2, progress: 1, refreshes: 1},
+		{name: "cancelled", cancelBatch: true, wantErr: context.Canceled, batches: 1, refreshes: 1},
+		{name: "refresh rejected", failRefresh: true, wantErr: refreshFailed, batches: 3, progress: 3, refreshes: 2},
+		{name: "both failures", failBatch: true, failCleanup: true, wantErr: rejected, batches: 2, progress: 1, refreshes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			writes, progress, refreshes := 0, 0, 0
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, 0)
+			svc.WithProgressFunc(func(value float64, _ string) {
+				progress++
+				if value <= indexingStart || value > indexingEnd {
+					t.Errorf("premature completion %f", value)
+				}
+			})
+			svc.indexWriter = func() (chunkIndexWriter, error) {
+				return chunkIndexWriter{
+					insert: func(call context.Context, rows []map[string]any, base, dataset string) ([]string, error) {
+						if call != ctx || refreshes != 0 {
+							t.Fatal("wrong context or write after refresh")
+						}
+						writes++
+						if tc.cancelBatch {
+							cancel()
+						}
+						if writes == 2 && tc.failBatch {
+							return []string{"failed"}, rejected
+						}
+						if writes == 2 && tc.failedIDs {
+							return []string{"failed"}, nil
+						}
+						return nil, nil
+					},
+					refresh: func(call context.Context, base string) error {
+						refreshes++
+						if writes != tc.batches || base != "multirag_tenant-1" || call.Err() != nil {
+							t.Fatalf("invalid refresh %d %s %v", writes, base, call.Err())
+						}
+						if call == ctx {
+							if tc.failRefresh {
+								return refreshFailed
+							}
+							if tc.failBatch || tc.failedIDs {
+								t.Fatal("cleanup refresh used request context")
+							}
+						} else {
+							if _, ok := call.Deadline(); !ok {
+								t.Fatal("unbounded cleanup refresh")
+							}
+							if tc.failCleanup {
+								return cleanupFailed
+							}
+						}
+						return nil
+					},
+				}, nil
+			}
+			chunks := make([]map[string]any, 65)
+			for i := range chunks {
+				chunks[i] = map[string]any{}
+			}
+			err := svc.insertChunks(ctx, chunks)
+			if tc.failedIDs {
+				if err == nil || !strings.Contains(err.Error(), "failed to index 1 chunks") {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v want %v", err, tc.wantErr)
+			}
+			if tc.failCleanup && !errors.Is(err, cleanupFailed) {
+				t.Error("cleanup failure lost", err)
+			}
+			if writes != tc.batches || progress != tc.progress || refreshes != tc.refreshes {
+				t.Fatalf("calls writes=%d progress=%d refresh=%d", writes, progress, refreshes)
+			}
+		})
 	}
 }

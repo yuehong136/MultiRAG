@@ -52,13 +52,13 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 		projectRoot = "."
 	}
 	t.Chdir(projectRoot)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private config load failed")
 	}
-	if db := server.GetConfig().Database; db.Database != "multirag_afterd7_a_20261024" || db.Host != "127.0.0.1" {
+	if db := server.GetConfig().Database(); db.Database != "multirag_afterd7_a_20261024" || db.Host != "127.0.0.1" {
 		t.Fatal("unowned database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -69,7 +69,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pool.Close() })
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 		}
 		t.Log("owned PostgreSQL cleanup independently read back zero rows in five tables")
 	})
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned after-d7 provider acceptance")

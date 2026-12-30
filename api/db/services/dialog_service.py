@@ -21,17 +21,21 @@ from api.db import UserTenantRole
 from api.db.db_models import CompilationRow, Dialog, Document, Knowledgebase, Tenant, UserTenant
 from api.db.joint_services.tenant_model_service import detached_bundle, get_model_config_by_id, get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
 from api.db.services.common_service import CommonService
+from api.db.services.dataset_structure_service import DOMAIN as STRUCTURE_DOMAIN
+from api.db.services.dataset_structure_service import research_graphs
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.langfuse_service import TenantLangfuseService
-from api.db.services.llm_service import LLMBundle, bundle_trace_scope, llm_bundle_scope
+from api.db.services.llm_service import LLMBundle, bound_chat_output, bundle_trace_scope, llm_bundle_scope
 from api.db.services.tenant_llm_service import start_langfuse_observation
 from api.identity.run_context import RunContext
 from api.utils.dataset_search import normalize_search_mode, saved_search_mode, validate_search_config
 from api.utils.reference_metadata import enrich_reference_metadata, enrich_reference_metadata_async, reference_dataset_id, resolve_reference_metadata_preferences
+from api.utils.search_generation import search_generation
 from common import settings
 from common.constants import LLMType, ParserType, StatusEnum
+from common.doc_store.retrieval_sql import scoped_select, source_select
 from common.metadata_utils import apply_meta_data_filter
 from common.string_utils import remove_redundant_spaces
 from common.text_utils import normalize_arabic_digits
@@ -88,9 +92,14 @@ def _normalize_internet_flag(value: object) -> bool | None:
     return None
 
 
+def _web_search_key(prompt_config: Mapping[str, object]) -> str:
+    key = prompt_config.get("tavily_api_key")
+    return key.strip() if isinstance(key, str) else ""
+
+
 def _should_use_web_search(prompt_config: Mapping[str, object], internet: object = None) -> bool:
     """Require both configured Tavily access and an explicit request opt-in."""
-    if not prompt_config.get("tavily_api_key"):
+    if not _web_search_key(prompt_config):
         return False
     return _normalize_internet_flag(internet) is True
 
@@ -160,32 +169,43 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
     }
     if set(bindings) != set(dialog.kb_ids):
         raise PermissionError("Chat dataset unavailable")
-    if depth < 3:
+    if not depth:
         return bindings
     # Only committed publications may guide the research tools. The worker's
     # staging index is never a source. Raw rows do not enter an LLM prompt.
     live = select(Document.id).where(Document.kb_id == CompilationRow.kb_id, Document.status == "1")
+    products = (CompilationRow.domain == "structure") & CompilationRow.doc_id.in_(live)
+    if depth < 3:
+        # Direct search cannot dispatch navigation or graph tools. It only
+        # uses these published products to recover original source chunks.
+        products &= CompilationRow.kind.in_(("hypergraph", "knowledge_graph", "mind_map", "timeline", "tree", "page_index", "artifact_page", "essence"))
+    else:
+        products |= (CompilationRow.domain == "structure") & (CompilationRow.kind == "dataset_nav") & (CompilationRow.doc_id == CompilationRow.kb_id)
+        products |= (CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph") & CompilationRow.doc_id.in_(live)
+        products |= (CompilationRow.domain == STRUCTURE_DOMAIN) & (CompilationRow.kind == "knowledge_graph") & (CompilationRow.doc_id == CompilationRow.kb_id)
     rows = db.execute(
-        select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload, CompilationRow.id)
+        select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload, CompilationRow.id, CompilationRow.domain)
         .where(
             tuple_(CompilationRow.kb_id, CompilationRow.tenant_id).in_([(key, value[0]) for key, value in bindings.items()]),
-            ((CompilationRow.domain == "artifact") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD))
-            | ((CompilationRow.domain == "structure") & (CompilationRow.kind == "dataset_nav") & (CompilationRow.doc_id == CompilationRow.kb_id))
-            | (((CompilationRow.domain == "structure") | ((CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph"))) & CompilationRow.doc_id.in_(live)),
+            ((CompilationRow.domain == "wiki") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD)) | products,
         )
         .order_by(CompilationRow.kb_id, CompilationRow.kind, CompilationRow.id)
         .limit(2048)
     )
+    aggregates: dict[str, list[dict[str, Any]]] = {}
     # Cluster manifests are keyed by dataset rather than by a document.
     # Require all their members to be live in that same dataset. The source
     # retrieval checks document status and membership again after routing.
     clusters: list[tuple[str, list[str], dict[str, Any]]] = []
-    for kb, doc, kind, payload, row_id in rows.tuples():
-        if payload.get("kb_id", kb) != kb or payload.get("compile_kwd") != kind or (kind != WIKI_PAGE_COMPILE_KWD and payload.get("doc_id") != doc):
+    for kb, doc, kind, payload, row_id, domain in rows.tuples():
+        if payload.get("id") != row_id or payload.get("tenant_id", bindings[kb][0]) != bindings[kb][0] or payload.get("kb_id", kb) != kb:
+            raise PermissionError("Invalid compiled row scope")
+        if domain == STRUCTURE_DOMAIN:
+            aggregates.setdefault(kb, []).append(payload)
+            continue
+        if payload.get("compile_kwd") != kind or (kind != WIKI_PAGE_COMPILE_KWD and payload.get("doc_id") != doc):
             raise PermissionError("Invalid compiled document scope")
         if kind == "dataset_nav":
-            if payload.get("id") != row_id or payload.get("tenant_id", bindings[kb][0]) != bindings[kb][0]:
-                raise PermissionError("Invalid dataset navigation scope")
             if doc == kb:
                 members = payload.get("doc_ids_kwd")
                 if isinstance(members, str):
@@ -194,6 +214,8 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
                     clusters.append((kb, members, payload))
                 continue
         bindings[kb][1].append(payload)
+    for kb, records in aggregates.items():
+        bindings[kb][1].extend(research_graphs(db, db.get_one(Knowledgebase, kb), records))
     required = {(kb, doc) for kb, members, _ in clusters for doc in members}
     live_docs: set[tuple[str, str]] = set()
     for batch in batched(required, 1024):
@@ -203,6 +225,22 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
         if all((kb, doc) in live_docs for doc in members):
             bindings[kb][1].append(payload)
     return bindings
+
+
+def _document_scope(options: dict[str, Any], last_message: dict[str, Any]) -> list[str] | None:
+    """Use the intersection when both the caller and the current turn select documents."""
+    selection: list[str] | None = None
+    for source in (options, last_message):
+        if "doc_ids" not in source:
+            continue
+        raw = source["doc_ids"]
+        if isinstance(raw, str):
+            raw = raw.split(",")
+        if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+            raise ValueError("Invalid document selection")
+        values = dict.fromkeys(item for item in raw if item)
+        selection = list(values) if selection is None else [doc for doc in selection if doc in values]
+    return selection
 
 
 def _research_tools(
@@ -248,20 +286,24 @@ def _research_tools(
         else None
     )
     tables = [kb for kb in kbs if (getattr(kb, "parser_config", None) or {}).get("field_map")]
-    sql = None
-    if field_map and tables and not dialog.meta_data_filter and not filter_exp and attachments is None:
-        sql = partial(
-            use_sql,
+
+    async def research_sql(question: str, *, doc_ids: list[str] | None) -> dict[str, Any] | None:
+        return await use_sql(
+            question,
             field_map=field_map,
             tenant_id=[kb.tenant_id for kb in tables],
             kb_names=[kb.name for kb in tables],
-            chat_mdl=chat_mdl,
+            chat_mdl=reasoner.chat_mdl,
             kb_ids=[kb.id for kb in tables],
+            doc_ids=doc_ids,
             research=True,
         )
-    return RAGTools(
+
+    sql = research_sql if field_map and tables and not filter_exp else None
+    reasoner = RAGTools(
         chat_mdl, dialog.prompt_config, lookup, reader_id=dialog.tenant_id, internet_enabled=use_web_search, messages=messages, sql=sql, compilation={key: value[1] for key, value in sources.items()}
     )
+    return reasoner
 
 
 def _research_knowledge(kbinfos: dict[str, Any], max_tokens: int) -> list[str]:
@@ -951,7 +993,7 @@ def chat(
     logging.debug(
         "web_search kb=%s tavily=%s internet=%r enabled=%s",
         bool(dialog.kb_ids),
-        bool(dialog.prompt_config.get("tavily_api_key")),
+        bool(_web_search_key(dialog.prompt_config)),
         kwargs.get("internet"),
         use_web_search,
     )
@@ -1000,12 +1042,8 @@ def chat(
     retriever = settings.retriever
     questions = [m["content"] for m in messages if m["role"] == "user"][-3:]
     filter_exp = kwargs["filter_condition"] if "filter_condition" in kwargs else ""
-    attachments = None
-    if "doc_ids" in kwargs:
-        attachments = [doc_id for doc_id in kwargs["doc_ids"].split(",") if doc_id]
+    attachments = _document_scope(kwargs, messages[-1])
     attachments_ = ""
-    if "doc_ids" in messages[-1]:
-        attachments = [doc_id for doc_id in messages[-1]["doc_ids"] if doc_id]
     image_attachments: list[str] = []
     image_files: list[bytes] = []
     if "files" in messages[-1]:
@@ -1018,11 +1056,21 @@ def chat(
     prompt_config = deepcopy(dialog.prompt_config)
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = KnowledgebaseService.get_field_map(db, dialog.kb_ids)
-    # SQL, TOC and graph retrieval cannot constrain their results to selected documents.
-    scoped_documents = attachments is not None
-    if field_map and not depth and not scoped_documents:
+    if dialog.meta_data_filter:
+
+        async def load_metadata() -> dict[str, Any]:
+            return DocMetadataService.get_flatted_meta_by_kbs(db, dialog.kb_ids)
+
+        async def filter_metadata(conditions: list[dict[str, Any]], logic: str) -> list[str] | None:
+            return DocMetadataService.filter_doc_ids_by_meta_pushdown(db, dialog.kb_ids, conditions, logic)
+
+        attachments = asyncio.run(apply_meta_data_filter(dialog.meta_data_filter, None, questions[-1], chat_mdl, attachments, metas_loader=load_metadata, metadata_filterer=filter_metadata))
+
+    # TOC and graph retrieval have no document predicate.
+    scoped_documents = attachments is not None or bool(filter_exp)
+    if field_map and not depth and not filter_exp and attachments not in ([], ["-999"]):
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
-        ans = asyncio.run(use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids))
+        ans = asyncio.run(use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True) and kwargs.get("quote", True), dialog.kb_ids, doc_ids=attachments))
         if ans:
             enrich_reference_metadata(db, ans.get("reference", {}).get("chunks", []), metadata_preferences)
             ans["final"] = True
@@ -1059,16 +1107,6 @@ def chat(
 
     if prompt_config.get("cross_languages"):
         questions = [asyncio.run(trace_query(cross_languages(dialog.tenant_id, dialog.llm_id, questions[0], prompt_config["cross_languages"])))]
-
-    if dialog.meta_data_filter:
-
-        async def load_metadata() -> dict[str, Any]:
-            return DocMetadataService.get_flatted_meta_by_kbs(db, dialog.kb_ids)
-
-        async def filter_metadata(conditions: list[dict[str, Any]], logic: str) -> list[str] | None:
-            return DocMetadataService.filter_doc_ids_by_meta_pushdown(db, dialog.kb_ids, conditions, logic)
-
-        attachments = asyncio.run(apply_meta_data_filter(dialog.meta_data_filter, None, questions[-1], chat_mdl, attachments, metas_loader=load_metadata, metadata_filterer=filter_metadata))
 
     if prompt_config.get("keyword", False):
         questions[-1] = questions[-1] + "," + asyncio.run(keyword_extraction(chat_mdl, questions[-1]))
@@ -1127,7 +1165,7 @@ def chat(
                         kbinfos["chunks"] = cks
                 kbinfos["chunks"] = retriever.retrieval_by_children(kbinfos["chunks"], tenant_ids)
             if use_web_search:
-                tav = Tavily(prompt_config["tavily_api_key"])
+                tav = Tavily(_web_search_key(prompt_config))
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
@@ -1189,8 +1227,7 @@ def chat(
     prompt = msg[0]["content"]
 
     # 调整生成配置中的最大token数
-    if "max_tokens" in gen_conf:
-        gen_conf["max_tokens"] = min(gen_conf["max_tokens"], max_tokens - used_token_count)
+    gen_conf = bound_chat_output(gen_conf, llm_model_config, max_tokens - used_token_count)
 
     def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal embd_mdl, prompt_config, knowledges, kwargs, kbinfos, prompt, retrieval_ts, questions, langfuse_generation
@@ -1371,7 +1408,7 @@ async def async_chat(
     logging.debug(
         "web_search kb=%s tavily=%s internet=%r enabled=%s",
         bool(dialog.kb_ids),
-        bool(dialog.prompt_config.get("tavily_api_key")),
+        bool(_web_search_key(dialog.prompt_config)),
         kwargs.get("internet"),
         use_web_search,
     )
@@ -1423,12 +1460,8 @@ async def async_chat(
     retriever = settings.retriever
     questions = [m["content"] for m in messages if m["role"] == "user"][-3:]
     filter_exp = kwargs["filter_condition"] if "filter_condition" in kwargs else ""
-    attachments = None
-    if "doc_ids" in kwargs:
-        attachments = [doc_id for doc_id in kwargs["doc_ids"].split(",") if doc_id]
+    attachments = _document_scope(kwargs, messages[-1])
     attachments_ = ""
-    if "doc_ids" in messages[-1]:
-        attachments = [doc_id for doc_id in messages[-1]["doc_ids"] if doc_id]
     image_attachments: list[str] = []
     image_files: list[bytes] = []
     if "files" in messages[-1]:
@@ -1442,11 +1475,26 @@ async def async_chat(
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = await db.run_sync(lambda s: KnowledgebaseService.get_field_map(s, dialog.kb_ids))  # TODO(async-phase4)
     logging.debug(f"field_map retrieved: {field_map}")
-    # SQL, TOC and graph retrieval cannot constrain their results to selected documents.
-    scoped_documents = attachments is not None
-    if field_map and not depth and not scoped_documents:
+    if dialog.meta_data_filter:
+
+        async def load_metadata() -> dict[str, Any]:
+            return await db.run_sync(lambda s: DocMetadataService.get_flatted_meta_by_kbs(s, dialog.kb_ids))  # TODO(async-phase4)
+
+        attachments = await apply_meta_data_filter(
+            dialog.meta_data_filter,
+            None,
+            questions[-1],
+            chat_mdl,
+            attachments,
+            metas_loader=load_metadata,
+            metadata_filterer=lambda conditions, logic: DocMetadataService.filter_doc_ids_by_meta_pushdown_async(db, dialog.kb_ids, conditions, logic),
+        )
+
+    # TOC and graph retrieval have no document predicate.
+    scoped_documents = attachments is not None or bool(filter_exp)
+    if field_map and not depth and not filter_exp and attachments not in ([], ["-999"]):
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
-        ans = await use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids)
+        ans = await use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True) and kwargs.get("quote", True), dialog.kb_ids, doc_ids=attachments)
         # For aggregate queries (COUNT, SUM, etc.), chunks may be empty but answer is still valid
         if ans and (ans.get("reference", {}).get("chunks") or ans.get("answer")):
             await enrich_reference_metadata_async(db, ans.get("reference", {}).get("chunks", []), metadata_preferences)
@@ -1483,21 +1531,6 @@ async def async_chat(
 
     if prompt_config.get("cross_languages"):
         questions = [await trace_query(cross_languages(dialog.tenant_id, dialog.llm_id, questions[0], prompt_config["cross_languages"]))]
-
-    if dialog.meta_data_filter:
-
-        async def load_metadata() -> dict[str, Any]:
-            return await db.run_sync(lambda s: DocMetadataService.get_flatted_meta_by_kbs(s, dialog.kb_ids))  # TODO(async-phase4)
-
-        attachments = await apply_meta_data_filter(
-            dialog.meta_data_filter,
-            None,
-            questions[-1],
-            chat_mdl,
-            attachments,
-            metas_loader=load_metadata,
-            metadata_filterer=lambda conditions, logic: DocMetadataService.filter_doc_ids_by_meta_pushdown_async(db, dialog.kb_ids, conditions, logic),
-        )
 
     if prompt_config.get("keyword", False):
         questions[-1] = questions[-1] + "," + await keyword_extraction(chat_mdl, questions[-1])
@@ -1551,7 +1584,7 @@ async def async_chat(
                         kbinfos["chunks"] = cks
                 kbinfos["chunks"] = retriever.retrieval_by_children(kbinfos["chunks"], tenant_ids)
             if use_web_search:
-                tav = Tavily(prompt_config["tavily_api_key"])
+                tav = Tavily(_web_search_key(prompt_config))
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
@@ -1617,8 +1650,7 @@ async def async_chat(
     assert len(msg) >= 2, f"message_fit_in has bug: {msg}"
     prompt = msg[0]["content"]
 
-    if "max_tokens" in gen_conf:
-        gen_conf["max_tokens"] = min(gen_conf["max_tokens"], max_tokens - used_token_count)
+    gen_conf = bound_chat_output(gen_conf, llm_model_config, max_tokens - used_token_count)
 
     async def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal embd_mdl, prompt_config, knowledges, kwargs, kbinfos, prompt, retrieval_ts, questions, langfuse_generation
@@ -1788,7 +1820,16 @@ def _sql_reference_chunk(columns: list[dict[str, Any]], row: list[Any], kb_ids: 
 
 
 async def use_sql(
-    question: str, field_map: dict[str, str], tenant_id: str | list[str], kb_names: list[str], chat_mdl: Any, quota: bool = True, kb_ids: list[str] | None = None, *, research: bool = False
+    question: str,
+    field_map: dict[str, str],
+    tenant_id: str | list[str],
+    kb_names: list[str],
+    chat_mdl: Any,
+    quote: bool = True,
+    kb_ids: list[str] | None = None,
+    *,
+    doc_ids: list[str] | str | None = None,
+    research: bool = False,
 ) -> dict[str, Any] | None:
     # Snapshot and validate the entire scope before prompts, SQL interpolation or
     # model calls. Keep the stored ID representation (including compact hex).
@@ -1800,21 +1841,34 @@ async def use_sql(
             except (ValueError, AttributeError, TypeError):
                 raise ValueError("Invalid kb_id format: expected a UUID string") from None
 
-    logging.debug(f"use_sql: Question: {question}")
+    if isinstance(doc_ids, str):
+        doc_ids = [item for item in doc_ids.split(",") if item]
+    if doc_ids is not None:
+        doc_ids = list(dict.fromkeys(doc_ids))
+        if not doc_ids or "-999" in doc_ids:
+            return None
+        for doc_id in doc_ids:
+            try:
+                UUID(doc_id)
+            except (ValueError, AttributeError, TypeError):
+                raise ValueError("Invalid doc_id format: expected a UUID string") from None
 
     doc_engine = settings.DOC_ENGINE.lower()
-
-    # Construct the full table name
     base_table = index_name(tenant_id, kb_names)
-    # Milvus SQL accepts one physical collection, not the Python repr of a list.
-    if doc_engine == "milvus" and isinstance(base_table, list) and len(base_table) == 1:
-        base_table = base_table[0]
-    if doc_engine == "infinity" and kb_ids and len(kb_ids) == 1:
-        table_name = f"{base_table}_{kb_ids[0]}"
-        logging.debug(f"use_sql: Using Infinity table name: {table_name}")
+    if isinstance(base_table, list):
+        # A single SQL answer must never silently select one of multiple physical stores.
+        names = list(dict.fromkeys(base_table))
+        if len(names) != 1:
+            return None
+        table_name = names[0]
     else:
         table_name = base_table
-        logging.debug(f"use_sql: Using table name: {table_name}")
+    if doc_engine == "infinity":
+        if len(kb_ids or []) != 1:
+            return None
+        table_name = f"{table_name}_{kb_ids[0]}"
+    if doc_engine == "serenedb" and not kb_ids:
+        return None
 
     expected_doc_name_column = "docnm" if doc_engine == "infinity" else "docnm_kwd"
 
@@ -1822,11 +1876,10 @@ async def use_sql(
         normalized_names = {str(col.get("name", "")).lower() for col in columns}
         return "doc_id" in normalized_names and bool({"docnm_kwd", "docnm"} & normalized_names) and (len(kb_ids or []) <= 1 or bool({"kb_id", "kb_id_kwd"} & normalized_names))
 
-    def is_aggregate_sql(sql_text):
+    def is_aggregate_sql(sql_text: str) -> bool:
         return bool(re.search(r"(count|sum|avg|max|min|distinct)\s*\(", (sql_text or "").lower()))
 
-    def normalize_sql(sql):
-        logging.debug(f"use_sql: Raw SQL from LLM: {sql[:500]!r}")
+    def normalize_sql(sql: str) -> str:
         # Remove think blocks if present (format: </think>...)
         sql = re.sub(r"</think>\n.*?\n\s*", "", sql, flags=re.DOTALL)
         sql = re.sub(r"思考\n.*?\n", "", sql, flags=re.DOTALL)
@@ -1836,26 +1889,10 @@ async def use_sql(
         # Remove trailing semicolon that ES SQL parser doesn't like
         return sql.rstrip().rstrip(";").strip()
 
-    def add_kb_filter(sql):
-        # Add kb_id filter for non-Infinity engines (Infinity already has it in table name)
-        if doc_engine == "infinity" or not kb_ids:
-            return sql
-
-        # Build kb_filter: single KB or multiple KBs with OR
-        if len(kb_ids) == 1:
-            kb_filter = f"kb_id = '{kb_ids[0]}'"
-        else:
-            kb_filter = "(" + " OR ".join([f"kb_id = '{kb_id}'" for kb_id in kb_ids]) + ")"
-
-        if "where " not in sql.lower():
-            o = sql.lower().split("order by")
-            if len(o) > 1:
-                sql = o[0] + f" WHERE {kb_filter}  order by " + o[1]
-            else:
-                sql += f" WHERE {kb_filter}"
-        elif "kb_id =" not in sql.lower() and "kb_id=" not in sql.lower():
-            sql = re.sub(r"\bwhere\b ", f"where {kb_filter} and ", sql, flags=re.IGNORECASE)
-        return sql
+    def retrieve_table(query: str) -> dict[str, Any] | None:
+        if doc_engine == "serenedb":
+            return settings.retriever.sql_retrieval(query, format="json", table_name=table_name, kb_ids=kb_ids)
+        return settings.retriever.sql_retrieval(query, format="json")
 
     def is_row_count_question(q: str) -> bool:
         q = (q or "").lower()
@@ -1865,9 +1902,16 @@ async def use_sql(
 
     # Engine-specific SQL prompts and user_prompt
     json_field_names = list(field_map.keys())
-    uses_chunk_data = doc_engine in ("infinity", "milvus", "oceanbase")
+    uses_chunk_data = doc_engine in ("infinity", "milvus", "oceanbase", "serenedb")
 
-    if doc_engine == "infinity":
+    if doc_engine == "serenedb":
+        row_count_override = f"SELECT COUNT(*) AS rows FROM {table_name}" if is_row_count_question(question) else None
+        sys_prompt = """Write one read-only SELECT on the supplied SereneDB table.
+Extract JSON with json_extract_string(chunk_data, 'FieldName') using a literal key without a $. prefix.
+Use CAST(json_extract_string(chunk_data, 'FieldName') AS INTEGER) for numeric comparisons.
+Include doc_id and docnm_kwd for data rows, and alias each extracted field. Return SQL only."""
+        user_prompt = f"Table: {table_name}\nJSON fields (exact case): {', '.join(json_field_names)}\nQuestion: {question}"
+    elif doc_engine == "infinity":
         row_count_override = f"SELECT COUNT(*) AS rows FROM {table_name}" if is_row_count_question(question) else None
         sys_prompt = """You are a Database Administrator. Write SQL for a table with JSON 'chunk_data' column.
 
@@ -1969,7 +2013,7 @@ Write SQL using exact field names above. Include doc_id, docnm_kwd for data quer
     if len(kb_ids or []) > 1:
         sys_prompt += "\nFor non-aggregate queries, include kb_id in SELECT to identify each source dataset."
 
-    async def get_table(custom_user_prompt=None):
+    async def get_table(custom_user_prompt: str | None = None) -> tuple[dict[str, Any] | None, str]:
         nonlocal sys_prompt, user_prompt, question, tried_times, row_count_override
         if row_count_override and custom_user_prompt is None:
             sql = row_count_override
@@ -1977,20 +2021,19 @@ Write SQL using exact field names above. Include doc_id, docnm_kwd for data quer
             prompt = custom_user_prompt if custom_user_prompt is not None else user_prompt
             sql = await chat_mdl.async_chat(sys_prompt, [{"role": "user", "content": prompt}], {"temperature": 0.06}, **({"allow_tools": False} if research else {}))
         sql = normalize_sql(sql)
-        sql = add_kb_filter(sql)
-
-        logging.debug(f"{question} get SQL(refined): {sql}")
+        sql = scoped_select(sql, table_name, [] if doc_engine == "infinity" else kb_ids or [], doc_ids, milvus=doc_engine == "milvus")
         tried_times += 1
-        logging.debug(f"use_sql: Executing SQL retrieval (attempt {tried_times})")
-        tbl = settings.retriever.sql_retrieval(sql, format="json")
+        tbl = retrieve_table(sql)
         if tbl is None:
             logging.debug("use_sql: SQL retrieval failed (returned None)")
             return None, sql
         logging.debug("use_sql: SQL execution succeeded and returned %d rows", len(tbl.get("rows", [])))
         return tbl, sql
 
-    async def repair_table_for_missing_source_columns(previous_sql):
-        if doc_engine in ("infinity", "oceanbase"):
+    async def repair_table_for_missing_source_columns(previous_sql: str) -> tuple[dict[str, Any] | None, str]:
+        if doc_engine == "serenedb":
+            repair_prompt = f"{user_prompt}\nPrevious SQL: {previous_sql}\nInclude doc_id and docnm_kwd. Keep the JSON keys unchanged."
+        elif doc_engine in ("infinity", "oceanbase"):
             json_field_names = list(field_map.keys())
             repair_prompt = """Table name: {};
 JSON fields available in 'chunk_data' column (use exact names):
@@ -2036,12 +2079,14 @@ Return ONLY SQL.""".format(table_name, "\n".join([f"  - {k} ({v})" for k, v in f
 
     try:
         tbl, sql = await get_table()
-        logging.debug(f"use_sql: Initial SQL execution SUCCESS. SQL: {sql}")
+        logging.debug("use_sql: Initial SQL execution SUCCESS")
     except Exception as e:
-        logging.warning(f"use_sql: Initial SQL execution FAILED with error: {e}")
+        logging.warning("use_sql: initial SQL execution failed (%s)", type(e).__name__)
         # Build engine-specific retry prompt
         if uses_chunk_data:
-            if doc_engine in ("infinity", "oceanbase"):
+            if doc_engine == "serenedb":
+                syntax_hint = "json_extract_string(chunk_data, 'field_name')"
+            elif doc_engine in ("infinity", "oceanbase"):
                 syntax_hint = "json_extract_string(chunk_data, '$.field_name')"
             else:
                 syntax_hint = 'chunk_data["field_name"]'
@@ -2075,7 +2120,7 @@ Please correct the error and write SQL again using the exact field names above, 
 """.format(table_name, "\n".join([f"{k} ({v})" for k, v in field_map.items()]), question, e)
         try:
             tbl, sql = await get_table()
-            logging.debug(f"use_sql: Retry SQL execution SUCCESS. SQL: {sql}")
+            logging.debug("use_sql: Retry SQL execution SUCCESS")
         except Exception:
             logging.error("use_sql: Retry SQL execution also FAILED, returning None")
             return
@@ -2084,15 +2129,15 @@ Please correct the error and write SQL again using the exact field names above, 
         logging.warning("use_sql: No valid rows returned, returning None")
         return None
 
-    if not is_aggregate_sql(sql) and not has_source_columns(tbl.get("columns", [])):
-        logging.warning(f"use_sql: Non-aggregate SQL missing required source columns; retrying once. SQL: {sql}")
+    if quote and not is_aggregate_sql(sql) and not has_source_columns(tbl.get("columns", [])):
+        logging.warning("use_sql: requesting missing source columns")
         try:
             repaired_tbl, repaired_sql = await repair_table_for_missing_source_columns(sql)
             if repaired_tbl and len(repaired_tbl.get("rows", [])) > 0 and has_source_columns(repaired_tbl.get("columns", [])):
                 tbl, sql = repaired_tbl, repaired_sql
-                logging.info(f"use_sql: Source-column SQL repair succeeded. SQL: {sql}")
+                logging.info("use_sql: source-column repair succeeded")
             else:
-                logging.warning(f"use_sql: Source-column SQL repair did not provide required columns. Repaired SQL: {repaired_sql}")
+                logging.warning("use_sql: repair did not provide all source columns")
         except Exception as e:
             logging.warning(f"use_sql: Source-column SQL repair failed, returning best-effort answer. Error: {e}")
 
@@ -2133,9 +2178,9 @@ Please correct the error and write SQL again using the exact field names above, 
         result = re.sub(r"(/.*|（[^（）]+）)", "", result)
         return result
 
-    # Compose Markdown table header
-    columns = "|" + "|".join([map_column_name(tbl["columns"][i]["name"]) for i in column_idx]) + ("|Source|" if docid_idx and doc_name_idx else "|")
-    line = "|" + "|".join(["------" for _ in range(len(column_idx))]) + ("|------|" if docid_idx and doc_name_idx else "|")
+    show_source = bool(quote and docid_idx and doc_name_idx)
+    columns = "|" + "|".join([map_column_name(tbl["columns"][i]["name"]) for i in column_idx]) + ("|Source|" if show_source else "|")
+    line = "|" + "|".join(["------" for _ in range(len(column_idx))]) + ("|------|" if show_source else "|")
 
     # Build rows using dict-based access (robust against column order)
     rows = []
@@ -2146,7 +2191,7 @@ Please correct the error and write SQL again using the exact field names above, 
             col_name = tbl["columns"][col_idx]["name"]
             value = row_dict.get(col_name, " ")
             row_values.append(remove_redundant_spaces(str(value)).replace("None", " "))
-        if docid_idx and doc_name_idx:
+        if show_source:
             row_values.append(f" ##{row_idx}$$")
         row_str = "|" + "|".join(row_values) + "|"
         if re.sub(r"[ |]+", "", row_str):
@@ -2154,38 +2199,33 @@ Please correct the error and write SQL again using the exact field names above, 
     rows = "\n".join(rows)
     rows = re.sub(r"T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+Z)?\|", "|", rows)
 
+    if not quote:
+        return {"answer": "\n".join([columns, line, rows]), "reference": {"chunks": [], "doc_aggs": []}, "prompt": sys_prompt}
+
     if not docid_idx or not doc_name_idx:
-        logging.warning(f"use_sql: SQL missing doc_id or docnm field. docid_idx={docid_idx}, doc_name_idx={doc_name_idx}. SQL: {sql}")
+        logging.debug("use_sql: source columns unavailable")
         # For aggregate queries, fetch doc_id/docnm separately to provide source chunks
         if is_aggregate_sql(sql):
             answer = "\n".join([columns, line, rows])
-            where_match = re.search(r"\bwhere\b(.+?)(?:\bgroup by\b|\border by\b|\blimit\b|$)", sql, re.IGNORECASE)
-            if where_match:
-                where_clause = where_match.group(1).strip()
-                docnm_field = "docnm" if doc_engine == "infinity" else "docnm_kwd"
-                kb_column = ", kb_id" if len(kb_ids or []) != 1 else ""
-                chunks_sql = f"select doc_id, {docnm_field}{kb_column} from {table_name} where {where_clause}"
-                if "limit" not in chunks_sql.lower():
-                    chunks_sql += " limit 20"
-                logging.debug(f"use_sql: Fetching chunks with SQL: {chunks_sql}")
-                try:
-                    chunks_tbl = settings.retriever.sql_retrieval(chunks_sql, format="json")
-                    if chunks_tbl and chunks_tbl.get("rows") and len(chunks_tbl["rows"]) > 0:
-                        chunks_did_idx = next((i for i, c in enumerate(chunks_tbl["columns"]) if c["name"].lower() == "doc_id"), None)
-                        chunks_dn_idx = next((i for i, c in enumerate(chunks_tbl["columns"]) if c["name"].lower() in ["docnm_kwd", "docnm"]), None)
-                        if chunks_did_idx is not None and chunks_dn_idx is not None:
-                            chunks = [_sql_reference_chunk(chunks_tbl["columns"], r, kb_ids) for r in chunks_tbl["rows"]]
-                            doc_aggs = {}
-                            for r in chunks_tbl["rows"]:
-                                did, dn = r[chunks_did_idx], r[chunks_dn_idx]
-                                if did not in doc_aggs:
-                                    doc_aggs[did] = {"doc_name": dn, "count": 0}
-                                doc_aggs[did]["count"] += 1
-                            doc_aggs_list = [{"doc_id": did, "doc_name": d["doc_name"], "count": d["count"]} for did, d in doc_aggs.items()]
-                            logging.debug(f"use_sql: Returning aggregate answer with {len(chunks)} chunks from {len(doc_aggs)} documents")
-                            return {"answer": answer, "reference": {"chunks": chunks, "doc_aggs": doc_aggs_list}, "prompt": sys_prompt}
-                except Exception as e:
-                    logging.warning(f"use_sql: Failed to fetch chunks: {e}")
+            try:
+                chunks_sql = source_select(sql, table_name, expected_doc_name_column, len(kb_ids or []) > 1, milvus=doc_engine == "milvus")
+                chunks_tbl = retrieve_table(chunks_sql)
+                if chunks_tbl and chunks_tbl.get("rows") and len(chunks_tbl["rows"]) > 0:
+                    chunks_did_idx = next((i for i, c in enumerate(chunks_tbl["columns"]) if c["name"].lower() == "doc_id"), None)
+                    chunks_dn_idx = next((i for i, c in enumerate(chunks_tbl["columns"]) if c["name"].lower() in ["docnm_kwd", "docnm"]), None)
+                    if chunks_did_idx is not None and chunks_dn_idx is not None:
+                        chunks = [_sql_reference_chunk(chunks_tbl["columns"], r, kb_ids) for r in chunks_tbl["rows"]]
+                        doc_aggs = {}
+                        for r in chunks_tbl["rows"]:
+                            did, dn = r[chunks_did_idx], r[chunks_dn_idx]
+                            if did not in doc_aggs:
+                                doc_aggs[did] = {"doc_name": dn, "count": 0}
+                            doc_aggs[did]["count"] += 1
+                        doc_aggs_list = [{"doc_id": did, "doc_name": d["doc_name"], "count": d["count"]} for did, d in doc_aggs.items()]
+                        logging.debug(f"use_sql: Returning aggregate answer with {len(chunks)} chunks from {len(doc_aggs)} documents")
+                        return {"answer": answer, "reference": {"chunks": chunks, "doc_aggs": doc_aggs_list}, "prompt": sys_prompt}
+            except Exception as e:
+                logging.warning(f"use_sql: Failed to fetch chunks: {e}")
             return {"answer": answer, "reference": {"chunks": [], "doc_aggs": []}, "prompt": sys_prompt}
         return {"answer": "\n".join([columns, line, rows]), "reference": {"chunks": [], "doc_aggs": []}, "prompt": sys_prompt}
 
@@ -2478,6 +2518,7 @@ def _require_search_answer(text: str) -> None:
 def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None) -> Generator[dict[str, Any], None, None]:
     if search_config is None:
         search_config = {}
+    gen_conf = search_generation(search_config, summary=True)
     metadata_preferences = resolve_reference_metadata_preferences(None, search_config)
     doc_ids = search_config.get("doc_ids")
     rerank_mdl = None
@@ -2567,7 +2608,7 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
         return {"answer": answer, "reference": refs}
 
     answer = ""
-    for ans in chat_mdl.chat_streamly(sys_prompt, msg, {"temperature": 0.1, "thinking": "disabled"}):
+    for ans in chat_mdl.chat_streamly(sys_prompt, msg, gen_conf):
         answer = ans
         yield {"answer": answer, "reference": {}}
     _require_search_answer(answer)
@@ -2581,6 +2622,7 @@ async def async_ask(
     if search_config is None:
         search_config = {}
     search_config = validate_search_config(search_config)
+    gen_conf = search_generation(search_config, summary=True)
     metadata_preferences = resolve_reference_metadata_preferences(None, search_config)
     doc_ids = search_config.get("doc_ids")
     rerank_mdl = None
@@ -2689,15 +2731,6 @@ async def async_ask(
         refs["chunks"] = chunks_format(refs)
         return {"answer": answer, "reference": refs}
 
-    llm_setting = search_config.get("llm_setting")
-    if llm_setting is not None and not isinstance(llm_setting, dict):
-        raise ValueError("Invalid search generation configuration.")
-    gen_conf = {key: value for key, value in (llm_setting or {}).items() if key in {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"} and value is not None}
-    # Keep the output budget for the visible summary. Providers may still
-    # emit reasoning, so keep parsing the stream boundaries below.
-    if not gen_conf:
-        gen_conf["temperature"] = 0.1
-    gen_conf["thinking"] = "disabled"
     stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf)
     last_state = None
     async for kind, value, state in _stream_with_think_delta(stream_iter):

@@ -9,7 +9,6 @@ import (
 	"math"
 	"strings"
 
-	"multirag/internal/dao"
 	"multirag/internal/entity"
 )
 
@@ -66,24 +65,12 @@ func savedRetrievalRequest(req *RetrievalTestRequest, config map[string]interfac
 	return &result, nil
 }
 
-// readableRetrievalConfig re-reads authorized settings without JSONMap's float64
-// conversion, which would round numeric model IDs and metadata operands.
 func readableRetrievalConfig(ctx context.Context, userID, searchID string) (*entity.Search, map[string]interface{}, error) {
 	saved, err := readableSearch(ctx, userID, searchID)
 	if err != nil {
 		return nil, nil, err
 	}
-	var raw []byte
-	if err := dao.DB.WithContext(ctx).Model(&entity.Search{}).Select("search_config").Where("id = ? AND tenant_id = ? AND status = ?", saved.ID, saved.TenantID, "1").Row().Scan(&raw); err != nil {
-		return nil, nil, err
-	}
-	var config map[string]interface{}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&config); err != nil || config == nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrRetrievalArgument, ErrInvalidSearchID)
-	}
-	return saved, config, nil
+	return saved, saved.SearchConfig, nil
 }
 
 func validateRetrievalRequest(req *RetrievalTestRequest) error {

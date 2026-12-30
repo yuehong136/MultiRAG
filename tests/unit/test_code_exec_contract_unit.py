@@ -123,7 +123,7 @@ def test_canonical_content_rendering_handles_common_shapes():
 
 def test_any_does_not_allow_unsupported_top_level_python_types():
     module = _load_module()
-    with pytest.raises(module.ContractError, match="unsupported top-level result type"):
+    with pytest.raises(module.ContractError, match=r"^unsupported top-level result type:"):
         module.build_code_exec_contract(
             {"result": {"value": None, "type": "Any"}},
             {1, 2},
@@ -173,7 +173,7 @@ def test_lowercase_array_string_expected_type_validates():
 @pytest.mark.parametrize("schema", ["Array<>", "Array< >", "array<>", "array< >"])
 def test_malformed_array_schema_is_rejected(schema):
     module = _load_module()
-    with pytest.raises(module.ContractError, match="Unsupported expected type"):
+    with pytest.raises(module.ContractError, match=r"^unsupported expected type:"):
         module.build_code_exec_contract({"result": {"value": None, "type": schema}}, [1, 2])
 
 
@@ -384,3 +384,18 @@ def test_process_execution_result_preserves_json_looking_string_when_metadata_ma
     assert result["result"] == '{"a":1}'
     assert result["actual_type"] == "String"
     assert result["content"] == '{"a":1}'
+
+
+def test_execute_code_model_schema_has_only_required_lang_and_script() -> None:
+    definition = code_exec.CodeExecParam().get_meta()
+    assert definition["type"] == "function"
+    function = definition["function"]
+    assert function["name"] == "execute_code"
+    assert "def main(" in function["description"] and "module.exports = { main }" in function["description"]
+    params = function["parameters"]
+    assert params["type"] == "object"
+    assert set(params["properties"]) == set(params["required"]) == {"lang", "script"}
+    assert params["properties"]["lang"]["type"] == "string"
+    assert params["properties"]["lang"]["enum"] == ["python", "javascript"]
+    assert params["properties"]["script"]["type"] == "string"
+    assert "main" in params["properties"]["script"]["description"]

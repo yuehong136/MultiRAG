@@ -20,7 +20,7 @@ from api.utils.api_utils import async_beta_token_required, beta_token_required
         ("POST", "/agentbots/agent/completions", {"question": "test", "stream": False}),
         ("GET", "/agentbots/agent/inputs", None),
         ("POST", "/searchbots/ask", {"question": "test", "kb_ids": ["dataset"], "search_id": "search"}),
-        ("POST", "/searchbots/retrieval_test", {"question": "test", "kb_id": ["dataset"]}),
+        ("POST", "/searchbots/retrieval", {"question": "test", "kb_id": ["dataset"]}),
         ("POST", "/searchbots/related_questions", {"question": "test", "search_id": "search"}),
         ("GET", "/searchbots/detail?search_id=search", None),
         ("POST", "/searchbots/mindmap", {"question": "test", "kb_ids": ["dataset"], "search_id": "search"}),
@@ -58,6 +58,12 @@ def test_malformed_beta_authorization_has_no_business_side_effects(
     monkeypatch.setattr(module.settings, "retriever", forbidden)
     headers = {} if authorization is None else {"Authorization": authorization}
     response = client.request(method, "/api/v1" + path, json=body, headers=headers)
-    assert response.status_code == 401
-    assert response.json() == {"retcode": 109, "retmsg": "Authorization is not valid!", "data": False}
+    if path.startswith("/searchbots/detail?"):
+        # Detail uses the dedicated share-link dependency.
+        assert response.status_code == 401
+        assert response.json() == {"retcode": 109, "retmsg": "Authorization is not valid!", "data": False}
+    else:
+        assert response.status_code == 200
+        assert response.json() == {"code": 102, "message": "Authorization is not valid!"}
+        assert response.headers["Cache-Control"] == "no-store"
     forbidden.assert_not_called()

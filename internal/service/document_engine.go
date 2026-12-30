@@ -19,16 +19,17 @@ package service
 import (
 	"multirag/internal/engine"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // SQL chat prompts and deletion retain backend-specific semantics. Prefer
 // the injected store; legacy adapters can still inherit the server setting.
-func DocumentEngineType(store engine.DocEngine) server.EngineType {
+func DocumentEngineType(store engine.DocEngine) serverconfig.EngineType {
 	if kind := engine.Type(store); kind != "unknown" {
-		return server.EngineType(kind)
+		return serverconfig.EngineType(kind)
 	}
 	if cfg := server.GetConfig(); cfg != nil {
-		return cfg.DocEngine.Type
+		return cfg.DocEngine().Type
 	}
 	return ""
 }

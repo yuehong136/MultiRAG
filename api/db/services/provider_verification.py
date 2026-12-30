@@ -323,6 +323,10 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
                 raise _UnavailableAdapter()
             # Keep a partially initialized adapter reachable for owned cleanup.
             model = cls.__new__(cls)
+            if provider == "SoMark" and capability == "ocr":
+                from api.db.services.somark_settings import parser_credential
+
+                key = parser_credential(key, base_url, declaration.extra)
             options = {"key": key, "model_name": declaration.model_name, "base_url": base_url, "provider": provider, "max_retries": 0}
             signature = inspect.signature(cls.__init__)
             if not any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values()):

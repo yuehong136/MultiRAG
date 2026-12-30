@@ -6,11 +6,13 @@ import (
 	"hash/fnv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 )
 
 type wikiPageResult struct {
+	Manual         bool
 	Slug           string
 	Title          string
 	PageType       string
@@ -203,7 +205,7 @@ func buildWikiPageProducts(tenantID, docID string, pages []wikiPageResult) []com
 		if len(sourceDocIDs) == 0 && docID != "" {
 			sourceDocIDs = []string{docID}
 		}
-		pageID := common.StableRowID(tenantID, docID, string(common.VariantWiki), "page", slug)
+		pageID := common.StableRowID(tenantID, docID, string(common.VariantWiki), "page", pageType, slug)
 		out = append(out, common.Product{
 			ID:       pageID,
 			DocID:    docID,
@@ -226,6 +228,9 @@ func buildWikiPageProducts(tenantID, docID string, pages []wikiPageResult) []com
 				"content_md_raw":   page.ContentRaw,
 			},
 		})
+		if page.Manual {
+			out[len(out)-1].Meta["manual_edit"] = true
+		}
 		for i, sec := range ParseOutline(content) {
 			if strings.TrimSpace(sec.Title) == "" {
 				continue
@@ -278,7 +283,11 @@ func firstParagraph(md string) string {
 			continue
 		}
 		if len(s) > 300 {
-			return s[:300]
+			end := 300
+			for !utf8.RuneStart(s[end]) {
+				end--
+			}
+			return s[:end]
 		}
 		return s
 	}
@@ -295,7 +304,7 @@ func slugify(s string) string {
 	if trimmed == "" {
 		return "page"
 	}
-	s = strings.ToLower(trimmed)
+	s = normKey(trimmed)
 	s = strings.ReplaceAll(s, " ", "-")
 	var b strings.Builder
 	for _, r := range s {
@@ -309,4 +318,19 @@ func slugify(s string) string {
 		return "page-" + fmt.Sprintf("%08x", h.Sum32())
 	}
 	return b.String()
+}
+
+// ApplyPageEdit derives the same rendered Markdown and outbound links as
+// compilation. The caller binds a fresh embedding and physical generation.
+func ApplyPageEdit(page *common.Product, content, dataset string, titles map[string]string) bool {
+	rendered, links := transformWikiLinks(content, dataset, titles)
+	if page.Content == rendered {
+		return false
+	}
+	page.Content = rendered
+	page.Meta["content_md_raw"] = content
+	page.Meta["summary"] = firstParagraph(rendered)
+	page.Meta["outlinks"] = links
+	page.Meta["manual_edit"] = true
+	return true
 }

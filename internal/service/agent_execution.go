@@ -281,6 +281,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	if err != nil {
 		return nil, code, err
 	}
+	if isIngestionCategory(row.CanvasCategory) {
+		return nil, common.CodeArgumentError, errors.New("Document processing requires an ingestion pipeline.")
+	}
 	if req == nil {
 		return nil, common.CodeArgumentError, fmt.Errorf("Run request is required.")
 	}
@@ -512,7 +515,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if req.RunID != "" {
 			input = nil
 		}
-		streamCtx, delivery := newAgentDelivery(runCtx, graph, !req.buffered && req.webhookPayload == nil, emit)
+		trace := &agentToolLog{client: client, canvasID: canvasID, runID: runID, messageID: messageID}
+		executionCtx := component.WithInvocationRecorder(runCtx, trace.record)
+		streamCtx, delivery := newAgentDelivery(executionCtx, graph, !req.buffered && req.webhookPayload == nil, emit)
 		result := canvas.Run(canvas.WithRunMeta(streamCtx, emit), compiled, graph, state, runID, input)
 		if err := delivery.complete(&result, state); err != nil {
 			result = canvas.RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Unable to finalize the Agent answer."}}
@@ -541,6 +546,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		persistCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 		ref := state.GetRetrievalReference()
 		status, err := finalizeAgentTurn(persistCtx, client, runID, token, record, req, messageID, result.Messages, ref)
+		trace.close(err != nil || status == "cancelled")
 		if err != nil {
 			common.Warn("RunAgent finalize failed", zap.String("run", runID), zap.String("type", fmt.Sprintf("%T", err)))
 			event = "error"
@@ -722,9 +728,12 @@ func (r *AgentChatRunRequest) EnsureSessionID() {
 // RunAgentChat resolves the session to an immutable active run. A completed
 // turn gets a fresh run ID. A waiting turn resumes the displayed input.
 func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID string, chat AgentChatRunRequest) (<-chan AgentRunEvent, common.ErrorCode, error) {
-	_, code, err := s.loadAgent(ctx, actorID, canvasID)
+	row, code, err := s.loadAgent(ctx, actorID, canvasID)
 	if err != nil {
 		return nil, code, err
+	}
+	if isIngestionCategory(row.CanvasCategory) {
+		return nil, common.CodeArgumentError, errors.New("Document processing requires an ingestion pipeline.")
 	}
 	chat.EnsureSessionID()
 	sessionID := chat.SessionID

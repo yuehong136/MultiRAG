@@ -19,11 +19,12 @@ from api.db.db_models import CompilationRow, CompilationTemplateGroup, Compilati
 from api.db.joint_services import tenant_model_service
 from api.db.services import compilation_task_service as tasks
 from api.db.services.compilation_service import detach_compilation, restore_compilation
-from api.db.services.compilation_template_group_service import resolve_templates
+from api.db.services.compilation_template_group_service import builtin_templates, resolve_pipeline_templates, resolve_templates
 from api.identity.principal import AuthenticatedActor, AuthenticationContext, AuthenticationSource, IdentityAssurance, TenantMembershipEvidence, build_principal_from_authenticated_actor
 from api.utils.api_utils import async_current_tenant_id, async_current_user
 from common import settings
 from common.exceptions import TaskCanceledException
+from common.raptor_config import TreeRaptorSettings
 from core.nlp import search
 from tests.support.raptor_storage import raptor_storage as raptor_storage
 
@@ -70,13 +71,44 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
         membership=TenantMembershipEvidence(platform_user_id=current[0], tenant_id=current[0]),
         authentication=AuthenticationContext(source=AuthenticationSource.WEB_SESSION, assurance=IdentityAssurance.AUTHENTICATED, validated_at=datetime.now(UTC)),
     )
-    groups = "/api/v1/compilation_template_groups"
+    groups = "/api/v1/compilation-template-groups"
     base = f"/api/v1/datasets/{dataset}"
     url = base + "/artifacts/concept/mars"
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            templates = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
-            assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "artifacts", "session_graph", "session_essence"}
+            for retired_probe in ("/any_artifact", "/any_skill", "/artifacts_topics"):
+                assert (await client.get(base + retired_probe)).status_code == 404
+            for resource in ("/artifacts", "/skills"):
+                missing = await client.head(base + resource)
+                assert missing.status_code == 404 and missing.content == b"" and missing.headers["Cache-Control"] == "private, no-store"
+            templates = (await client.get("/api/v1/compilation-templates/builtins")).json()["data"]
+            assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
+            configs = {item["kind"]: item["config"] for item in templates}
+            assert {kind for kind, cfg in configs.items() if cfg.get("rechunk_rules")} == {"knowledge_graph", "timeline", "page_index", "mind_map", "session_graph", "session_essence"}
+            assert configs["wiki"]["mode"] == "entity" and all("mode" not in cfg for kind, cfg in configs.items() if kind != "wiki")
+            assert "heading hierarchy" in configs["page_index"]["rechunk_rules"]
+            assert not any(cfg.get("rechunk") for cfg in configs.values())
+            selected = [{"kind": k, "name": k, "config": {**configs[k], "rechunk": True}} for k in ("knowledge_graph", "timeline")]
+            created = (await client.post(groups, json={"name": "Semantic", "templates": selected})).json()["data"]
+            target = f"{groups}/{created['id']}"
+            first_enabled, second_enabled = created["templates"]
+            assert [row["config"] for row in created["templates"]] == [row["config"] for row in selected]
+            for invalid in ({"rechunk": "true"}, {"rechunk": 0}, {"rechunk_rules": []}, {"rechunk_rules": None}):
+                malformed = {**first_enabled, "config": {**first_enabled["config"], **invalid}}
+                assert (await client.put(target, json={"templates": [malformed]})).status_code == 422
+                assert (await client.post(groups, json={"name": "Invalid", "templates": [{**selected[0], "config": malformed["config"]}]})).status_code == 422
+                assert (await client.get(target)).json()["data"]["templates"] == created["templates"]
+            cleared = {**first_enabled, "config": {**first_enabled["config"], "rechunk": False, "rechunk_rules": ""}}
+            updated = [cleared, second_enabled]
+            assert (await client.put(target, json={"templates": updated})).json()["data"]["templates"] == updated
+            with Session(env["engine"]) as db:
+                assert db.get(CompilationTemplateGroup, created["id"]).templates == updated
+            current[0] = uuid4().hex
+            assert (await client.get(target)).json()["code"] != 0
+            assert (await client.put(target, json={"templates": [second_enabled]})).json()["code"] != 0
+            current[0] = tenant
+            assert (await client.get(target)).json()["data"]["templates"] == updated
+            assert (await client.delete(target)).json()["code"] == 0
             retired = {"name": "Blank", "kind": "empty", "config": {"kind": "empty"}}
             assert (await client.post(groups, json={"name": "Former", "templates": [retired]})).json()["code"] != 0
             legacy_group, legacy_child = uuid4().hex, uuid4().hex
@@ -86,20 +118,51 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             retained = (await client.put(f"{groups}/{legacy_group}", json={"name": "Previous", "templates": [{**retired, "id": legacy_child}]})).json()["data"]
             assert retained["templates"][0]["id"] == legacy_child and retained["templates"][0]["kind"] == "empty"
             assert (await client.delete(f"{groups}/{legacy_group}")).json()["code"] == 0
-            presets = (await client.get("/api/v1/compilation_templates/wiki_presets")).json()["data"]
+            presets = (await client.get("/api/v1/compilation-templates/wiki-presets")).json()["data"]
             assert [row["id"] for row in presets] == ["brand", "engineering", "general", "market", "product", "user_interview"]
             preset = presets[1]
-            config = {"global_rules": preset["instruction"], "example": preset["page_example"]}
+            assert all(set(row) == {"id", "topic", "instruction", "example"} for row in presets)
+            config = {"global_rules": "Cite this document", "instruction": preset["instruction"] + "\n\nKeep sections short.", "example": preset["example"]}
+            for invalid in ({"page_example": "retired"}, {"instruction": True}, {"example": 7}):
+                response = await client.post(groups, json={"name": "Bad layout", "templates": [{"name": "Mars", "kind": "wiki", "config": invalid}]})
+                assert response.status_code == 422
             assert all(config.values())
-            group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "artifacts", "name": "Mars", "kind": "artifacts", "config": config}]})).json()["data"]
+            group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "wiki", "name": "Mars", "kind": "wiki", "config": config}]})).json()["data"]
             assert group["templates"][0]["config"].items() >= config.items()
             group_id = group["id"]
+            group_url = f"{groups}/{group_id}"
+            saved = group["templates"][0]
+            assert saved["config"]["mode"] == "entity"
+            for value, expected in ((" TOPIC ", "topic"), (None, "entity"), ("  ", "entity"), ("entity", "entity")):
+                child = {**saved, "config": {**config, "mode": value}}
+                response = await client.put(group_url, json={"templates": [child]})
+                assert response.json()["data"]["templates"][0]["config"] == {**saved["config"], "mode": expected}
+                assert (await client.get(group_url)).json()["data"] == response.json()["data"]
+                with Session(env["engine"]) as check:
+                    record = check.get(CompilationTemplateGroup, group_id)
+                    assert record is not None and record.templates[0]["config"]["mode"] == expected
+            invalid_modes: list[dict[str, Any]] = [{"mode": True}, {"mode": 0}, {"mode": []}, {"mode": "plan"}, {"plan": False}, {"plan": None, "mode": "entity"}]
+            for invalid_mode in invalid_modes:
+                child = {**saved, "config": {**config, **invalid_mode}}
+                assert (await client.put(group_url, json={"templates": [child]})).status_code == 422
+                assert (await client.post(groups, json={"name": "Invalid Wiki", "templates": [{**child, "id": "wiki"}]})).status_code == 422
+                assert (await client.get(group_url)).json()["data"]["templates"] == group["templates"]
             edited = (await client.put(f"{groups}/{group_id}", json={"name": "Planets"})).json()["data"]
             assert edited["templates"] == group["templates"] and edited["scope"] == "dataset"
             tree = {"kind": "tree", "name": "Root", "config": {"raptor": {}}}
             new = (await client.post(groups, json={"name": "Trees", "templates": [tree]})).json()["data"]
             path = f"{groups}/{new['id']}"
             key = new["templates"][0]["id"]
+            assert new["templates"][0]["config"]["raptor"] == TreeRaptorSettings().model_dump()
+            for invalid in ({"tree_order": 4}, {"threshold": 0.1}, {"random_seed": 0}, {"max_token": 511}, {"clustering_threshold": "0.3"}, {"clustering_ratio": 1.1}, {"clustering_threshold": False}):
+                body = [{**tree, "id": key, "config": {"raptor": invalid}}]
+                rejected = await client.put(path, json={"templates": body})
+                assert rejected.status_code == 422 and next(iter(invalid)) in rejected.text
+                assert (await client.get(path)).json()["data"]["templates"] == new["templates"]
+            controls = {"clustering_threshold": 0, "clustering_ratio": 1, "max_token": 2048}
+            changed = [{**tree, "id": key, "config": {"raptor": controls}}]
+            assert (await client.put(path, json={"templates": changed})).json()["code"] == 0
+            assert (await client.get(path)).json()["data"]["templates"][0]["config"]["raptor"] == {**TreeRaptorSettings().model_dump(), **controls}
             legacy = (await client.put(path, json={"templates": [{**tree, "name": "Renamed"}]})).json()["data"]
             assert legacy["templates"][0]["id"] == key
             mixed = [tree, {**tree, "name": "Moved", "id": key}]
@@ -132,12 +195,12 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 drift = await client.get(drift_url)
                 assert drift.headers["cache-control"] == "private, no-store"
                 assert drift.json()["data"] == {"involved_doc_ids": [], "eligible_doc_ids": [document], "newly_uploaded_doc_ids": [document], "removed_doc_ids": [], "newly_uploaded": 1, "removed": 0}
-                assert not tasks.queue_compilation(db, kb, tenant, "artifact")[0]
-                assert db.get(Knowledgebase, dataset).artifact_task_id is None
+                assert not tasks.queue_compilation(db, kb, tenant, "wiki")[0]
+                assert db.get(Knowledgebase, dataset).wiki_task_id is None
                 assert db.scalar(select(Task.id)) is None
                 queue.return_value = True
-                ok, receipt = tasks.queue_compilation(db, kb, tenant, "artifact")
-                assert ok and receipt["task_id"] == kb.artifact_task_id
+                ok, receipt = tasks.queue_compilation(db, kb, tenant, "wiki")
+                assert ok and receipt["task_id"] == kb.wiki_task_id
                 assert tasks.admit_compilation(db, queue.call_args.kwargs["message"])
                 task = {"id": receipt["task_id"], "tenant_id": tenant, "kb_id": dataset}
                 sources = [{"id": document, "templates": resolve_templates(db, tenant, config)}]
@@ -145,7 +208,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                     "id": page,
                     "doc_id": dataset,
                     "kb_id": dataset,
-                    "compile_kwd": "artifact_page",
+                    "compile_kwd": "wiki_page",
                     "page_type_kwd": "concept",
                     "title_kwd": "Mars",
                     "slug_kwd": "concept/mars",
@@ -154,7 +217,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                     "q_2_vec": [1.0, 0.0],
                     "source_doc_ids": [document],
                 }
-                tasks.publish(db, task, "artifact", [row], sources)
+                tasks.publish(db, task, "wiki", [row], sources)
             assert (await client.get(drift_url)).json()["data"] == {
                 "involved_doc_ids": [document],
                 "eligible_doc_ids": [document],
@@ -169,17 +232,17 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 assert [r["pk"] for r in stored()] == prior["parts"]
                 assert db.scalar(select(CompilationVersion.snapshot))["content_after"] == "Mars"
                 published = db.get(Knowledgebase, dataset)
-                assert published.artifact_task_id == task["id"] and published.artifact_task_finish_at is not None
+                assert published.wiki_task_id == task["id"] and published.wiki_task_finish_at is not None
                 assert published.skill_task_id is None and published.skill_task_finish_at is None
                 # An aborted commit must discard staged keys without touching the visible version.
                 with monkeypatch.context() as fail:
                     fail.setattr(db, "commit", Mock(side_effect=RuntimeError("commit failed")))
                     with pytest.raises(RuntimeError, match="commit failed"):
-                        tasks.publish(db, task, "artifact", [{**row, "content_with_weight": "discard"}], sources)
+                        tasks.publish(db, task, "wiki", [{**row, "content_with_weight": "discard"}], sources)
                 with monkeypatch.context() as cancel:
                     cancel.setattr(tasks, "has_canceled", Mock(side_effect=[False, True]))
                     with pytest.raises(TaskCanceledException):
-                        tasks.publish(db, task, "artifact", [{**row, "content_with_weight": "cancel"}], sources)
+                        tasks.publish(db, task, "wiki", [{**row, "content_with_weight": "cancel"}], sources)
                 assert [r["pk"] for r in stored()] == prior["parts"]
                 db.get(Task, task["id"]).progress = 1.0
                 db.commit()
@@ -191,9 +254,33 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 db.commit()
 
             assert (await client.delete(f"{groups}/{group_id}")).json()["code"] != 0
-            assert (await client.get(url)).json()["data"]["content_md_rendered"] == "Mars"
+            detail = (await client.get(url)).json()["data"]
+            assert detail["content_md_rendered"] == "Mars" and detail["slug"] == "mars" and detail["can_edit"]
+            assert (await client.get(base + "/artifacts/concept/concept/mars")).status_code == 404
+            assert (await client.put(base + "/artifacts/concept/concept/mars", json={"content_md": "wrong"})).status_code == 404
+            for path in ("/artifacts", "/artifacts/topics"):
+                for query in ("page_size=200", "page=1&page=2", "page_size=3.0", "page=9223372036854775807"):
+                    assert (await client.get(base + path + "?" + query)).status_code == 422
+            present = await client.head(base + "/artifacts")
+            assert present.status_code == 200 and present.content == b"" and present.headers["Cache-Control"] == "private, no-store"
+            topics = (await client.get(base + "/artifacts/topics")).json()["data"]
+            assert topics["total"] == 1 and topics["items"][0]["topic"] == "Solar System"
             filtered = (await client.get(base + "/artifacts", params={"topic": " Solar System ", "page_type": "concept"})).json()["data"]
             assert filtered["total"] == 1 and filtered["items"][0]["topic"] == "Solar System"
+            assert filtered["items"][0]["slug"] == "mars"
+            with Session(env["engine"]) as db:
+                doc = db.get(Document, document)
+                assert doc is not None
+                doc.status = "0"
+                db.commit()
+                try:
+                    assert (await client.head(base + "/artifacts")).status_code == 404
+                    assert (await client.get(url)).status_code == 404
+                    for path in ("/artifacts", "/artifacts/topics"):
+                        assert (await client.get(base + path)).json()["data"] == {"items": [], "total": 0}
+                finally:
+                    doc.status = "1"
+                    db.commit()
             for params in ({"topic": "Solar"}, {"topic": "Solar System", "page_type": "entity"}):
                 assert (await client.get(base + "/artifacts", params=params)).json()["data"] == {"total": 0, "items": []}
             external = f"[other](https://other.invalid/artifact/{dataset}/concept/jupiter)"
@@ -220,13 +307,14 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert (await client.get(base + "/commits", params={"slug": "concept/absent"})).json()["data"]["total"] == 0
             latest = (await client.get(base + "/commits/" + revisions["commits"][0]["id"])).json()["data"]
             assert "-Mars" in latest["diff"] and latest["content_after"] == response["content_md_rendered"]
-            assert len((await client.get(f"/api/v1/files/{page}/versions")).json()["data"]) == 2
+            assert len((await client.get(f"/api/v1/workspace-files/{page}/versions")).json()["data"]) == 2
             readback = stored()
             assert len(readback) == 1 and readback[0]["pk"] not in prior["parts"]
             assert list(readback[0]["q_2_vec"]) == [0.0, 1.0]
             current[0] = uuid4().hex
             assert (await client.get(base + "/commits")).status_code == 404
-            assert (await client.get(base + "/artifacts_topics")).status_code == 404
+            assert (await client.get(base + "/artifacts/topics")).status_code == 404
+            assert (await client.head(base + "/artifacts")).status_code == 404
             assert (await client.delete(base + "/artifacts")).status_code == 404
             current[0] = tenant
             with Session(env["engine"]) as db:
@@ -239,7 +327,8 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 restore_compilation(db, db.get(Knowledgebase, dataset), document, retired)
                 db.commit()
             assert (await client.get(url)).json()["data"]["content_md_rendered"] == latest["content_after"]
-            assert (await client.delete(base + "/artifacts")).json()["data"]["deleted"] == {"artifact_page": 1}
+            assert (await client.delete(base + "/artifacts")).json()["data"]["deleted"] == {"wiki_page": 1}
+            assert (await client.head(base + "/artifacts")).status_code == 404
             assert (await client.get(url)).status_code == 404
             with Session(env["engine"]) as db:
                 assert db.scalar(select(CompilationRow.id)) is None
@@ -291,7 +380,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     with Session(env["engine"]) as db:
         db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="controlled"))
         db.add(UserTenant(id=uuid4().hex, user_id=tenant, tenant_id=tenant, role="owner", invited_by=tenant))
-        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "artifacts", "config": {}}]))
+        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "wiki", "config": {"mode": "topic"}}]))
         db.add(Document(id=doc, kb_id=kb, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
         db.commit()
     source = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": "Mars is a planet.", "available_int": 1, "q_2_vec": [1.0, 0.0], "extra": {}}
@@ -299,12 +388,12 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     old = []
     for _ in range(2):
         with Session(env["engine"]) as db:
-            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "artifact")
+            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "wiki")
             assert ok
             message = queue.call_args.kwargs["message"]
             assert tasks.admit_compilation(db, message)
             assert message["doc_ids"] == [doc]
-            await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+            await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "wiki")
             db.get(Task, message["id"]).progress = 1
             db.commit()
         with Session(env["engine"]) as reader:
@@ -317,44 +406,44 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         assert f"[The Red Planet](artifact/{kb}/concept/mars) Red Dwarf" in page["content_with_weight"]
         assert page["outlinks_kwd"] == ["concept/mars"]
         assert "entity/red-dwarf" not in page["content_with_weight"]
-        plan, draft = (json.loads(index.read([next(m for m in live if m["compile_kwd"] == kind)])[0]["content_with_weight"]) for kind in ("artifact_compilation_plan", "artifact_page_draft"))
+        plan, draft = (json.loads(index.read([next(m for m in live if m["compile_kwd"] == kind)])[0]["content_with_weight"]) for kind in ("wiki_compilation_plan", "wiki_page_draft"))
         assert plan["estimated_page_count"] == len(plan["pages"]) == 1
         assert plan["pages"][0]["slug"] == draft["slug"] == page["slug_kwd"]
         assert draft["outlinks"] == ["concept/mars"] and "[[entity/red-dwarf]]" in draft["content_md_raw"]
         assert draft["content_md_rendered"] == page["content_with_weight"]
-        (folder_manifest,) = [m for m in live if m["compile_kwd"] == "artifact_page_topic"]
+        (folder_manifest,) = [m for m in live if m["compile_kwd"] == "wiki_page_topic"]
         (folder,) = index.read([folder_manifest])
         assert folder["content_with_weight"] == folder["topic_kwd"] == "Solar System"
         assert folder["slug_kwd"] == "topic/solar-system" and not folder_manifest.get("vector_field")
         if old:
-            assert [m["id"] for m in old if m["compile_kwd"] == "artifact_page_topic"] == [folder["id"]]
-        assert page["compile_kwd"] == "artifact_page" and page["source_chunk_ids"] == [chunk] and "A planet" in page["content_with_weight"]
+            assert [m["id"] for m in old if m["compile_kwd"] == "wiki_page_topic"] == [folder["id"]]
+        assert page["compile_kwd"] == "wiki_page" and page["source_chunk_ids"] == [chunk] and "A planet" in page["content_with_weight"]
         physical = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["pk"], consistency_level="Strong")
         assert {r["pk"] for r in physical} == {chunk, *(part for row in live for part in row["parts"])}
         old = live
     assert extract.await_count == 2 and chat.async_chat.await_count == 1
 
-    # A second source invalidates the input signature. Neither map may start
-    # the reduction alone, even if the first worker finishes much earlier.
+    # Adding a source reuses the first MAP. A same-ID template change below invalidates both.
     doc2, chunk2 = uuid4().hex, uuid4().hex
     with Session(env["engine"]) as db:
         flow_id = uuid4().hex
-        params = {"compilation_template_group_ids": group_id}
+        params = {"compilation_template_group_id": group_id}
         dsl = {"components": {"Compiler:wiki": {"obj": {"component_name": "Compiler", "params": params}}}}
         db.add(UserCanvas(id=flow_id, user_id=tenant, title="Pipeline sources", dsl=dsl, canvas_category="dataflow_canvas"))
         db.add(Document(id=doc2, kb_id=kb, name="color.txt", type="txt", parser_id="naive", parser_config={}, pipeline_id=flow_id, created_by=tenant, run="3"))
         db.commit()
     assert not env["store"].insert([{**source, "id": chunk2, "doc_id": doc2, "content_with_weight": "Mars is red."}], env["collection"], kb)
-    mapping = asyncio.Barrier(2)
+    mapping: asyncio.Barrier | None = None
     seen: set[str] = set()
 
     async def parallel_extract(system: str, prompt: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         if system == wiki.WIKI_MAP_SYSTEM:
             text = next(text for text in ("Mars is red.", "Mars is a planet.") if text in prompt)
             seen.add(text)
-            await asyncio.wait_for(mapping.wait(), timeout=10)
+            if mapping is not None:
+                await asyncio.wait_for(mapping.wait(), timeout=10)
             return {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": text}]}
-        assert seen == {"Mars is red.", "Mars is a planet."}
+        assert seen == ({"Mars is red.", "Mars is a planet."} if mapping is not None else {"Mars is red."})
         assert system == wiki.WIKI_PLAN_PLANNING_SYSTEM
         return {"pages": [{"action": "CREATE", "slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "Solar System", "entity_names": ["Mars"]}]}
 
@@ -362,13 +451,13 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
 
     async def rebuild() -> None:
         with Session(env["engine"]) as db:
-            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "artifact")
+            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "wiki")
             assert ok
             message = queue.call_args.kwargs["message"]
             assert tasks.admit_compilation(db, message)
             assert sorted(message["doc_ids"]) == sorted([doc, doc2])
             try:
-                await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+                await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "wiki")
             except (RuntimeError, ValueError):
                 # This fixture invokes the worker without the queue executor.
                 # Mark its failed task terminal before admitting a retry.
@@ -380,16 +469,26 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
             db.commit()
 
     await rebuild()
-    assert extract.await_count == 5 and chat.async_chat.await_count == 2
+    assert extract.await_count == 4 and chat.async_chat.await_count == 2
+    assert seen == {"Mars is red."}
+    with Session(env["engine"]) as db:
+        active = db.get(CompilationTemplateGroup, group_id)
+        assert active is not None
+        active.templates = [{**active.templates[0], "config": {"mode": "topic", "global_rules": "Retain planet names."}}]
+        db.commit()
+    seen.clear()
+    mapping = asyncio.Barrier(2)
+    await rebuild()
+    assert extract.await_count == 7 and chat.async_chat.await_count == 3
     with Session(env["engine"]) as reader:
         published = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
-    (page,) = index.read([row for row in published if row["compile_kwd"] == "artifact_page"])
+    (page,) = index.read([row for row in published if row["compile_kwd"] == "wiki_page"])
     assert set(page["source_chunk_ids"]) == {chunk, chunk2}
     assert set(page["source_doc_ids"]) == {doc, doc2}
     derived = {row["compile_kwd"]: row for row in published}
-    for kind in ("artifact_page", "artifact_page_topic", "artifact_page_draft", "artifact_reduce_result", "artifact_compilation_plan"):
+    for kind in ("wiki_page", "wiki_page_topic", "wiki_page_draft", "wiki_reduce_result", "wiki_compilation_plan"):
         assert set(derived[kind]["source_doc_ids"]) == {doc, doc2}
-    assert {r["doc_id"]: r["source_doc_ids"] for r in published if r["compile_kwd"] == "artifact_map_extract"} == {doc: [doc], doc2: [doc2]}
+    assert {r["doc_id"]: r["source_doc_ids"] for r in published if r["compile_kwd"] == "wiki_map_extract"} == {doc: [doc], doc2: [doc2]}
     # Replan the same published sources with only an invalid response. No
     # partial plan or draft can replace the last readable publication.
     with monkeypatch.context() as planned:
@@ -400,7 +499,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         with Session(env["engine"]) as reader:
             unchanged = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
         assert sorted(unchanged, key=lambda row: row["id"]) == sorted(published, key=lambda row: row["id"])
-        assert index.read([derived["artifact_page"]])[0]["content_with_weight"] == page["content_with_weight"]
+        assert index.read([derived["wiki_page"]])[0]["content_with_weight"] == page["content_with_weight"]
     monkeypatch.setattr(wiki, "wiki_reduce_from_extracts", AsyncMock(side_effect=RuntimeError("failed reduction")))
     with pytest.raises(RuntimeError, match="failed reduction"):
         await rebuild()
@@ -472,7 +571,7 @@ async def test_session_essence_replaces_only_its_document_in_milvus(raptor_stora
         db.commit()
     selected = []
     if pipeline:
-        params = {"llm_id": model_id, "compilation_template_group_ids": [group_id, group_id], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+        params = {"llm_id": model_id, "compilation_template_id": template, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
         node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
         canvas = flow.Pipeline({"components": {"Compiler:fixture": node}}, tenant_id=tenant, doc_id=doc, language="en")
         component = canvas.get_component_obj("Compiler:fixture")
@@ -511,10 +610,17 @@ async def test_session_essence_replaces_only_its_document_in_milvus(raptor_stora
         old = live
     if pipeline:
         with Session(env["engine"]) as db:
-            db.get(CompilationTemplateGroup, group_id).templates = []
+            group_row = db.get(CompilationTemplateGroup, group_id)
+            original = group_row.templates
+            group_row.templates = []
             db.add(Task(id=(expired := uuid4().hex), doc_id=doc))
             db.commit()
-            with pytest.raises(TaskCanceledException, match="group changed"):
+            with pytest.raises(TaskCanceledException, match="selection unavailable"):
+                tasks.publish(db, {**task, "id": expired}, "structure", [{"id": "stale"}], [{"id": doc, "bound_templates": [], "templates": selected}])
+            db.rollback()
+            db.add(CompilationTemplateGroup(id=uuid4().hex, tenant_id=tenant, name="Moved", scope="file", templates=original))
+            db.commit()
+            with pytest.raises(TaskCanceledException, match="selection changed"):
                 tasks.publish(db, {**task, "id": expired}, "structure", [{"id": "stale"}], [{"id": doc, "bound_templates": [], "templates": selected}])
         with Session(env["engine"]) as db:
             assert list(db.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb))) == old
@@ -532,12 +638,62 @@ def test_group_selection_preserves_order_and_tenant_boundary(raptor_storage: dic
         db.add(CompilationTemplateGroup(id=b, tenant_id=tenant, name="Second", scope="dataset", templates=[second, first]))
         db.commit()
     with Session(raptor_storage["engine"]) as db:
-        assert resolve_templates(db, tenant, {"ext": {field: [f" {a} ", None, b, a]}}) == [first, second]
+        assert resolve_templates(db, tenant, {field: [f" {a} ", None, b, a]}) == [first, second]
+        assert resolve_templates(db, tenant, {"ext": {field: [a, b]}}) == []
         assert resolve_templates(db, tenant, {field: [b, a]}) == [second, first]
         assert resolve_templates(db, tenant, {field: [], "ext": {field: b}}) == []
         assert resolve_templates(db, tenant, {"compilation_template_ids": [a]}) == []
         with pytest.raises(ValueError, match="Unknown compilation group"):
             resolve_templates(db, uuid4().hex, {field: a})
+
+
+def test_pipeline_template_identity_catalogue_and_schema(raptor_storage: dict[str, Any]) -> None:
+    from sqlalchemy import inspect
+    from sqlalchemy.exc import IntegrityError
+
+    engine = raptor_storage["engine"]
+    table = CompilationTemplateGroup.__table__
+    columns = {c["name"]: c for c in inspect(engine).get_columns(table.name, schema=table.schema)}
+    assert str(columns["templates"]["type"]) == "JSONB" and not columns["templates"]["nullable"] and columns["templates"]["default"] is None
+    tenant, other, group, first, second = (uuid4().hex for _ in range(5))
+    templates = [
+        {"id": first, "kind": "tree", "name": "Outline", "config": {"raptor": {"clustering_threshold": 0.0, "clustering_ratio": 1.0, "rechunk": True}}},
+        {"id": second, "kind": "list", "name": "Items", "config": {}},
+    ]
+    with Session(engine) as db:
+        with pytest.raises(IntegrityError):
+            db.execute(table.insert().values(id=group, tenant_id=tenant, name="Missing", scope="file"))
+            db.commit()
+        db.rollback()
+        db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name="Research", scope="file", templates=templates))
+        db.add(CompilationTemplateGroup(id=uuid4().hex, tenant_id=other, name="Other", scope="file", templates=[templates[1]]))
+        db.commit()
+    table.create(bind=engine, checkfirst=True)
+    with Session(engine) as db:
+        assert db.get(CompilationTemplateGroup, group).templates == templates
+        ordered = resolve_pipeline_templates(db, tenant, {"compilation_template_group_id": group})
+        assert ordered == [{**item, "pipeline_origin_group": group} for item in templates]
+        assert resolve_pipeline_templates(db, tenant, {"compilation_template_id": second}, lock=True) == ordered[1:]
+        for spec in ({"compilation_template_id": first}, {"compilation_template_group_id": group}, {"builtin_compiler_id": group}):
+            with pytest.raises(ValueError, match="unavailable"):
+                resolve_pipeline_templates(db, other, spec)
+        for item in builtin_templates():
+            spec = {"builtin_compiler_id": item["id"]}
+            built = resolve_pipeline_templates(db, tenant, spec)
+            if item["kind"] == "wiki":
+                assert built == []
+            else:
+                assert built == [{**item, "pipeline_origin_group": ""}]
+                built[0]["config"].clear()
+                assert resolve_pipeline_templates(db, other, spec)[0]["config"]
+        db.add(CompilationTemplateGroup(id=uuid4().hex, tenant_id=tenant, name="Duplicate", scope="file", templates=[templates[1]]))
+        db.commit()
+        with pytest.raises(ValueError, match="unavailable"):
+            resolve_pipeline_templates(db, tenant, {"compilation_template_id": second})
+        db.get(CompilationTemplateGroup, group).templates = [templates[0], {**templates[1], "config": {"kind": "tree"}}]
+        db.commit()
+        with pytest.raises(ValueError, match="kind"):
+            resolve_pipeline_templates(db, tenant, {"compilation_template_group_id": group})
 
 
 @pytest.mark.parametrize("use_default", [True, False])
@@ -581,7 +737,15 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
     monkeypatch.setattr(worker, "build_named_bundle_async", bundle)
     with Session(env["engine"]) as db:
         db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="dataset-vector"))
-        db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name="Trees", scope="file", templates=[{"name": "Tree", "id": template, "kind": "tree", "config": {}}]))
+        db.add(
+            CompilationTemplateGroup(
+                id=group,
+                tenant_id=tenant,
+                name="Trees",
+                scope="file",
+                templates=[{"name": "Tree", "id": template, "kind": "tree", "config": {} if use_default else {"raptor": {"clustering_threshold": 0, "clustering_ratio": 1}}}],
+            )
+        )
         for doc in docs:
             db.add(Document(id=doc, kb_id=kb, name=doc + ".txt", type="txt", parser_id="naive", parser_config={}, created_by=tenant))
         db.commit()
@@ -591,13 +755,13 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
             return list(session.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
 
     async def compile_doc(doc: str, text: str, *extras: str) -> None:
-        params = {**({} if use_default else {"llm_id": model_id}), "compilation_template_group_ids": [group], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+        params = {**({} if use_default else {"llm_id": model_id}), "compilation_template_group_id": group, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
         node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
         canvas = flow.Pipeline({"components": {"Compiler:tree": node}}, tenant_id=tenant, doc_id=doc, language="en")
         component = canvas.get_component_obj("Compiler:tree")
         component.callback = Mock()
         texts = [text, *extras]
-        result = await component.invoke(upstream=[{"text": t} for t in texts])
+        result = await component.invoke(output_format="chunks", chunks=[{"text": t} for t in texts])
         expected = [{"id": xxhash.xxh64((t + doc).encode()).hexdigest(), "doc_id": doc, "text": t} for t in texts]
         assert result["chunks"] == expected
         assert list(canvas.compilation_templates) == [template]
@@ -613,7 +777,9 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
             db.commit()
 
     await compile_doc(docs[0], "apple")
-    assert algorithm.call_args.kwargs["clustering_method"] == "ahc"
+    assert "clustering_method" not in algorithm.call_args.kwargs
+    assert algorithm.call_args.kwargs["clustering_threshold"] == (0.3 if use_default else 0.0)
+    assert algorithm.call_args.kwargs["clustering_ratio"] == (0.5 if use_default else 1.0)
     if use_default:
         default_bundle.assert_awaited_once()
         assert default_bundle.await_args.args == (tenant, "chat")
@@ -672,6 +838,7 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
 
     async def build_tree(inputs: list[tuple[str, Any, list[str]]], *args: Any, **kwargs: Any) -> dict[str, Any]:
         assert [row[0] for row in inputs] == ["citrus", "citrus fruits"]
+        assert all(row[1].tolist() == [0.0, 1.0] for row in inputs)
         return {"title": "Fruit", "children": [{"title": "Lemon", "source_chunk_ids": row[2]} for row in inputs]}
 
     with monkeypatch.context() as patch:
@@ -798,7 +965,6 @@ async def test_worker_merges_across_flushes_and_preserves_publication_on_failed_
     monkeypatch.setitem(vars(settings), "retriever", search.Dealer(env["store"]))
     monkeypatch.setattr(worker, "build_named_bundle_async", AsyncMock(return_value=Embedding()))
     monkeypatch.setattr(worker, "build_default_bundle_async", AsyncMock(return_value=SimpleNamespace(max_length=8192)))
-    monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_BATCH_CHUNKS", 1)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
 
     async def extract(text: str, *_: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -818,7 +984,9 @@ async def test_worker_merges_across_flushes_and_preserves_publication_on_failed_
         db.add(Document(id=doc, kb_id=kb, name="planets.txt", parser_id="naive", type="txt", created_by=tenant, parser_config=config))
         db.commit()
     ids = [uuid4().hex for _ in range(3)]
-    sources = [{"id": identity, "doc_id": doc, "kb_id": kb, "available_int": 1, "content_with_weight": f"Mars {i}", "q_2_vec": [1.0, 0.0], "extra": {}} for i, identity in enumerate(ids)]
+    sources = [
+        {"id": identity, "doc_id": doc, "kb_id": kb, "available_int": 1, "content_with_weight": f"Mars {i}\n" + "Planet " * 1200, "q_2_vec": [1.0, 0.0], "extra": {}} for i, identity in enumerate(ids)
+    ]
     assert not env["store"].insert(sources, env["collection"], kb)
     source_order = [row["id"] for row in worker.load_chunks(tenant, kb, doc)]
 
@@ -944,7 +1112,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
 
     app.dependency_overrides[get_async_db] = session
     app.dependency_overrides[async_current_tenant_id] = lambda: actor[0]
-    groups = "/api/v1/compilation_template_groups"
+    groups = "/api/v1/compilation-template-groups"
     path = f"/api/v1/datasets/{kb}/documents/{doc}/structure/graph"
     children = [{"name": title, "kind": kind, "config": {"global_rules": title}} for title, kind in zip(titles, kinds, strict=True)]
     index = CompilationIndex(owner, kb, name)
@@ -957,7 +1125,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            builtins = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
+            builtins = (await client.get("/api/v1/compilation-templates/builtins")).json()["data"]
             children[2]["config"] = next(item["config"] for item in builtins if item["id"] == "page_index")
             assert "source-grounded" in children[2]["config"]["entity"]["description"]
             assert [f["type"] for f in children[2]["config"]["entity"]["fields"]] == ["title", "fact", "conclusion"]
@@ -979,7 +1147,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             caption, label = uuid4().hex, "An unrelated illustration."
             selected = []
             if pipeline:
-                params = {"llm_id": model, "compilation_template_group_ids": group_id, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+                params = {"llm_id": model, "compilation_template_group_id": group_id, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
                 node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
                 canvas = flow.Pipeline({"components": {"Compiler:events": node}}, tenant_id=owner, doc_id=doc, language="en")
                 component = canvas.get_component_obj("Compiler:events")
@@ -1009,9 +1177,13 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             assert physical == {chunk, caption, *(part for item in manifests for part in item["parts"])}
             assert {r["compile_kwd"] for r in manifests} == {"hypergraph", "timeline", "page_index", "dataset_nav"}
             nav = (await client.get(f"/api/v1/datasets/{kb}/navigation")).json()["data"]
-            assert nav["doc_count_int"] == 1
-            assert nav["documents"][0]["md_with_weight"] == "isolated: A precedes B."
-            assert nav["documents"][0]["name"] == "events.txt"
+            assert nav["doc_count"] == 1
+            nodes = nav["items"]
+            while nodes and nodes[0]["type"] == "cluster":
+                assert len(nodes) == 1 and nodes[0]["has_children"]
+                nodes = (await client.get(f"/api/v1/datasets/{kb}/navigation/{nodes[0]['name']}/children")).json()["data"]["items"]
+            assert len(nodes) == 1 and nodes[0]["description"] == "isolated: A precedes B."
+            assert nodes[0]["name"] == "events.txt"
             entities = [r for r in index.read(manifests) if r["knowledge_graph_kwd"] == "entity" and r["compile_kwd"] != "dataset_nav"]
             (contents,) = [r for r in entities if r["compile_kwd"] == "page_index"]
             assert contents["source_chunk_ids"] == [chunk] and foreign not in str(contents)
@@ -1078,8 +1250,8 @@ def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage
     queue = Mock(return_value=True)
     monkeypatch.setattr(tasks.REDIS_CONN, "queue_product", queue)
     monkeypatch.setattr(tasks, "has_canceled", lambda _: False)
-    template = {"id": uuid4().hex, "kind": "artifacts", "name": "Waves", "config": {}}
-    dsl = {"components": {"Compiler:main": {"obj": {"component_name": "Compiler", "params": {"compilation_template_group_ids": [group, group]}}}}}
+    template = {"id": uuid4().hex, "kind": "wiki", "name": "Waves", "config": {}}
+    dsl = {"components": {"Compiler:main": {"obj": {"component_name": "Compiler", "params": {"compilation_template_group_id": group}}}}}
     with Session(raptor_storage["engine"]) as db:
         kb = Knowledgebase(id=kb_id, tenant_id=tenant, created_by=tenant, name="Tides", pipeline_id=pipeline, embd_id="controlled")
         db.add_all(
@@ -1119,11 +1291,20 @@ def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage
         finally:
             event.remove(connection, "before_cursor_execute", capture)
         assert list(bindings(db, kb, docs, user=other)) == [docs[1].id]
+        topic = uuid4().hex
+        db.add(CompilationTemplateGroup(id=topic, tenant_id=tenant, scope="dataset", templates=[{**template, "id": uuid4().hex, "config": {"mode": "topic"}}], name="Topics"))
+        docs[1].parser_config = {"compilation_template_group_id": topic}
         db.commit()
-        ok, receipt = tasks.queue_compilation(db, kb, tenant, "artifact")
+        before = set(db.scalars(select(Task.id)))
+        assert tasks.queue_compilation(db, kb, tenant, "wiki") == (False, "All documents in a Wiki must use the same mode")
+        assert kb.wiki_task_id is None and set(db.scalars(select(Task.id))) == before
+        queue.assert_not_called()
+        docs[1].parser_config = {"compilation_template_group_id": group}
+        db.commit()
+        ok, receipt = tasks.queue_compilation(db, kb, tenant, "wiki")
         assert ok and set(queue.call_args.kwargs["message"]["doc_ids"]) == set(selected)
         db.get(UserCanvas, pipeline).dsl = {"components": {}}
         db.commit()
         with pytest.raises(TaskCanceledException):
-            tasks.publish(db, {"id": receipt["task_id"], "kb_id": kb_id, "tenant_id": tenant}, "artifact", [{"id": "not-published"}], [{"id": doc_id, "templates": [template]} for doc_id in selected])
+            tasks.publish(db, {"id": receipt["task_id"], "kb_id": kb_id, "tenant_id": tenant}, "wiki", [{"id": "not-published"}], [{"id": doc_id, "templates": [template]} for doc_id in selected])
         assert not db.scalar(select(CompilationRow.id).where(CompilationRow.kb_id == kb_id))

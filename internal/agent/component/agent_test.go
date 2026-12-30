@@ -19,7 +19,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cloudwego/eino/components/model"
@@ -418,7 +420,7 @@ func TestAgent_ReActExhaustsSteps(t *testing.T) {
 }
 
 func TestAgent_UnavailableToolFailsBeforeModel(t *testing.T) {
-	for _, name := range []string{"code_exec", "jin10", "retrieval", "search_my_dateset", "wencai"} {
+	for _, name := range []string{"code_exec", " CodeExec ", "jin10", "retrieval", " SearchMyDataset ", "search_my_dateset", "wencai"} {
 		calls := 0
 		ctx := WithModelResolver(context.Background(), func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) {
 			calls++
@@ -963,5 +965,179 @@ func TestAgentRejectsInvalidToolMetadata(t *testing.T) {
 		if err == nil || tool.err != nil && !errors.Is(err, cause) {
 			t.Fatal("unchecked metadata", err)
 		}
+	}
+}
+
+type configuredAgentSandbox struct{}
+
+func (configuredAgentSandbox) ExecuteCode(context.Context, agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+	return &agenttool.SandboxResponse{Stdout: "fixture"}, nil
+}
+
+func TestAgentCanvasToolBinding(t *testing.T) {
+	prior := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(configuredAgentSandbox{})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prior) })
+	node, err := New("Agent", map[string]any{"model_id": "fixture", "user_prompt": "request", "tools": []any{map[string]any{"component_name": " CodeExec "}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := buildAgentTools(t.Context(), node.(*AgentComponent).param)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("configured sandbox: %v", err)
+	}
+	info, err := tools[0].Info(t.Context())
+	if err != nil || info.Name != "execute_code" {
+		t.Fatal("wrong sandbox binding")
+	}
+	if _, err = bindAgentChildren(t.Context(), append(tools, tools...), nil); err == nil {
+		t.Fatal("duplicate non-retrieval accepted")
+	}
+
+	for _, ids := range [][]string{{"first", "second"}, {"second", "first"}} {
+		rows := make([]any, 0, 2)
+		for _, id := range ids {
+			rows = append(rows, map[string]any{"component_name": "Retrieval", "params": map[string]any{"dataset_ids": []any{id}}})
+		}
+		c, err := New("Agent", map[string]any{"model_id": "fixture", "tools": rows, "tool_params": map[string]any{"retrieval": map[string]any{"dataset_ids": []any{"fallback"}}, "SEARCH_MY_DATESET_1": map[string]any{"dataset_ids": []any{"explicit"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.(*AgentComponent).param
+		for i, key := range []string{"search_my_dateset_0", "search_my_dateset_1"} {
+			selected := p.ToolParams[key]["dataset_ids"].([]any)
+			if len(selected) != 1 || selected[0] != []string{ids[0], "explicit"}[i] {
+				t.Fatal("tools share settings", p.ToolParams)
+			}
+		}
+		built, err := agenttool.BuildAll(p.Tools, p.ToolParams)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mixed, err := bindAgentChildren(t.Context(), built, []*childAgent{{name: "search_my_dateset_1"}})
+		if err != nil || len(mixed) != 3 {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, tool := range mixed {
+			metadata, err := tool.Info(t.Context())
+			if err != nil || names[metadata.Name] {
+				t.Fatal("tool and child collision")
+			}
+			names[metadata.Name] = true
+		}
+	}
+}
+
+func TestAgent_LateToolAfterVisibleText(t *testing.T) {
+	for _, mode := range []string{"tool", "answer", "provider-error", "invalid-arguments", "cancel", "reader-error"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			parent := &liveAgentModel{}
+			visible, stopped := make(chan struct{}), make(chan struct{})
+			var rounds, childCalls atomic.Int32
+			parent.stream = func(ctx context.Context, input []*schema.Message, _ []model.Option) (*schema.StreamReader[*schema.Message], error) {
+				switch rounds.Add(1) {
+				case 1:
+					if len(parent.tools) != 1 {
+						return nil, errors.New("missing delegated tool")
+					}
+					name := parent.tools[0].Name
+					reader, writer := schema.Pipe[*schema.Message](0)
+					go func() {
+						defer close(stopped)
+						defer writer.Close()
+						for _, part := range []*schema.Message{{Role: schema.Assistant, ReasoningContent: "plan"}, {Content: "part"}, {Content: "part"}} {
+							if writer.Send(part, nil) {
+								return
+							}
+						}
+						select {
+						case <-visible:
+						case <-ctx.Done():
+							return
+						}
+						if mode == "answer" {
+							return
+						}
+						index := 0
+						head := schema.ToolCall{Index: &index, ID: "one", Type: "function", Function: schema.FunctionCall{Name: name, Arguments: `{"user_prompt":`}}
+						if writer.Send(&schema.Message{ToolCalls: []schema.ToolCall{head}}, nil) {
+							return
+						}
+						if mode == "provider-error" {
+							writer.Send(nil, errors.New("private fixture fault"))
+						} else if mode != "invalid-arguments" {
+							tail := schema.ToolCall{Index: &index, Function: schema.FunctionCall{Arguments: `"inspect","context":"private"}`}}
+							writer.Send(&schema.Message{ToolCalls: []schema.ToolCall{tail}}, nil)
+						}
+					}()
+					return reader, nil
+				case 2:
+					reply := input[len(input)-1]
+					if reply.Role != schema.Tool || reply.ToolCallID != "one" || !strings.Contains(reply.Content, "ok") {
+						return nil, errors.New("wrong delegated response")
+					}
+					return schema.StreamReaderFromArray([]*schema.Message{{Role: schema.Assistant, Content: "done"}}), nil
+				default:
+					return nil, errors.New("unexpected extra request")
+				}
+			}
+			ctx = WithAgentChatResolver(ctx, func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
+				if id == "parent" {
+					return parent, nil
+				}
+				if id != "child" {
+					return nil, errors.New("wrong child")
+				}
+				childCalls.Add(1)
+				return &fakeToolCallingChatModel{}, nil
+			})
+			node := NewAgentComponent(AgentParam{ModelID: "parent", UserPrompt: "question", MaxRounds: 2,
+				children: []*childAgent{{name: "helper", description: "delegate", node: NewAgentComponent(AgentParam{ModelID: "child"})}},
+			})
+			var parts []string
+			out, err := node.Invoke(runtime.WithMessageEmitter(ctx, func(text, thought string) error {
+				parts = append(parts, text+"|"+thought)
+				if len(parts) == 3 {
+					close(visible)
+					if mode == "cancel" {
+						cancel()
+					} else if mode == "reader-error" {
+						return io.ErrClosedPipe
+					}
+				}
+				return nil
+			}), nil, nil)
+			select {
+			case <-stopped:
+			case <-time.After(2 * time.Second):
+				t.Fatal("model reader was not closed")
+			}
+			want := "|plan,part|,part|"
+			if mode == "tool" {
+				want += ",done|"
+			}
+			if strings.Join(parts, ",") != want || ctx.Err() == context.DeadlineExceeded {
+				t.Fatal("truncated, buffered or replayed model output", parts, err)
+			}
+			if mode == "tool" {
+				if err != nil || rounds.Load() != 2 || childCalls.Load() != 1 || out["content"] != "partpartdone" || out["thinking"] != "plan" {
+					t.Fatal(rounds.Load(), childCalls.Load(), out, err)
+				}
+				return
+			}
+			if rounds.Load() != 1 || childCalls.Load() != 0 {
+				t.Fatal("unexpected tool dispatch or retry", rounds.Load(), childCalls.Load())
+			}
+			if mode == "answer" {
+				if err != nil || out["content"] != "partpart" || out["thinking"] != "plan" {
+					t.Fatal(out, err)
+				}
+			} else if (err == nil && out["_ERROR"] == nil) || out["content"] != nil || strings.Contains(fmt.Sprint(out), "private") {
+				t.Fatal("partial failure surfaced as success", out, err)
+			}
+		})
 	}
 }

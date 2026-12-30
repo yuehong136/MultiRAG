@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"multirag/internal/agenticrag"
 	"multirag/internal/entity/models"
-	"multirag/internal/service/nlp"
 )
 
 func TestCompletionTraceWire(t *testing.T) {
@@ -66,7 +66,7 @@ func TestDeepResearchCombinesKnowledgeAndWeb(t *testing.T) {
 		if r.URL.Path == "/search" {
 			var q map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&q)
-			if q["query"] != "manual" || q["api_key"] != "search-test" {
+			if q["query"] != "question" || q["api_key"] != "search-test" {
 				t.Errorf("unexpected query")
 			}
 			web.Add(1)
@@ -75,28 +75,39 @@ func TestDeepResearchCombinesKnowledgeAndWeb(t *testing.T) {
 		}
 		reasoning.Add(1)
 		var body struct{ Messages []models.Message }
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !strings.Contains(fmt.Sprint(body.Messages), "source text") {
-			t.Error("research model did not receive local knowledge")
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 2 {
+			t.Error("malformed request")
+			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": `{"is_sufficient":true}`}}}})
+		content := `{"question_type":"factual"}`
+		if strings.HasPrefix(fmt.Sprint(body.Messages[0].Content), "Check") {
+			if !strings.Contains(fmt.Sprint(body.Messages), "source text") {
+				t.Error("missing local knowledge")
+			}
+			content = `{"supported":[0],"evidence":[1]}`
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": content}}}})
 	}))
 	defer peer.Close()
 	name, key := "research", "test"
 	m := models.NewChatModel(models.NewOpenAIModel(map[string]string{"default": peer.URL}, models.URLSuffix{Chat: "chat"}), &name, &models.APIConfig{APIKey: &key, Context: t.Context()})
-	dr := NewDeepResearcher(m, map[string]interface{}{"tavily_api_key": "search-test"}, func(ctx context.Context, q string) (*nlp.RetrievalResult, error) {
-		if q != "manual" {
-			t.Fatal(q)
-		}
-		return &nlp.RetrievalResult{Total: 1, Chunks: []map[string]interface{}{{"chunk_id": "local-source", "content_with_weight": "source text"}}}, nil
-	}, true)
-	dr.tavilyURL = peer.URL + "/search"
-	info := map[string]interface{}{}
 	var events []string
-	if err := dr.Research(t.Context(), info, "question", "manual", func(s string) { events = append(events, s) }); err != nil {
-		t.Fatal(err)
+	result, err := agenticrag.Research(t.Context(), agenticrag.Request{
+		Question: "question", Query: "manual", Depth: 3, History: []string{"private"},
+		Web: researchWeb(peer.URL+"/search", "search-test"), Complete: planningComplete(m),
+		Progress: func(s string) error { events = append(events, s); return nil },
+		Lookup: func(ctx context.Context, claim agenticrag.Claim) ([]agenticrag.Passage, error) {
+			if claim.Query != "manual" {
+				t.Error(claim)
+			}
+			return []agenticrag.Passage{{Tenant: "t", Dataset: "kb", Document: "doc", ID: "local-source", Text: "source text", Data: map[string]interface{}{"chunk_id": "local-source", "content_with_weight": "source text"}}}, nil
+		},
+	})
+	if err != nil || result.Status != agenticrag.Sufficient || len(result.Passages) != 2 {
+		t.Fatal(result, err)
 	}
-	chunks, err := NewSourcedChunks(chunksFromKBInfos(info))
-	if err != nil || len(chunks) != 2 || chunks[0].ID != "local-source" || chunks[1].URL != "https://example.invalid/doc" || chunks[1].ID == "" || web.Load() != 1 || reasoning.Load() != 1 || events[0] != "<START_DEEP_RESEARCH>" || events[len(events)-1] != "<END_DEEP_RESEARCH>" {
-		t.Fatal(chunks, events, err)
+	chunks, err := NewSourcedChunks([]map[string]any{result.Passages[0].Data, result.Passages[1].Data})
+	if err != nil || len(chunks) != 2 || chunks[1].ID != "local-source" || chunks[0].URL != "https://example.invalid/doc" || chunks[0].ID == "" || web.Load() != 1 || reasoning.Load() != 2 || !strings.Contains(events[0], "Agentic RAG") || !strings.Contains(events[len(events)-1], "Composing") {
+		t.Fatal(chunks, events, err, reasoning.Load(), web.Load())
 	}
 }

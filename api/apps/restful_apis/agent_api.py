@@ -15,14 +15,15 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from functools import partial
-from typing import Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import jwt
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,11 +44,14 @@ from api.db.services.agent_execution_service import execution_context, save_agen
 from api.db.services.canvas_service import (
     API4ConversationService,
     CanvasTemplateService,
+    InvalidLogMessageID,
     PublishedAgentVersionUnavailable,
     UserCanvasService,
     agent_event_error,
     completion_openai,
+    is_ingestion_canvas,
     prepare_agent_run,
+    read_canvas_logs,
     require_agent_access,
 )
 from api.db.services.canvas_service import (
@@ -66,8 +70,10 @@ from api.run_platform.reading import Holding, holding
 from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
+from api.utils.browser_fetch import BrowserFetchError
+from api.utils.compiler_selector import validate_compiler_selectors
 from api.utils.file_response import apply_download_file_response_headers, apply_preview_file_response_headers, resolve_attachment_content_type
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from common.constants import RetCode
 from common.misc_utils import get_uuid
 from core.utils.task_runtime import finish_runtime, require_runtime_finish
@@ -116,13 +122,22 @@ class UpdateAgentTagsRequest(BaseModel):
     tags: str | list[str] = Field(..., description="Comma-separated tags or a list of tag strings; empty clears tags")
 
 
+def _normalize_canvas_permission(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Canvas permission must be me or team.")
+    return value.strip().lower()
+
+
+CanvasPermission = Annotated[Literal["me", "team"], BeforeValidator(_normalize_canvas_permission)]
+
+
 class SaveCanvasRequest(BaseModel):
     id: str | None = Field(None, description="Canvas ID，更新时必填")
     dsl: str | dict = Field(..., description="Canvas DSL配置")
     title: str = Field(..., description="Canvas标题")
     description: str | None = Field(None, description="描述")
     avatar: str | None = Field(None, description="头像URL")
-    permission: str | None = Field(None, description="权限设置")
+    permission: CanvasPermission = Field("me", description="权限设置")
     canvas_type: str | None = Field("", max_length=32, description="Canvas label; independent of execution category")
     canvas_category: str | None = Field(None, description="Canvas类别")
     release: bool | str = Field(default="", description="是否发布")
@@ -133,7 +148,7 @@ class UpdateAgentRequest(BaseModel):
     title: str | None = None
     description: str | None = None
     avatar: str | None = None
-    permission: str | None = None
+    permission: CanvasPermission = Field("me", description="省略时保留画布当前权限")
     canvas_type: str | None = Field(None, max_length=32, description="Canvas label; empty clears, omitted preserves")
     canvas_category: str | None = None
     release: bool | None = None
@@ -279,7 +294,8 @@ def templates(db: Session = Depends(get_db), user: User = Depends(manager)) -> J
     - 快速复制常用配置
     - 学习Canvas的DSL结构
     """
-    return get_json_result(data=CanvasTemplateService.list_for_tenant(db, user.id))
+    # Binding an active slot is an explicit choice made when creating a copy.
+    return get_json_result(data=[row.to_dict() for row in CanvasTemplateService.list_templates(db)])
 
 
 def _held_by_runs(held: Holding) -> JSONResponse:
@@ -419,6 +435,8 @@ def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user: A
     # 处理DSL格式
     try:
         req["dsl"] = CanvasReplicaService.normalize_dsl(req["dsl"])
+        if req["release"]:
+            validate_compiler_selectors(req["dsl"], required=True)
     except ValueError as e:
         return get_data_error_result(retmsg=str(e))
 
@@ -482,16 +500,24 @@ def update_agent(
         current = db.scalar(select(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == user.id).with_for_update())
         if current is None:
             return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
+        if "permission" in updates and updates["permission"] == current.permission.strip().lower():
+            updates.pop("permission")
         if not updates:
-            return get_json_result(data=True)
+            return get_json_result(data={"update_time": current.update_time})
 
         title = updates.get("title", current.title) or ""
         category = updates.get("canvas_category", current.canvas_category)
-        if ("title" in updates or "canvas_category" in updates) and _agent_title_exists(db, user.id, category, title, exclude_id=agent_id):
+        if ("title" in updates or "canvas_category" in updates) and _agent_title_exists(db, current.user_id, category, title, exclude_id=agent_id):
             return get_data_error_result(retmsg=f"{title} already exists.")
         if save_snapshot:
             updates.setdefault("release", False)
-            dsl = CanvasReplicaService.normalize_dsl(updates.get("dsl", current.dsl))
+            try:
+                dsl = CanvasReplicaService.normalize_dsl(updates.get("dsl", current.dsl))
+                if updates["release"]:
+                    validate_compiler_selectors(dsl, required=True)
+            except ValueError as error:
+                db.rollback()
+                return get_data_error_result(retmsg=str(error))
             _, created = UserCanvasVersionService.save_or_replace_latest(
                 db,
                 user_canvas_id=agent_id,
@@ -506,6 +532,10 @@ def update_agent(
             setattr(current, key, value)
         current.update_time = UserCanvasService.current_timestamp()
         current.update_date = UserCanvasService.current_datetime()
+        # before_update may set the final timestamp during flush. Capture it
+        # before commit releases the lock and expires the ORM instance.
+        db.flush()
+        saved_at = current.update_time
         db.commit()
     except Exception as error:
         db.rollback()
@@ -525,7 +555,7 @@ def update_agent(
         ):
             return get_data_error_result(retmsg="agent saved, but replica sync failed.")
 
-    return get_json_result(data=True)
+    return get_json_result(data={"update_time": saved_at})
 
 
 def get(canvas_id: str, db: Session = Depends(get_db), user: Any = Depends(manager)) -> JSONResponse:
@@ -742,6 +772,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         replica_payload = await asyncio.to_thread(CanvasReplicaService.load_for_run, canvas_id=req["id"], tenant_id=tenant_id, runtime_user_id=user_id)
         if stored_category != CanvasCategory.DataFlow:
             runtime_dsl = replica_payload["dsl"] if replica_payload is not None else draft_dsl
+            if is_ingestion_canvas(stored_category, runtime_dsl):
+                return get_data_error_result(retmsg="Document processing requires a dataflow preview.")
             files, inputs = await FileService.resolve_agent_runtime_inputs(user.id, files, inputs, dsl=runtime_dsl)
         if replica_payload is None:
             replica_payload = await asyncio.to_thread(
@@ -768,6 +800,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         try:
             # Bootstrap can observe a concurrently created replica. Validate the
             # executable snapshot as well before creating or scheduling Canvas.
+            if is_ingestion_canvas(stored_category, replica_dsl):
+                return get_data_error_result(retmsg="Document processing requires a dataflow preview.")
             await asyncio.to_thread(FileService.validate_agent_file_inputs, user.id, inputs, replica_dsl)
         except RuntimeAttachmentError as error:
             return get_data_error_result(retmsg=str(error))
@@ -1301,6 +1335,8 @@ async def upload(
         return get_json_result(data=await FileService.upload_infos(db, owner_id, file, url))
     except UploadInfoArgumentError as error:
         return get_data_error_result(retmsg=str(error))
+    except BrowserFetchError as error:
+        return get_json_result(data=False, retmsg=str(error), retcode=RetCode.SERVER_ERROR)
     except Exception:
         logging.warning("Agent runtime file upload failed")
         return get_json_result(data=False, retmsg="Unable to upload agent file.", retcode=RetCode.EXCEPTION_ERROR)
@@ -1413,9 +1449,12 @@ async def debug(
         return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
 
     try:
-        dsl_str, stored_canvas_id = await db.run_sync(  # TODO(async-phase4)
-            lambda s: (lambda cvs: (json.dumps(cvs.dsl), cvs.id))(UserCanvasService.get_by_id(s, req["id"]))
-        )
+        stored = await db.get(UserCanvas, agent_id)
+        if stored is None:
+            return get_data_error_result(retmsg="Canvas not found.")
+        if is_ingestion_canvas(stored.canvas_category, stored.dsl):
+            return get_data_error_result(retmsg="Document processing requires a dataflow preview.")
+        dsl_str, stored_canvas_id = json.dumps(stored.dsl), stored.id
 
         from agent.canvas import Canvas
         from agent.component.llm import LLM
@@ -1587,11 +1626,11 @@ async def update_agent_tags(
     return get_json_result(data=True)
 
 
-@router.get("/agents", summary="列出Canvas", response_description="成功获取Canvas列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/agents", summary="列出Canvas", response_description="成功获取Canvas列表", dependencies=[Depends(parse_pagination)])
 def list_canvas(
     keywords: str = Query("", description="搜索关键词"),
-    page: int = Query(0, description="页码"),
-    page_size: int = Query(0, description="每页数量", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("update_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     canvas_category: str | None = Query(None, description="Canvas类别"),
@@ -1608,8 +1647,8 @@ def list_canvas(
 
     参数：
     - **keywords**: 搜索关键词，匹配Canvas标题
-    - **page**: 页码，0表示不分页
-    - **page_size**: 每页数量，0表示不分页
+    - **page**: 页码，从 1 开始
+    - **page_size**: 每页数量，默认为 30，最多 100
     - **orderby**: 排序字段，默认按更新时间
     - **desc**: 是否降序排列
     - **canvas_category**: 逗号分隔的画布类别，可包含 compilation_template_group
@@ -1630,7 +1669,7 @@ def list_canvas(
 
     2. **指定所有者模式**（有owner_ids）：
        - 只查询指定所有者的Canvas
-       - 不分页，返回所有结果
+       - 按相同分页条件返回筛选结果
 
     权限逻辑：
     - 可以看到同租户下其他人的Canvas（如果设置为TEAM权限）
@@ -1656,8 +1695,6 @@ def list_canvas(
     authorized_owner_ids.add(user.id)
     if set(owner_id_list) - authorized_owner_ids:
         return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
-    if owner_id_list:
-        page = page_size = 0
     canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list or list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, categories, tags, canvas_type)
     return get_json_result(data={"canvas": canvas, "total": total})
 
@@ -1703,122 +1740,71 @@ async def trace(
     - 如果日志不存在返回空对象
     - 日志存储在Redis中
     """
+    if canvas.canvas_category != CanvasCategory.DataFlow and canvas.user_id != user.id:
+        return get_json_result(data=False, retcode=RetCode.OPERATING_ERROR, retmsg="Only the builder can inspect private tool calls.")
     try:
-        from core.utils.redis_conn import REDIS_CONN
-
-        redis = REDIS_CONN.REDIS
-        if redis is None:
-            raise RuntimeError("Agent log storage is unavailable.")
-        # Dataflow logs use canvas/message keys. Individual tool executions
-        # have distinct task IDs, and their arguments belong to the builder.
-        index = await asyncio.to_thread(redis.get, f"agent-log-task:{canvas_id}:{message_id}") if canvas.user_id == user.id else None
-        key = f"{json.loads(index) if index else canvas_id}-{message_id}-logs"
-        binary = await asyncio.to_thread(redis.get, key)
-        if not binary:
-            return get_json_result(data={})
-        return get_json_result(data=json.loads(binary))
-    except Exception as e:
-        logging.exception(e)
-        return server_error_response(e)
+        response = get_json_result(data=await read_canvas_logs(canvas, message_id, shared=False))
+    except PermissionError:
+        response = get_data_error_result(retmsg="Agent not found.")
+    except InvalidLogMessageID:
+        response = get_data_error_result(retmsg="Invalid message ID.")
+    except Exception:
+        logging.exception("Failed to read Agent logs")
+        response = get_data_error_result(retcode=RetCode.SERVER_ERROR, retmsg="Agent log storage is unavailable.")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
-@router.get("/agents/{canvas_id}/sessions", summary="获取Canvas会话列表", response_description="成功获取会话列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/agents/{canvas_id}/sessions", summary="获取Canvas会话列表", response_description="成功获取会话列表", dependencies=[Depends(parse_pagination)])
 async def sessions(
     canvas_id: str,
-    user_id: str | None = Query(None, description="用户ID筛选"),
-    exp_user_id: str | None = Query(None, description="实验用户ID筛选"),
-    page: int = Query(1, description="页码"),
-    page_size: int = Query(30, description="每页数量", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    request: Request,
+    session_id: str | None = Query(None, alias="id", description="会话 ID 精确匹配"),
+    user_id: str | None = Query(None, description="会话用户 ID"),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("update_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
-    keywords: str | None = Query(None, description="搜索关键词"),
+    keywords: str | None = Query(None, description="匹配会话 ID 或已保存的名称"),
     from_date: str | None = Query(None, description="开始日期"),
     to_date: str | None = Query(None, description="结束日期"),
-    dsl: bool = Query(True, description="是否包含DSL"),
+    dsl: bool = Query(True, description="是否包含 DSL"),
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
     canvas: UserCanvas = Depends(_require_canvas_access),
 ) -> JSONResponse:
-    """
-    获取Canvas的会话历史
-
-    概要：查询指定Canvas的所有对话会话，支持多维度筛选和分页。
-
-    参数：
-    - **canvas_id**: Canvas ID
-    - **user_id**: 用户ID，筛选特定用户的会话
-    - **page**: 页码
-    - **page_size**: 每页数量
-    - **orderby**: 排序字段
-    - **desc**: 是否降序
-    - **keywords**: 搜索关键词
-    - **from_date**: 开始日期
-    - **to_date**: 结束日期
-    - **dsl**: 是否包含DSL配置
-
-    返回：
-    - dict: 包含以下字段
-        - total: 总会话数
-        - sessions: 会话列表
-
-    会话信息包含：
-    - session_id: 会话ID
-    - user_id: 用户ID
-    - message: 消息历史
-    - dsl: Canvas配置（可选）
-    - create_time: 创建时间
-    - update_time: 更新时间
-
-    功能：
-    1. 验证Canvas访问权限
-    2. 根据条件筛选会话
-    3. 分页返回结果
-
-    权限要求：
-    - 用户必须是Canvas的所有者
-
-    筛选条件：
-    - 按用户筛选
-    - 按时间范围筛选
-    - 关键词搜索
-
-    异常处理：
-    - 如果无权限，返回 OPERATING_ERROR
-
-    注意：
-    - dsl字段可能较大，按需获取
-    - 支持日期范围查询
-    """
-
-    if exp_user_id:
-        sess = await db.run_sync(lambda session: API4ConversationService.get_names(session, canvas_id, exp_user_id))  # TODO(async-phase4)
-        return get_json_result(data={"total": len(sess), "sessions": sess})
-
-    include_dsl = dsl
-
+    """返回当前页 data 和符合筛选条件的总数 total。所有者可见详细日志，成员仅可见本人会话的 ID 和名称。"""
+    query = request.query_params
+    controls = ("id", "user_id", "keywords", "from_date", "to_date", "orderby", "desc", "dsl")
+    if "exp_user_id" in query or any(len(query.getlist(key)) > 1 for key in controls):
+        return get_data_error_result(retmsg="Invalid session query parameter.")
+    if orderby not in {"id", "name", "create_time", "create_date", "update_time", "update_date", "tokens", "duration", "round", "thumb_up"}:
+        return get_data_error_result(retmsg="Invalid session order.")
+    if any(key in query and query[key] not in {"true", "false", "True", "False"} for key in ("desc", "dsl")):
+        return get_data_error_result(retmsg="Invalid session flag.")
+    owner = canvas.user_id == user.platform_user_id
     try:
-        total, sess = await db.run_sync(  # TODO(async-phase4)
-            lambda session: API4ConversationService.get_list(
-                session,
-                canvas_id,
-                user.id,
-                page,
-                page_size,
-                orderby,
-                desc,
-                None,
-                user_id,
-                include_dsl,
-                keywords or "",
-                from_date,
-                to_date,
-                exp_user_id=exp_user_id,
-                source="agent",
-            )
+        count, rows = API4ConversationService.page_queries(
+            canvas_id,
+            page,
+            page_size,
+            orderby,
+            desc,
+            session_id=session_id,
+            user_id=user_id,
+            include_dsl=dsl,
+            keywords=keywords or "",
+            from_date=from_date,
+            to_date=to_date,
+            source="agent",
+            runner_id=None if owner else user.platform_user_id,
         )
-        return get_json_result(data={"total": total, "sessions": [_normalize_agent_session(item) for item in sess]})
-    except Exception as e:
-        return server_error_response(e)
+    except (ValueError, OverflowError):
+        return get_data_error_result(retmsg="Invalid session date range.")
+    total = (await db.execute(count)).scalar_one()
+    records = (await db.execute(rows)).mappings()
+    items = [_normalize_agent_session(dict(row)) if owner else dict(row) for row in records]
+    return JSONResponse(content=jsonable_encoder({"code": RetCode.SUCCESS, "message": "success", "data": items, "total": total}))
 
 
 @router.post("/agents/{canvas_id}/sessions", summary="创建Canvas会话", response_description="成功创建会话")
@@ -1890,8 +1876,11 @@ async def get_session(
     返回：
     - dict: 会话的完整信息
     """
-    conv = await db.get(API4Conversation, session_id)
-    if conv is None or conv.dialog_id != canvas_id or conv.source != "agent":
+    query = select(API4Conversation).where(API4Conversation.id == session_id, API4Conversation.dialog_id == canvas_id, API4Conversation.source == "agent")
+    if canvas.user_id != user.platform_user_id:
+        query = query.where(API4ConversationService.runner_scope(user.platform_user_id))
+    conv = await db.scalar(query)
+    if conv is None:
         return get_data_error_result(retmsg="Session not found.")
     return get_json_result(data=_normalize_agent_session(conv.to_dict()))
 
@@ -2002,7 +1991,7 @@ def _is_truthy(value: object) -> bool:
     return isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-_WEBHOOK_SECURITY_REQUIRED = "Webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks."
+_WEBHOOK_SECURITY_REQUIRED = "webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks"
 
 
 def _allow_anonymous_webhook(security_cfg: object) -> bool:
@@ -2051,7 +2040,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg="Canvas not found.")
 
     # 2. Check canvas category
-    if cvs.canvas_category == CanvasCategory.DataFlow:
+    if is_ingestion_canvas(cvs.canvas_category, cvs.dsl):
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg="Dataflow can not be triggered by webhook.")
 
     # 3. Load DSL from canvas
@@ -2205,12 +2194,12 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
         token_value = token_cfg.get("token_value")
 
         if not header or not token_value:
-            raise ValueError("Invalid token authentication")
+            raise ValueError("invalid token authentication")
         if is_test and header.lower() == "authorization":
             header = "x-webhook-authorization"
         provided = request.headers.get(header)
         if not provided or not hmac.compare_digest(provided.encode(), token_value.encode()):
-            raise Exception("Invalid token authentication")
+            raise Exception("invalid token authentication")
 
     def _validate_basic_auth(security_cfg: dict[str, Any]) -> None:
         """Validate HTTP Basic Auth credentials."""
@@ -2227,9 +2216,9 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
             decoded = base64.b64decode(encoded).decode("utf-8")
             provided_user, provided_pass = decoded.split(":", 1)
             if not username or not password or not hmac.compare_digest(provided_user.encode(), username.encode()) or not hmac.compare_digest(provided_pass.encode(), password.encode()):
-                raise Exception("Invalid Basic Auth credentials")
+                raise Exception("invalid basic auth credentials")
         except Exception:
-            raise Exception("Invalid Basic Auth credentials")
+            raise Exception("invalid basic auth credentials")
 
     def _validate_jwt_auth(security_cfg: dict[str, Any]) -> dict[str, Any]:
         """Validate JWT token in Authorization header."""
@@ -2598,7 +2587,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
                         if agent_event_error(ans) or canvas.error:
                             raise RuntimeError("Webhook execution failed.")
                         if is_test:
-                            append_webhook_trace(agent_id, start_ts, ans)
+                            append_webhook_trace(agent_id, start_ts, normalize_agent_event(ans))
                         if background:
                             continue
                         if ans["event"] == "message":

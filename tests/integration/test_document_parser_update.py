@@ -518,6 +518,17 @@ def test_retired_parser_real_http_fullstores_zero_private_calls(parser_api: dict
     save(evidence, record)
 
 
+def test_partial_raptor_patch_preserves_siblings_and_explicit_zero(parser_api: dict[str, Any]) -> None:
+    expected = {"use_raptor": False, "future": None}
+    for changes in ({"clustering_threshold": 0.0, "clustering_ratio": 1.0}, {"max_token": 1024}, {"clustering_ratio": 0.0}):
+        expected.update(changes)
+        saved = patch(parser_api, {"parser_config": {"raptor": changes}})["data"]
+        assert saved["parser_config"]["raptor"] == expected
+        rows = snapshot(parser_api)["sql"][Document.__tablename__]
+        row = next(row for row in rows if row["id"] == parser_api["docs"]["a"])
+        assert row["parser_config"]["raptor"] == expected
+
+
 def test_real_http_save_same_config_and_reset_exact_images(parser_api: dict[str, Any]) -> None:
     env = parser_api
     original = snapshot(env)
@@ -646,6 +657,9 @@ def test_general_alias_does_not_reset_existing_naive_generation(parser_api: dict
         ({"pipeline_id": "INVALID"}, 400),
         ({"pipeline_id": "a" * 32, "chunk_method": "paper"}, 400),
         ({"parser_config": {"ext": {}}}, 422),
+        ({"parser_config": {"raptor": {"clustering_threshold": 0, "threshold": 0.3}}}, 422),
+        ({"parser_config": {"raptor": {"clustering_ratio": False}}}, 422),
+        ({"parser_config": {"raptor": {"max_token": 511}}}, 400),
         ({"parser_config": {"chunk_token_num": "512"}}, 422),
         ({"parser_config": {"chunk_token_num": 8193}}, 400),
         ({"parser_config": {"pages": [[3, 2]]}}, 400),
@@ -864,6 +878,18 @@ def test_non_parser_patches_preserve_pipeline_and_history_until_explicit_switch(
     assert after["index"]["foreign"] == before["index"]["foreign"]
     assert env["storage"].get_bytes(env["ids"]["kb"], "history.png") is None
     assert env["storage"].get_bytes(env["ids"]["kb"], "shared.png") is not None
+
+
+def test_patch_combined_metadata_keeps_typed_values_and_replaces_snapshot(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    submitted = {"people": [" 关羽、孙权，曹操 ", "关羽|周瑜;张辽；赵云", "||"], "mixed": ["x,y", 2026, True, "2026", "x", 2026, False], "title": "Ada,Bob"}
+    expected = {"people": ["关羽", "孙权", "曹操", "周瑜", "张辽", "赵云", "||"], "mixed": ["x", "y", 2026, True, "2026", False], "title": "Ada,Bob"}
+    assert patch(env, {"meta_fields": submitted})["data"]["meta_fields"] == expected
+    with Session(env["engine"]) as db:
+        assert db.get(DocumentMetadata, env["docs"]["a"]).meta_fields == expected
+    assert patch(env, {"meta_fields": {"title": "only"}})["data"]["meta_fields"] == {"title": "only"}
+    with Session(env["engine"]) as db:
+        assert db.get(DocumentMetadata, env["docs"]["a"]).meta_fields == {"title": "only"}
 
 
 def test_rename_and_enabled_preserve_full_native_history_and_shared_sources(parser_api: dict[str, Any]) -> None:
@@ -1964,7 +1990,7 @@ def test_document_preview_missing_empty_and_storage_uncertainty(parser_api: dict
             if status == 200:
                 assert response.content == b""
             else:
-                assert response.json() == {"code": 102 if status == 404 else 500, "message": "Document not found!" if status == 404 else "Document could not be read.", "data": None}
+                assert response.json() == {"code": 102 if status == 404 else 500, "message": "document not found" if status == 404 else "Document could not be read.", "data": None}
             results.append({"status": response.status_code, "body": response.content})
         for token in [None, env["tokens"]["other"]]:
             reads.clear()
@@ -2070,11 +2096,13 @@ def test_template_patch_preserves_original_chunks_vectors_and_counts(parser_api:
         for group, owner in [(old, tenant), (new, tenant), (foreign, env["ids"]["other"])]:
             db.add(CompilationTemplateGroup(id=group, tenant_id=owner, name=group, scope="file", templates=[{"name": "Tree", "id": uuid4().hex, "kind": "tree", "config": {}}]))
         source = db.get_one(Document, doc)
-        source.parser_config = {**source.parser_config, "ext": {GROUP_FIELD: old}}
+        source.parser_config = {**source.parser_config, GROUP_FIELD: [old]}
         source.token_num = db.get_one(Knowledgebase, kb).token_num = 41
         db.commit()
     before = snapshot(env)
     assert all(len(row["q_768_vec"]) == 768 for row in before["index"]["kb"]["rows"])
+    patch(env, {"parser_config": {"ext": {GROUP_FIELD: [new]}}}, status=422)
+    assert snapshot(env) == before
     patch(env, {"parser_config": {GROUP_FIELD: [foreign]}}, status=400)
     assert snapshot(env) == before
     for payload, expected in [
@@ -2177,7 +2205,8 @@ def test_chunk_writers_reject_other_document_before_any_mutation(parser_api: dic
     class Embedding(LLMBundle):
         def __init__(self, db: Session, *args: Any) -> None:
             self.db, self.langfuse, self.max_length = db, None, 8192
-            self.model_config, self.mdl = {"llm_factory": "Builtin"}, Provider()
+            self.llm_name = "controlled-local-embedding"
+            self.model_config, self.mdl = {"llm_factory": "Builtin", "llm_name": self.llm_name}, Provider()
 
     monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "LLMBundle", Embedding)
     monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "get_tenant_default_model_by_type", lambda *args: {"llm_factory": "Builtin"})

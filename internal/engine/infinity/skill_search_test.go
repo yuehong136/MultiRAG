@@ -26,7 +26,7 @@ func TestSkillDenseFilters(t *testing.T) {
 		}
 	}
 	for _, req := range []*types.SearchRequest{{IndexNames: []string{"skill_a", "multirag_b"}}, {IndexNames: []string{"skill_a"}, KbIDs: []string{"b"}}} {
-		if _, err := (&infinityEngine{}).Search(t.Context(), req); err == nil || !strings.Contains(err.Error(), "dedicated") {
+		if _, err := (&Engine{}).Search(t.Context(), req); err == nil || !strings.Contains(err.Error(), "dedicated") {
 			t.Fatal(err)
 		}
 	}
@@ -34,7 +34,7 @@ func TestSkillDenseFilters(t *testing.T) {
 
 func TestSkillSearchInfinityScratch(t *testing.T) {
 	cfg, _ := infinityScratchConfig(t)
-	e, err := NewEngine(&cfg)
+	e, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ func TestIngestionLogDefinition(t *testing.T) {
 			"outputs":{"text":{"value":"PRIVATE"},"json":{"value":[{"vector":[1],"blob":"PRIVATE"}]},"_elapsed_time":{"value":7}}},
 			"component_name":"Parser"},"upstream":["File"]}},
 		"graph":{"nodes":[{"id":"Parser","data":{"form":{"debug_inputs":"PRIVATE","outputs":{"data":"PRIVATE"},"fields":["file"]}}}],"edges":[]},
-		"globals":{"sys.files":"PRIVATE","mode":"default"},"variables":{"file":"name","p":[{"type":"Person_ Da-Ta","value":"PRIVATE"}]},
+		"globals":{"sys.files":"PRIVATE","mode":"default"},"variables":{"file":"name","p":[{"type":"Person_ Da-Ta","value":"PRIVATE","q_1024_vec":[0.5],"q_1024_vector":"keep"}]},
 		"path":["File","Parser"],"task_id":"task","messages":["PRIVATE"],"trace":"PRIVATE","history":["PRIVATE"],"state":"PRIVATE"
 	}} `
 	if err := json.Unmarshal([]byte(saved), &source); err != nil {
@@ -37,7 +37,7 @@ func TestIngestionLogDefinition(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{
 		"components":{"Parser":{"params":{},"obj":{"params":{"setups":{"file":"original","chunks":"section","state":"condition","inputs":"choices"}},"component_name":"Parser"},"upstream":["File"]}},
 		"graph":{"nodes":[{"id":"Parser","data":{"form":{"fields":["file"]}}}],"edges":[]},
-		"globals":{"mode":"default"},"variables":{"file":"name","p":[{"type":"Person_ Da-Ta","value":"[PERSON_DATA_DECRYPTED]"}]},
+		"globals":{"mode":"default"},"variables":{"file":"name","p":[{"type":"Person_ Da-Ta","value":"[PERSON_DATA_DECRYPTED]","q_1024_vector":"keep"}]},
 		"path":["File","Parser"],"task_id":"task"
 	}`), &expected); err != nil {
 		t.Fatal(err)

@@ -6,12 +6,13 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import aclosing
 from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +32,7 @@ from api.db.joint_services.tenant_model_service import (
 )
 from api.db.model_contract import ModelID, parse_model_id
 from api.db.services.api_service import API4ConversationService
-from api.db.services.canvas_service import AgentShareScope, UserCanvasService, agent_event_error, completion_openai
+from api.db.services.canvas_service import AgentShareScope, InvalidLogMessageID, UserCanvasService, agent_event_error, completion_openai, is_ingestion_canvas, read_canvas_logs
 from api.db.services.canvas_service import completion as agent_completion
 from api.db.services.conversation_service import ConversationService, async_completion, async_iframe_completion, validate_iframe_access
 from api.db.services.dialog_service import DialogService, async_ask, gen_mindmap
@@ -58,7 +59,9 @@ from api.utils.api_utils import (
     server_error_response,
     token_required,
 )
+from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_pagination
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata_async, resolve_reference_metadata_preferences
+from api.utils.search_generation import search_generation
 from common import settings
 from common.constants import LLMType, RetCode, StatusEnum
 from common.metadata_utils import apply_meta_data_filter, convert_conditions, meta_filter
@@ -67,7 +70,27 @@ from core.app.tag import label_question
 from core.prompts.generator import cross_languages, keyword_extraction
 from core.prompts.template import load_prompt
 
-router = APIRouter()
+
+class _BotRoute(APIRoute):
+    """Report invalid share credentials without invalidating a browser session."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        if not any(dep.call in (beta_token_required, async_beta_token_required) for dep in self.dependant.dependencies):
+            return handler
+
+        async def shared(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except SDKAuthError:
+                response = get_error_data_result(retcode=RetCode.DATA_ERROR, retmsg="Authorization is not valid!")
+                response.headers["Cache-Control"] = "no-store"
+                return response
+
+        return shared
+
+
+router = APIRouter(route_class=_BotRoute)
 attachment_router = APIRouter(route_class=DocumentFileRoute)
 image_router = APIRouter(route_class=ImageReadRoute)
 
@@ -185,8 +208,8 @@ class SearchBotRetrievalTestRequest(BaseModel):
     reference_metadata: ReferenceMetadata | None = None
     kb_id: str | list[str]
     question: str
-    page: int | None = 1
-    size: int | None = 30
+    page: int = Field(default=1, ge=1, strict=True)
+    size: int = Field(default=30, ge=1, le=REST_API_MAX_PAGE_SIZE, strict=True)
     similarity_threshold: float | None = 0.0
     vector_similarity_weight: float | None = 0.3
     use_kg: bool | None = False
@@ -199,9 +222,23 @@ class SearchBotRetrievalTestRequest(BaseModel):
     keyword: bool | None = False
     highlight: bool | None = False
 
+    @model_validator(mode="before")
+    @classmethod
+    def check_pagination(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        if "page_size" in data:
+            raise ValueError("Use size for shared retrieval.")
+        # Null JSON pointers select the defaults. Validate before Pydantic
+        # can turn strings, booleans or floats into integers.
+        page = 1 if data.get("page") is None else data["page"]
+        size = 30 if data.get("size") is None else data["size"]
+        validate_pagination(page, size)
+        return {**data, "page": page, "size": size}
+
 
 class SearchBotRelatedQuestionsRequest(BaseModel):
-    question: str
+    question: str = ""
     search_id: str | None = ""
 
 
@@ -603,7 +640,7 @@ async def chatbot_completions(
             async for answer in answers:
                 return get_result(data=answer)
     except PermissionError:
-        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="Authentication error: no access to this chatbot!")
+        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="authentication error: no access to this chatbot")
     except Exception:
         return get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Completion failed.")
     return get_error_data_result(retmsg="No answer returned.")
@@ -640,8 +677,10 @@ async def agent_bot_completions(
 ) -> Response:
     # A beta credential belongs to its issuer. Team membership does not
     # authorize publishing another owner's canvas through a shared bot.
-    if await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id)) != tenant_id:
+    canvas = await db.scalar(select(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == tenant_id))
+    if canvas is None or is_ingestion_canvas(canvas.canvas_category, canvas.dsl):
         return get_error_data_result(retmsg="Agent not found.")
+    del canvas
     req = body.model_dump()
     req["share_scope"] = AgentShareScope(tenant_id, agent_id)
     if release is not None and req.get("release") is None:
@@ -716,7 +755,7 @@ def begin_inputs(
             tenant_id=tenant_id,
         )
     except LookupError:
-        return get_error_data_result(retmsg=f"Can't find agent by ID: {agent_id}")
+        return get_error_data_result(retmsg=f"can't find agent by ID: {agent_id}")
     except PermissionError as e:
         return get_error_data_result(retmsg=str(e))
 
@@ -742,29 +781,20 @@ async def agent_bot_logs(
     tenant_id: str = Depends(async_beta_token_required),
 ) -> JSONResponse:
     """Expose only the public tool timeline for this share's own execution."""
-    from core.utils.redis_conn import REDIS_CONN
-
-    if await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id)) != tenant_id:
+    canvas = await db.scalar(select(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == tenant_id))
+    if canvas is None:
         return get_error_data_result(retmsg="Agent not found.")
     try:
-        redis = REDIS_CONN.REDIS
-        if redis is None:
-            raise RuntimeError("Agent log storage is unavailable.")
-        # Task IDs change on every turn. Only the server-created mapping
-        # selects a task. Never read an arbitrary key supplied by a visitor.
-        index = await asyncio.to_thread(redis.get, f"agent-log-task:{agent_id}:{message_id}")
-        raw = await asyncio.to_thread(redis.get, f"{json.loads(index)}-{message_id}-logs") if index else None
-        timeline = []
-        if raw:
-            for step in json.loads(raw):
-                calls = [{key: call[key] for key in ("path", "tool_name", "elapsed_time") if key in call} for call in step["trace"]]
-                timeline.append({"component_id": step["component_id"], "trace": calls})
-        response = get_result(data=timeline or {})
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        response = get_result(data=await read_canvas_logs(canvas, message_id, shared=True))
+    except PermissionError:
+        response = get_error_data_result(retmsg="Agent not found.")
+    except InvalidLogMessageID:
+        response = get_error_data_result(retmsg="Invalid message ID.")
     except Exception:
         logging.exception("Failed to read shared agent logs")
-        return get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Agent log storage is unavailable.")
+        response = get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Agent log storage is unavailable.")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @attachment_router.get("/agentbots/{agent_id}/attachments/{attachment_id}", summary="下载公开 Agent 附件")
@@ -844,7 +874,7 @@ async def ask_about_embedded(
     return resp
 
 
-@router.post("/searchbots/retrieval_test", summary="搜索机器人检索测试")
+@router.post("/searchbots/retrieval", summary="搜索机器人检索测试")
 async def retrieval_test_embedded(
     body: SearchBotRetrievalTestRequest,
     db: AsyncSession = Depends(get_async_db),
@@ -852,8 +882,8 @@ async def retrieval_test_embedded(
 ) -> JSONResponse:
     req = body.model_dump()
 
-    page = int(req.get("page", 1))
-    size = int(req.get("size", 30))
+    page = body.page
+    size = body.size
     question = req["question"]
     kb_ids = req["kb_id"]
     if isinstance(kb_ids, str):
@@ -1003,8 +1033,11 @@ async def related_questions_embedded(
     if not isinstance(search_config, dict):
         return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search configuration.")
     chat_id = search_config.get("chat_id", "")
-    gen_conf = search_config.get("llm_setting", {"temperature": 0.9})
-    if (chat_id != "" and parse_model_id(chat_id) is None) or not isinstance(gen_conf, dict):
+    try:
+        gen_conf = search_generation(search_config)
+    except ValueError:
+        return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search model or generation settings.")
+    if chat_id != "" and parse_model_id(chat_id) is None:
         return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search model or generation settings.")
 
     def build_bundle(s: Session) -> LLMBundle:

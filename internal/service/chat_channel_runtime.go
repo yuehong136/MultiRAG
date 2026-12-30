@@ -30,7 +30,7 @@ func (s *ChatChannelService) ChannelStatus(ctx context.Context, actor, id string
 	if actor == "" || id == "" {
 		return nil, common.CodeAuthenticationError, dao.ErrChannelAccess
 	}
-	rows, err := dao.WhatsAppAccounts(ctx, dao.DB, id)
+	rows, err := dao.ChannelAccounts(ctx, dao.DB, id)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -38,14 +38,14 @@ func (s *ChatChannelService) ChannelStatus(ctx context.Context, actor, id string
 		return nil, common.CodeAuthenticationError, dao.ErrChannelAccess
 	}
 	a := rows[0]
-	if pairGeneration != 0 && pairGeneration != a.Generation {
+	if pairGeneration != 0 && (pairGeneration != a.Generation || a.Provider != "whatsapp") {
 		return nil, common.CodeDataError, ErrInvalidChannel
 	}
 	state := core.Snapshot{Status: "waiting"}
 	if s.runtime != nil {
 		state = s.runtime.Snapshot(a).Current(time.Now())
 	}
-	if err := dao.CurrentWhatsAppAccount(ctx, dao.DB, a); err != nil {
+	if err := dao.CurrentChannelAccount(ctx, dao.DB, a); err != nil {
 		if errors.Is(err, dao.ErrChannelAccess) {
 			return nil, common.CodeAuthenticationError, err
 		}
@@ -88,7 +88,7 @@ func (s *ChatSessionService) answerChannel(ctx context.Context, a core.Account, 
 	mutex := &s.channelLocks[sha256.Sum256([]byte(sessionID))[0]]
 	mutex.Lock()
 	defer mutex.Unlock()
-	if err := dao.CurrentWhatsAppAccount(ctx, dao.DB, a); err != nil {
+	if err := dao.CurrentChannelAccount(ctx, dao.DB, a); err != nil {
 		return "", err
 	}
 	dialog, err := readCompletionDialog(ctx, a.TenantID, a.DialogID)
@@ -107,7 +107,7 @@ func (s *ChatSessionService) answerChannel(ctx context.Context, a core.Account, 
 			return "", err
 		}
 		session.ID = sessionID
-		title := "WhatsApp"
+		title := map[string]string{"whatsapp": "WhatsApp", "telegram": "Telegram", "dingtalk": "DingTalk", "discord": "Discord", "feishu": "Feishu", "qqbot": "QQ Bot", "wecom": "WeCom", "line": "LINE"}[a.Provider]
 		session.Name = &title
 	} else if err != nil {
 		return "", err
@@ -139,7 +139,7 @@ func (s *ChatSessionService) answerChannel(ctx context.Context, a core.Account, 
 		if e := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id=? AND tenant_id=?", a.ChannelID, a.TenantID).Take(&lock).Error; e != nil {
 			return e
 		}
-		if e := dao.CurrentWhatsAppAccount(ctx, tx, a); e != nil {
+		if e := dao.CurrentChannelAccount(ctx, tx, a); e != nil {
 			return e
 		}
 		return s.persistCompletion(ctx, tx, a.TenantID, session, history, frame.Answer, eventID, time.Now().Unix(), refs, create)
@@ -147,7 +147,7 @@ func (s *ChatSessionService) answerChannel(ctx context.Context, a core.Account, 
 	if err != nil {
 		return "", err
 	}
-	if err = dao.CurrentWhatsAppAccount(ctx, dao.DB, a); err != nil {
+	if err = dao.CurrentChannelAccount(ctx, dao.DB, a); err != nil {
 		return "", err
 	}
 	return frame.Answer, nil

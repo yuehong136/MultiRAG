@@ -30,13 +30,14 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	"multirag/internal/ingestion/knowledge_compile"
+	serverconfig "multirag/internal/server/config"
 )
 
 const documentStatusRecoveryError = "Document status recovery could not be confirmed; retry to reconcile."
 
 // NewDocumentStatusService supplies explicit storage dependencies for isolated hosts.
-func NewDocumentStatusService(db *gorm.DB, store engine.DocEngine, engineType server.EngineType) *DocumentService {
+func NewDocumentStatusService(db *gorm.DB, store engine.DocEngine, engineType serverconfig.EngineType) *DocumentService {
 	svc := NewDocumentService(store)
 	svc.db, svc.engineType = db, engineType
 	return svc
@@ -126,7 +127,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 	var update func(context.Context, map[string]interface{}, map[string]interface{}, string, string) error
 	if s.docEngine == nil {
 		err = errors.New("document store unavailable")
-	} else if s.engineType == server.EngineInfinity {
+	} else if s.engineType == serverconfig.EngineInfinity {
 		factory, ok := s.docEngine.(interface {
 			OpenDocumentStatusStore() (types.DocumentStatusStore, error)
 		})
@@ -148,7 +149,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 	} else if counter, ok := s.docEngine.(interface {
 		DocumentChunkCount(context.Context, string, string, string) (int64, error)
 	}); ok {
-		if s.engineType == server.EngineElasticsearch {
+		if s.engineType == serverconfig.EngineElasticsearch || s.engineType == serverconfig.EngineSereneDB {
 			prefix = "multirag_" + kb.TenantID
 		}
 		count, err = counter.DocumentChunkCount(ctx, prefix, datasetID, id)
@@ -162,6 +163,10 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 	write := func(target string) error {
 		return update(ctx, map[string]interface{}{"doc_id": id}, map[string]interface{}{"available_int": statusInt(target)}, prefix, datasetID)
 	}
+	var event *knowledgecompile.Event
+	if err == nil && (doc.Status == nil || *doc.Status != status) {
+		event, err = knowledgecompile.RefreshDocument(tx, kb.TenantID, kb.ID, id)
+	}
 	attempted := err == nil && count > 0
 	if attempted {
 		err = write(status)
@@ -173,6 +178,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 		err = tx.Commit().Error
 	}
 	if err == nil {
+		knowledgecompile.Notify(ctx, event)
 		return ""
 	}
 	if rollback := tx.Rollback().Error; rollback != nil && !errors.Is(rollback, gorm.ErrInvalidTransaction) && !errors.Is(rollback, sql.ErrTxDone) {

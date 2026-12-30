@@ -36,6 +36,7 @@ import (
 
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/parser/chunk"
 )
 
 const ComponentNameOneChunker = "OneChunker"
@@ -162,7 +163,7 @@ func emitOneFromItems(items, chunks []schema.ChunkDoc) map[string]any {
 			img = it.Image
 		}
 	}
-	merged := strings.Join(parts, "\n")
+	merged, _ := chunk.JoinParagraphs(parts, nil)
 	if strings.TrimSpace(merged) == "" && img == "" {
 		return emptyOutputs()
 	}

@@ -105,10 +105,17 @@ func (e *datasetChunkEngine) DeleteMetadata(ctx context.Context, condition map[s
 	}
 	return e.DocEngine.DeleteMetadata(ctx, condition, tenant)
 }
-func (e *datasetChunkEngine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]any, tenant string) error {
+func (e *datasetChunkEngine) PatchMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string) error {
 	e.writes.Add(1)
 	if e.fail.Load() {
 		return errors.New("controlled storage failure")
+	}
+	return e.DocEngine.PatchMetadata(ctx, id, kb, fields, removed, tenant)
+}
+func (e *datasetChunkEngine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]any, tenant string) error {
+	e.writes.Add(1)
+	if e.fail.Load() {
+		return errors.New("private storage details: document not found on shard")
 	}
 	return e.DocEngine.UpdateMetadata(ctx, id, kb, fields, tenant)
 }
@@ -140,10 +147,10 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		t.Fatal("registered scratch HTTP port is required")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.InitVariables(statusSigningStore{secret: strings.Repeat("owned-chunk-", 4)}); err != nil {
+	if err := server.InitVariables(t.Context(), statusSigningStore{secret: strings.Repeat("owned-chunk-", 4)}); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned chunk acceptance")
@@ -215,9 +222,9 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 	var store engine.DocEngine
 	switch kind {
 	case "infinity":
-		store, err = infengine.NewEngine(&cfg.Infinity)
+		store, err = infengine.NewEngine(cfg.Infinity)
 	case "elasticsearch":
-		store, err = esengine.NewEngine(&cfg.ES)
+		store, err = esengine.NewEngine(cfg.ES)
 	default:
 		t.Fatal("explicit document engine kind required")
 	}
@@ -723,13 +730,56 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if before != counter.writes.Load() || !reflect.DeepEqual(readMeta(cfg.Tenant, a, "doc-a"), rowsBefore) {
 			t.Fatal("invalid or denied request wrote metadata")
 		}
+		readFields := func() map[string]any {
+			t.Helper()
+			rows := readMeta(cfg.Tenant, a, "doc-a")
+			if len(rows) != 1 {
+				t.Fatalf("metadata readback: got %d rows for doc-a, want one", len(rows))
+			}
+			fields, err := serviceMetadataFields(rows[0]["meta_fields"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fields
+		}
 		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0}"}`, 0)
+		want := map[string]any{"a.b'[]": "literal", "rank": json.Number("0")}
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("full replacement retained old fields", fields)
+		}
+		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0,\"kind\":\"a\",\"enabled\":false}"}`, 1)
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("invalid boolean changed metadata", fields)
+		}
+		if kind == "elasticsearch" {
+			// The pre-existing field has a boolean mapping, even after replacement.
+			// A rejected change of type must not expose the store's value preview.
+			reply := request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"enabled\":0}"}`, 1)
+			if reply["message"] != "Failed to set metadata." {
+				t.Fatal("unexpected storage error response")
+			}
+			if fields := readFields(); !reflect.DeepEqual(fields, want) {
+				t.Fatal("rejected storage update changed metadata", fields)
+			}
+		}
+		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0,\"kind\":\"a\",\"zero_count\":0}"}`, 0)
+		want["zero_count"], want["kind"] = json.Number("0"), "a"
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("full replacement lost values", fields)
+		}
+		missing := request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"missing","meta":"{}"}`, 1)
+		if missing["message"] != "Document not found." {
+			t.Fatal("incorrect missing document response")
+		}
 		counter.fail.Store(true)
+		rejected := request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"rank\":3}"}`, 1)
+		if rejected["message"] != "Failed to set metadata." {
+			t.Fatal("a storage message must not be treated as a missing document")
+		}
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"rank\"]"}`, 500)
 		counter.fail.Store(false)
-		afterFailure, err := serviceMetadataFields(readMeta(cfg.Tenant, a, "doc-a")[0]["meta_fields"])
-		if err != nil || afterFailure["rank"] != json.Number("0") {
-			t.Fatalf("failure changed metadata %v rank type=%T err=%v", afterFailure, afterFailure["rank"], err)
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("failure changed metadata", fields)
 		}
 		binary := os.Getenv("MULTIRAG_GO_DATASET_CHUNK_CLI")
 		run := func(input string) {
@@ -742,12 +792,11 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		}
 		run(`DELETE METADATA OF DOCUMENT 'doc-a' KEYS '["rank"]';`)
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"a.b'[]\"]"}`, 0)
-		fields, err := serviceMetadataFields(readMeta(cfg.Tenant, a, "doc-a")[0]["meta_fields"])
-		if err != nil || fields["rank"] != nil || fields["a.b'[]"] != nil || fields["enabled"] != false || fields["kind"] != "a" {
-			t.Fatal("partial key deletion wrong", fields, err)
+		if fields := readFields(); !reflect.DeepEqual(fields, map[string]any{"zero_count": json.Number("0"), "kind": "a"}) {
+			t.Fatal("partial key deletion wrong", fields)
 		}
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"absent\"]"}`, 0)
-		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"enabled\",\"kind\"]"}`, 0)
+		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"zero_count\",\"kind\"]"}`, 0)
 		if len(readMeta(cfg.Tenant, a, "doc-a")) != 0 {
 			t.Fatal("last-key deletion left row")
 		}

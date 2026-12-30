@@ -14,10 +14,12 @@ func itemText(item map[string]any) string {
 	return strings.TrimSpace(text)
 }
 
-func isEnglishItems(items []map[string]any) bool {
+const tocLanguageSampleSize = 200
+
+func isEnglishTexts(texts []string) bool {
 	total, english := 0, 0
-	for _, item := range items {
-		text := itemText(item)
+	for _, text := range texts {
+		text = strings.TrimSpace(text)
 		if text == "" {
 			continue
 		}
@@ -25,11 +27,24 @@ func isEnglishItems(items []map[string]any) bool {
 		if englishTOCText.MatchString(text) {
 			english++
 		}
-		if total == 200 {
+		if total == tocLanguageSampleSize {
 			break
 		}
 	}
 	return english*5 > total*4
+}
+
+func isEnglishItems(items []map[string]any) bool {
+	texts := make([]string, 0, min(tocLanguageSampleSize, len(items)))
+	for _, item := range items {
+		if text := itemText(item); text != "" {
+			texts = append(texts, text)
+			if len(texts) == tocLanguageSampleSize {
+				break
+			}
+		}
+	}
+	return isEnglishTexts(texts)
 }
 
 func isTOCHeading(text string) bool {

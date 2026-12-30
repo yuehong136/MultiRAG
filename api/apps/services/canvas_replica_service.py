@@ -6,6 +6,7 @@ from typing import Any
 
 from agent.dsl_migration import normalize_chunker_dsl
 from api.db import CanvasCategory
+from api.utils.compiler_selector import validate_compiler_selectors
 from core.utils.redis_conn import REDIS_CONN, RedisDistributedLock
 
 
@@ -31,7 +32,7 @@ class CanvasReplicaService:
     LOCK_RETRY_SLEEP_SECS = 0.2
 
     @classmethod
-    def normalize_dsl(cls, dsl):
+    def normalize_dsl(cls, dsl: Any) -> dict[str, Any]:
         """Normalize DSL to a JSON-serializable dict. Raise ValueError on invalid input."""
         normalized = dsl
         if isinstance(normalized, str):
@@ -43,6 +44,7 @@ class CanvasReplicaService:
         if not isinstance(normalized, dict):
             raise ValueError("DSL must be a JSON object.")
 
+        validate_compiler_selectors(normalized)
         try:
             return json.loads(json.dumps(normalize_chunker_dsl(normalized), ensure_ascii=False))
         except Exception as e:

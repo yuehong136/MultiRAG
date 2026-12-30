@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"multirag/internal/common"
+	"multirag/internal/tokenizer"
 )
 
 // Bound models hold a request-scoped driver, resolved name and credentials.
@@ -52,6 +55,35 @@ func (m *EmbeddingModel) ValidateDimension(config *EmbeddingConfig) error {
 	return nil
 }
 
+// embeddingInputs uses a token budget rather than bytes or runes. Inputs
+// may be shared by several embedders, so only write to a private slice.
+func embeddingInputs(ctx context.Context, texts []string, budget int, fillBlank bool) ([]string, error) {
+	result := texts
+	copied := false
+	for i, text := range texts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		value := text
+		if fillBlank && strings.TrimSpace(text) == "" {
+			value = " "
+		} else if budget > 0 && len(text) > budget {
+			value = tokenizer.TrimContentToTokenLimit(text, budget)
+			if value == "" {
+				return nil, fmt.Errorf("embedding input %d: token limit cannot fit the first character", i)
+			}
+		}
+		if value != text {
+			if !copied {
+				result = slices.Clone(texts)
+				copied = true
+			}
+			result[i] = value
+		}
+	}
+	return result, nil
+}
+
 func (m *EmbeddingModel) Embed(ctx context.Context, texts []string) ([]EmbeddingData, error) {
 	if err := m.ValidateDimension(m.EmbeddingConfig); err != nil {
 		return nil, err
@@ -59,7 +91,17 @@ func (m *EmbeddingModel) Embed(ctx context.Context, texts []string) ([]Embedding
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := m.ModelDriver.Embed(ctx, m.ModelName, texts, m.APIConfig, m.EmbeddingConfig, nil)
+	limit := m.MaxTokens
+	if limit <= 0 {
+		limit = 8192
+	}
+	// Reserve five percent while leaving at least one token for tiny models.
+	budget := max(1, int(float64(limit)*0.95))
+	inputs, err := embeddingInputs(ctx, texts, budget, false)
+	if err != nil {
+		return nil, err
+	}
+	data, err := m.ModelDriver.Embed(ctx, m.ModelName, inputs, m.APIConfig, m.EmbeddingConfig, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +168,14 @@ func NewChatModel(driver ModelDriver, name *string, config *APIConfig) *ChatMode
 	return &ChatModel{ModelDriver: driver, ModelName: name, APIConfig: config}
 }
 
+// LimitOutput bounds a request-local copy. A context window is never an output default.
+func (c *ChatConfig) LimitOutput() {
+	if c.MaxOutput > 0 && (c.MaxTokens == nil || *c.MaxTokens > c.MaxOutput) {
+		limit := c.MaxOutput
+		c.MaxTokens = &limit
+	}
+}
+
 func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, driver ModelDriver) (*ChatConfig, error) {
 	// Map the established ChatSession keys to the driver's typed configuration.
 	data, err := json.Marshal(values)
@@ -170,6 +220,7 @@ func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, dr
 	if parsed.MaxTokens != nil {
 		result.MaxTokens = parsed.MaxTokens
 	}
+	result.LimitOutput()
 	if parsed.Temperature != nil {
 		result.Temperature = parsed.Temperature
 	}

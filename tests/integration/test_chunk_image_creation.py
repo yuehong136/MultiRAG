@@ -72,10 +72,14 @@ def test_creation_readable_and_same_id_retry_appends_without_duplicate_count(cre
     body = _post(env, payload)
     assert body["code"] == 0, body
     chunk = body["data"]["chunk"]
+    assert chunk["doc_type_kwd"] == "image"
     key = chunk["id"]
     physical = env["adapter"]._resolve_bucket_and_path(env["ids"]["kb"], key)[1]
     assert _raw_object(env["client"], env["bucket"], physical) == _image()
     headers = {"Authorization": "Bearer " + env["tokens"]["owner"]}
+    for params in ({}, {"id": key}):
+        listed = requests.get(env["base"] + env["path"], headers=headers, params=params, timeout=30).json()["data"]["chunks"]
+        assert [(item["id"], item["doc_type_kwd"]) for item in listed] == [(key, "image")]
     image = requests.get(env["base"] + "/api/v1/documents/images/" + chunk["image_id"], headers=headers, timeout=30)
     assert image.status_code == 200 and image.content == _image()
     for path in [env["path"], env["path"] + "/" + key]:

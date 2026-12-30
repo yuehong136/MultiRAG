@@ -1208,7 +1208,7 @@ func (h *Handler) ShowProviderModel(c *gin.Context) {
 		common.ErrorWithCode(c, common.CodeNotFound, err.Error())
 		return
 	}
-	common.SuccessWithData(c, model, "success")
+	common.SuccessWithData(c, model.CatalogDetail(), "success")
 }
 
 func (h *Handler) ShowRoleDefaultModels(c *gin.Context) {

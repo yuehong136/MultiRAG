@@ -14,8 +14,35 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/utility"
 )
+
+// AgentRelease accepts explicit boolean spellings used by the editor and SDK.
+// In particular, a non-empty "false" must never publish a draft.
+type AgentRelease bool
+
+func (r *AgentRelease) UnmarshalJSON(raw []byte) error {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	switch v := value.(type) {
+	case bool:
+		*r = AgentRelease(v)
+		return nil
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1":
+			*r = true
+			return nil
+		case "false", "0", "":
+			*r = false
+			return nil
+		}
+	}
+	return errors.New("release must be a boolean or true/false/1/0 string")
+}
 
 // SaveAgentRequest has no caller-controlled owner or primary key.
 type SaveAgentRequest struct {
@@ -26,6 +53,7 @@ type SaveAgentRequest struct {
 	Permission     *string         `json:"permission,omitempty"`
 	CanvasType     *string         `json:"canvas_type,omitempty"`
 	DSL            json.RawMessage `json:"dsl,omitempty"`
+	Release        *AgentRelease   `json:"release,omitempty"`
 }
 
 func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, error) {
@@ -44,12 +72,23 @@ func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, erro
 	if req.CanvasType != nil && utf8.RuneCountInString(*req.CanvasType) > 32 {
 		return nil, fmt.Errorf("canvas_type is too long")
 	}
-	if req.Permission != nil && *req.Permission != "me" && *req.Permission != "team" {
-		return nil, fmt.Errorf("permission must be me or team")
+	if req.Permission != nil {
+		permission := strings.ToLower(strings.TrimSpace(*req.Permission))
+		if permission != "me" && permission != "team" {
+			return nil, fmt.Errorf("permission must be me or team")
+		}
+		req.Permission = &permission
 	}
 	if req.DSL != nil {
 		value, err := decodeAgentDSL(req.DSL)
-		return dsl.NormalizeForCanvas(value), err
+		if err != nil {
+			return nil, err
+		}
+		draft := dsl.NormalizeForCanvas(value)
+		if err := kc.ValidateCanvasSelectors(draft, req.Release != nil && bool(*req.Release)); err != nil {
+			return nil, err
+		}
+		return draft, nil
 	}
 	return nil, nil
 }
@@ -136,6 +175,15 @@ func (s *AgentService) CreateAgent(ctx context.Context, actorID string, req *Sav
 
 var errAgentTitleExists = errors.New("agent title already exists")
 
+var errCompilerSelection = errors.New("compiler selection has changed; select one group, template, or built-in compiler")
+
+func validateStoredCompiler(draft entity.JSONMap, release bool) error {
+	if err := kc.ValidateCanvasSelectors(draft, release); err != nil {
+		return errCompilerSelection
+	}
+	return nil
+}
+
 // GORM may translate a duplicate to its generic sentinel. Only check
 // the canvas write, never version inserts or unrelated transaction errors.
 func isAgentTitleConflict(err error) bool {
@@ -168,6 +216,9 @@ func (s *AgentService) mutateAgent(ctx context.Context, actorID, canvasID string
 	if errors.Is(err, errAgentTitleExists) {
 		return common.CodeDataError, fmt.Errorf("An agent with this title already exists.")
 	}
+	if errors.Is(err, errCompilerSelection) {
+		return common.CodeArgumentError, err
+	}
 	if err != nil {
 		return common.CodeServerError, fmt.Errorf("Unable to save agent.")
 	}
@@ -190,7 +241,12 @@ func (s *AgentService) PublishAgent(ctx context.Context, actorID, canvasID strin
 		if err != nil {
 			return err
 		}
-		version, err = s.saveOrReplaceVersion(ctx, tx, actorID, row.ID, dsl.NormalizeForCanvas(stored), row.Title, row.Description, true)
+		if err := validateStoredCompiler(stored, true); err != nil {
+			return err
+		}
+		version, err = s.saveOrReplaceVersion(ctx, tx, actorID, row.Title, dao.SaveOrReplaceLatestVersionOptions{
+			UserCanvasID: row.ID, DSL: dsl.NormalizeForCanvas(stored), Description: row.Description, Release: true,
+		})
 		if err != nil {
 			return err
 		}

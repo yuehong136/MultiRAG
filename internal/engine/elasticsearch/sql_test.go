@@ -65,10 +65,10 @@ func newCapturingServer(t *testing.T, replyStatus int, replyBody string) (*httpt
 	return srv, cap
 }
 
-// newTestEngine constructs an elasticsearchEngine pointing at the given
+// newTestEngine constructs an Engine pointing at the given
 // test server. Bypasses NewEngine (which calls ES Info to verify
 // connectivity) — the test server is a stub, not a real ES cluster.
-func newTestEngine(t *testing.T, srvURL string) *elasticsearchEngine {
+func newTestEngine(t *testing.T, srvURL string) *Engine {
 	t.Helper()
 	client, err := elasticsearch.NewClient(elasticsearch.Config{
 		Addresses: []string{srvURL},
@@ -76,7 +76,7 @@ func newTestEngine(t *testing.T, srvURL string) *elasticsearchEngine {
 	if err != nil {
 		t.Fatalf("elasticsearch.NewClient: %v", err)
 	}
-	return &elasticsearchEngine{client: client}
+	return &Engine{client: client}
 }
 
 const sampleESResponse = `{
@@ -378,8 +378,8 @@ func TestPreprocess_StripsPercent(t *testing.T) {
 }
 
 func TestPreprocess_LktksRewrite(t *testing.T) {
-	tokenizer.RegisterEngineType(func() string { return "infinity" })
-	t.Cleanup(func() { tokenizer.RegisterEngineType(nil) })
+	tokenizer.SetEngineType("infinity")
+	t.Cleanup(func() { tokenizer.SetEngineType("") })
 	cases := []struct {
 		name   string
 		in     string

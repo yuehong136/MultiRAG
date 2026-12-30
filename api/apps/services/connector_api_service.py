@@ -3,12 +3,7 @@
 @file: connector_api_service.py
 @desc: Connector API 业务逻辑层 - 数据源连接器的增删改查与调度控制。
 
-从 ``api/apps/connector_app.py`` 抽出，供两个网关层共用：
-    - ``api/apps/restful_apis/connector_api.py``（正典 ``/api/v1/connectors/*``）
-    - ``api/apps/connector_app.py``（deprecated ``/v1/connector/*``，前端过渡期仍在用）
-
-两个路由模块由 ``register_page`` 各自以 ``spec_from_file_location`` 加载，互相 import
-会二次加载出两份模块对象，因此共享逻辑只能落在本层。
+连接器业务入口为 REST 路由 /api/v1/connectors，事务由请求层管理。
 
 约定（与 ``file_api_service.py`` 一致）：本层只吃 ``db: Session``、不 import fastapi、
 不返回 HTTP 响应对象；可能带不同错误码的操作统一返回三元组

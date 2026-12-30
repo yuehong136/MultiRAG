@@ -1,7 +1,9 @@
 package admin
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
+	"multirag/internal/testsupport/configtest"
 
 	"context"
 	"crypto/sha256"
@@ -47,17 +49,17 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
+	if cfg.Database().Host != "127.0.0.1" || cfg.Database().Port != 5432 || cfg.Database().Database != "multirag_batch_g_afterff_20261028" || cfg.Database().Schema != "usr_ai" {
 		t.Fatal("exact owned SQL endpoint required")
 	}
-	j.Event("reserve-numeric-model-schema-before-SQL", map[string]any{"host": cfg.Database.Host, "port": cfg.Database.Port, "database": cfg.Database.Database, "schema": cfg.Database.Schema})
+	j.Event("reserve-numeric-model-schema-before-SQL", map[string]any{"host": cfg.Database().Host, "port": cfg.Database().Port, "database": cfg.Database().Database, "schema": cfg.Database().Schema})
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
@@ -66,7 +68,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("owned SQL pool unavailable")
 	}
 	t.Cleanup(func() { pool.Close() })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal("owned SQL DSN unavailable")
 	}
@@ -82,15 +84,15 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	previousTransport := http.DefaultTransport
 	http.DefaultTransport = trap
 	t.Cleanup(func() { http.DefaultTransport = previousTransport })
-	previousDefaults := cfg.UserDefaultLLM.DefaultModels
 	const chatModel = "gpt-5.4-mini"
 	const chatMaxTokens = 400000
-	cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{
-		ChatModel:      server.ModelConfig{Factory: "OpenAI", Name: chatModel, APIKey: "owned-numeric-chat-secret", BaseURL: "https://owned-chat.invalid/v1"},
-		EmbeddingModel: server.ModelConfig{Factory: "OpenAI", Name: "text-embedding-3-small", APIKey: "owned-numeric-embed-secret", BaseURL: "https://owned-embed.invalid/v1"},
-		ASRModel:       server.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: "owned-numeric-asr-secret", BaseURL: "https://owned-asr.invalid/v1"},
-	}
-	t.Cleanup(func() { cfg.UserDefaultLLM.DefaultModels = previousDefaults })
+	configtest.Override(t, func(v *serverconfig.Settings) {
+		v.UserDefaultLLM.DefaultModels = serverconfig.DefaultModelsConfig{
+			ChatModel:      serverconfig.ModelConfig{Factory: "OpenAI", Name: chatModel, APIKey: "owned-numeric-chat-secret", BaseURL: "https://owned-chat.invalid/v1"},
+			EmbeddingModel: serverconfig.ModelConfig{Factory: "OpenAI", Name: "text-embedding-3-small", APIKey: "owned-numeric-embed-secret", BaseURL: "https://owned-embed.invalid/v1"},
+			ASRModel:       serverconfig.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: "owned-numeric-asr-secret", BaseURL: "https://owned-asr.invalid/v1"},
+		}
+	})
 	suffix := os.Getenv("MULTIRAG_RUN_ID")
 	if len(suffix) < 12 {
 		suffix = strings.ReplaceAll(uuid.NewString(), "-", "")

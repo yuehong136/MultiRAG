@@ -136,7 +136,8 @@ async def test_openrouter_official_path_features_zero_and_supported_modalities(m
 
     clients = transport(monkeypatch, handler)
     result = await OpenRouter('{"api_key":"fixture-token","provider_order":["fixture"]}', base).get_model_list()
-    assert len(result) == 2 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 0
+    assert len(result) == 2 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 8192
+    assert result[0].max_output == 0 and result[1].max_output is None
     assert result[1].name == "text-embed" and result[1].model_types == ["embedding"] and not result[1].features
     assert result[0].features == ["is_tools", "thinking"] and all(client.is_closed for client in clients)
 
@@ -506,3 +507,168 @@ async def test_compatible_keeps_explicit_version_and_omits_unusable_ocr(monkeypa
     transport(monkeypatch, handler)
     rows = await OpenAIAPICompatible("fixture", "https://fixture.invalid/relay/v4").get_model_list()
     assert [(r.name, r.model_types) for r in rows] == [("whisper-tts", ["speech2text"]), ("custom", ["chat"]), ("bge-VL", ["embedding"])]
+
+
+@pytest.mark.parametrize(
+    "provider,region,key,expected",
+    [
+        ("Jina", "", "", "https://api.jina.ai/v1/models"),
+        ("Tongyi-Qianwen", "cn", "cn-fixture", "https://dashscope.aliyuncs.com/compatible-mode/v1/models"),
+        ("Tongyi-Qianwen", "intl", "intl-fixture", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models"),
+    ],
+)
+async def test_callable_model_inventory_preserves_ids(monkeypatch: pytest.MonkeyPatch, provider: str, region: str, key: str, expected: str) -> None:
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": provider, "llm": [{"llm_name": "org/embed@rev", "mdl_type": "embedding", "max_tokens": 8192}]}])
+    response: dict[str, Any] = {"data": [{"name": "Shared", "id": "org/embed@rev", "owned_by": "owner", "max_tokens": 0}, {"name": "Shared", "id": "org/chat", "owned_by": "owner"}]}
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        assert request.method == "GET" and request.headers.get("authorization") == ("Bearer " + key if key else None)
+        return httpx.Response(200, json=response)
+
+    clients = transport(monkeypatch, handler)
+    request = DiscoveryInput(api_key=key, region=region)
+    result = await model_provider_service.discover_models(provider, request)
+    assert seen == [expected]
+    assert [(m.model_name, m.model_types, m.max_tokens) for m in result] == [("org/chat", ["chat"], 8192), ("org/embed@rev", ["embedding"], 8192)]
+    for response in ({"data": [{"name": "name"}]}, {"data": [{"id": "x"}, {"id": "x"}]}, {"output": {"models": [{"model_name": "deprecated"}]}}):
+        with pytest.raises(DiscoveryError):
+            await model_provider_service.discover_models(provider, request)
+    assert seen == [expected] * 4 and all(client.is_closed for client in clients)
+    if provider == "Tongyi-Qianwen":
+        with pytest.raises(ValueError):
+            await model_provider_service.discover_models(provider, DiscoveryInput(region=region))
+        assert len(seen) == 4
+
+
+async def test_gemini_discovery_only_offers_live_callable_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.path == "/private/v1beta/models"
+        assert "fixture-key" not in str(request.url) and request.headers["x-goog-api-key"] == "fixture-key" and "authorization" not in request.headers
+        calls.append(request.url.params.get("pageToken", ""))
+        if len(calls) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "models/chat-a", "displayName": "Shared", "supportedGenerationMethods": ["generateContent", "countTokens"], "inputTokenLimit": 512},
+                        {"name": "models/private-video", "supportedGenerationMethods": ["predictLongRunning"]},
+                        {"name": "models/image", "supportedGenerationMethods": ["predict"]},
+                        {"name": "models/unknown", "supportedGenerationMethods": []},
+                        {"name": "models/known", "supportedGenerationMethods": []},
+                    ],
+                    "nextPageToken": "page+two",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "models/chat-a", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 512},
+                    {"name": "models/embed-b", "displayName": "Shared", "supportedGenerationMethods": ["batchEmbedContents"], "inputTokenLimit": 4096},
+                    {"name": "models/new-chat", "displayName": "New", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/cross", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/unsupported", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            },
+        )
+
+    clients = transport(monkeypatch, handler)
+    monkeypatch.setattr(
+        settings,
+        "FACTORY_LLM_INFOS",
+        [
+            {
+                "name": "Gemini",
+                "llm": [
+                    {"llm_name": name, "mdl_type": kind, "max_tokens": 8192, "is_tools": kind == "chat"}
+                    for name, kind in [("chat-a", "chat"), ("known", "embedding"), ("cross", "embedding"), ("unsupported", "image_generation"), ("offline", "chat")]
+                ],
+            }
+        ],
+    )
+    rows = await model_provider_service.discover_models("Gemini", DiscoveryInput(api_key="fixture-key", base_url="https://fixture.invalid/private"))
+    assert calls == ["", "page+two"] and len(clients) == 1 and clients[0].is_closed
+    assert [(row.model_name, row.model_types, row.max_tokens, row.display_name, row.is_tools, row.source) for row in rows] == [
+        ("chat-a", ["chat"], 8192, "Shared", True, "remote"),
+        ("embed-b", ["embedding"], 4096, "Shared", False, "remote"),
+        ("known", ["embedding"], 8192, "known", False, "remote"),
+        ("new-chat", ["chat"], 0, "New", False, "remote"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"models": [{"displayName": "not an ID"}]},
+        {"models": [{"name": "models/"}]},
+        {"models": [{"name": "models/models/m"}]},
+        {"models": [{"name": "models/fixture-key"}]},
+        {"models": [{"name": "models/b", "supportedGenerationMethods": "generateContent"}]},
+        {"models": [], "nextPageToken": True},
+        {"models": [{"name": "models/a", "supportedGenerationMethods": ["embedContent"]}]},
+        {"models": [], "nextPageToken": "next"},
+        403,
+        302,
+    ],
+)
+async def test_gemini_refuses_incomplete_or_unsafe_discovery(monkeypatch: pytest.MonkeyPatch, bad: dict[str, Any] | int) -> None:
+    from core.llm import ModelMeta
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1beta/models"
+        if not request.url.params.get("pageToken"):
+            return httpx.Response(200, json={"models": [{"name": "models/a", "supportedGenerationMethods": ["generateContent"]}], "nextPageToken": "next"})
+        if isinstance(bad, int):
+            return httpx.Response(bad, headers={"location": "https://redirect.invalid"}, text="fixture-key")
+        return httpx.Response(200, json=bad)
+
+    clients = transport(monkeypatch, handler)
+    with pytest.raises(DiscoveryError) as error:
+        await ModelMeta["Gemini"]("fixture-key", "https://fixture.invalid/v1beta/").get_model_list()
+    assert "fixture-key" not in str(error.value)
+    assert clients and clients[0].is_closed
+
+
+async def test_gemini_cancellation_closes_second_page_and_discards_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.llm import ModelMeta
+
+    reached = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("pageToken"):
+            reached.set()
+            await asyncio.Event().wait()
+        return httpx.Response(200, json={"models": [{"name": "models/a", "supportedGenerationMethods": ["generateContent"]}], "nextPageToken": "more"})
+
+    clients = transport(monkeypatch, handler)
+    adapter = ModelMeta["Gemini"]
+    with pytest.raises(ValueError):
+        await adapter("controlled", "http://private.invalid/proxy").get_model_list()
+    assert not clients
+    work = asyncio.create_task(adapter("controlled", "https://private.invalid").get_model_list())
+    await asyncio.wait_for(reached.wait(), 2)
+    work.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work
+    assert len(clients) == 1 and clients[0].is_closed
+
+
+async def test_compatible_separates_generation_and_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        {"id": "chat-a", "max_tokens": 512, "context_length": 4096, "max_completion_tokens": 128},
+        {"id": "chat-b", "max_completion_tokens": 64},
+        {"id": "chat-c", "context_length": 0, "max_completion_tokens": 0},
+        {"id": "embed-d", "max_completion_tokens": 512},
+    ]
+    clients = transport(monkeypatch, lambda _request: httpx.Response(200, json={"data": rows}))
+    adapter = OpenAIAPICompatible("", "https://fixture.invalid")
+    result = await adapter.get_model_list()
+    assert [(item.max_tokens, item.max_output) for item in result] == [(4096, 128), (8192, 64), (0, 0), (8192, None)]
+    assert all(client.is_closed for client in clients)
+    rows[0]["max_completion_tokens"] = True
+    with pytest.raises(DiscoveryError):
+        await adapter.get_model_list()

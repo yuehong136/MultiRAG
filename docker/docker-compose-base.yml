@@ -130,6 +130,22 @@ services:
     restart: unless-stopped
 
   # ========== Infinity 向量数据库 ==========
+  serenedb:
+    profiles: [serenedb]
+    image: serenedb/serenedb:26.07.5
+    environment:
+      POSTGRES_PASSWORD: "${SERENEDB_PASSWORD:-}"
+    entrypoint: ["/bin/sh", "-ec", 'test -n "$$POSTGRES_PASSWORD" || { echo "Set SERENEDB_PASSWORD for this profile" >&2; exit 1; }; exec /entrypoint.sh serened']
+    volumes:
+      - serenedb_data:/var/lib/serenedb
+    networks: [multirag]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "7890", "-U", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
   infinity:
     profiles:
       - infinity
@@ -382,7 +398,7 @@ services:
   redis:
     image: valkey/valkey:9.2.2
     container_name: multirag-redis
-    command: ["valkey-server", "--requirepass", "${REDIS_PASSWORD:-}", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["valkey-server", "--requirepass", "${REDIS_PASSWORD:-}", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
     env_file: .env
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
@@ -551,6 +567,8 @@ volumes:
   esdata01:
     driver: local
   osdata01:
+    driver: local
+  serenedb_data:
     driver: local
   infinity_data:
     driver: local

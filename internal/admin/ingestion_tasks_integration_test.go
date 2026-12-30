@@ -27,18 +27,18 @@ import (
 
 func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	f := newAdminFixture(t)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	path := os.Getenv("MULTIRAG_GO_ADMIN_NATS_CONFIG")
 	if path == "" {
 		t.Fatal("owned JetStream fixture required")
 	}
-	if err := server.FromConfigFile(path); err != nil {
+	if err := server.Init(path); err != nil {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.Ingestor.MQType != "nats" {
+	if cfg.NATS().Host != "127.0.0.1" || cfg.Ingestor().MQType != "nats" {
 		t.Fatal("local JetStream fixture required")
 	}
 	if err := f.db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}); err != nil {
@@ -143,17 +143,17 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 		t.Fatal(result)
 	}
 	// Exercise a failed publish against our own closed connection.
-	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	assertQueue := func(want string) {
 		t.Helper()
-		details, err := (&Service{}).GetServiceDetails(t.Context(), map[string]any{"name": "nats", "service_type": "message_queue"})
+		details, err := (&Service{}).GetService(t.Context(), "nats")
 		status, _ := service.GetComponentsHealthz(t.Context())
 		if (status.MessageQueue == "ok") != (want == "CONNECTED") {
 			t.Fatal(status)
 		}
-		if err != nil || details["status"] != want {
+		if err != nil || details.Status != map[string]string{"CONNECTED": "alive", "CLOSED": "timeout"}[want] || details.Name != "nats" || details.Type != "message_queue" || engine.GetMessageQueueEngine().CheckStatus() != want {
 			t.Fatalf("NATS status: %v, want %s, err=%v", details, want, err)
 		}
 	}
@@ -166,11 +166,11 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	if err == nil || statusOf("running") != "STOPPING" {
 		t.Fatal("failed notification did not preserve stop intent", err)
 	}
-	if err = engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
+	if err = engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.GetMessageQueueEngine().Close()
-	conn, err := nats.Connect("nats://" + net.JoinHostPort(cfg.Nats.Host, strconv.Itoa(cfg.Nats.Port)))
+	conn, err := nats.Connect("nats://" + net.JoinHostPort(cfg.NATS().Host, strconv.Itoa(cfg.NATS().Port)))
 	if err != nil {
 		t.Fatal(err)
 	}

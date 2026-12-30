@@ -66,8 +66,19 @@ func (s *RetrievalService) WithDB(db *gorm.DB) *RetrievalService {
 	return &scoped
 }
 
+// SourceMode is set only by a tool or a validated research plan. The zero
+// value retains ordinary chat retrieval and its existing fallback policy.
+type SourceMode string
+
+const (
+	SourceHybrid SourceMode = "hybrid"
+	SourceDense  SourceMode = "dense"
+	SourceSparse SourceMode = "sparse"
+)
+
 // RetrievalRequest request for retrieval search
 type RetrievalRequest struct {
+	SourceMode             SourceMode
 	Question               string
 	TenantIDs              []string
 	KbIDs                  []string
@@ -155,6 +166,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 	// Execute search via Search()
 	searchReq := &RetrievalSearchRequest{
+		SourceMode:             req.SourceMode,
 		TenantIDs:              req.TenantIDs,
 		Question:               req.Question,
 		KbIDs:                  req.KbIDs,
@@ -168,7 +180,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	}
 	searchResult, err := s.Search(ctx, searchReq)
 	if err != nil {
-		return nil, fmt.Errorf("Search failed: %w", err)
+		return nil, fmt.Errorf("search failed: %w", err)
 	}
 
 	searchResult, err = s.pruneDeletedChunks(ctx, searchResult, req.KbIDs)
@@ -416,6 +428,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 // RetrievalSearchRequest is the request struct for RetrievalService.Search()
 type RetrievalSearchRequest struct {
+	SourceMode             SourceMode
 	Question               string
 	TenantIDs              []string
 	KbIDs                  []string
@@ -472,6 +485,19 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 	}
 	limit := pageSize
 
+	if req.SourceMode != "" {
+		switch req.SourceMode {
+		case SourceDense:
+			if req.EmbeddingModel == nil {
+				return nil, fmt.Errorf("vector search requires an embedding model")
+			}
+		case SourceSparse, SourceHybrid:
+		default:
+			return nil, fmt.Errorf("invalid source retrieval mode")
+		}
+		filters["available_int"] = 1
+		filters["must_not"] = map[string]any{"exists": "compile_kwd"}
+	}
 	// Build Source field list
 	src := []string{
 		"id", "docnm_kwd", "content_ltks", "kb_id", "img_id", "title_tks", "important_kwd", "position_int",
@@ -512,7 +538,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		searchRequest.MatchExprs = []interface{}{}
 		engineResult, err = s.docEngine.Search(ctx, searchRequest)
 		if err != nil {
-			return nil, fmt.Errorf("Search failed: %w", err)
+			return nil, fmt.Errorf("search failed: %w", err)
 		}
 	} else {
 		// Non-empty question
@@ -528,7 +554,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		}
 
 		// Check if EmbeddingModel is available
-		if req.EmbeddingModel == nil {
+		if req.EmbeddingModel == nil || req.SourceMode == SourceSparse {
 			// Keyword-only search
 			searchRequestWithRank := *searchRequest
 			searchRequestWithRank.MatchExprs = []interface{}{matchText}
@@ -536,7 +562,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 
 			engineResult, err = s.docEngine.Search(ctx, &searchRequestWithRank)
 			if err != nil {
-				return nil, fmt.Errorf("Search failed: %w", err)
+				return nil, fmt.Errorf("search failed: %w", err)
 			}
 			queryVector = nil
 		} else {
@@ -566,14 +592,17 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 
 			searchRequest.SelectFields = searchSrc
 			searchRequest.MatchExprs = []interface{}{matchText, matchDense, fusionExpr}
+			if req.SourceMode == SourceDense {
+				searchRequest.MatchExprs = []interface{}{matchDense}
+			}
 			searchRequest.RankFeature = req.RankFeature
 
 			engineResult, err = s.docEngine.Search(ctx, searchRequest)
 			if err != nil {
-				return nil, fmt.Errorf("Search failed: %w", err)
+				return nil, fmt.Errorf("search failed: %w", err)
 			}
 			// If result is empty, retry with lower min_match
-			if engineResult.Total == 0 {
+			if engineResult.Total == 0 && req.SourceMode == "" {
 				_, hasDocIDFilter := filters["doc_id"]
 				if hasDocIDFilter {
 					// Fallback without vector query when doc_id filter is present
@@ -619,6 +648,16 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 	}
 
 	searchResult := engineResult
+	if req.SourceMode != "" {
+		filtered := make([]map[string]interface{}, 0, len(searchResult.Chunks))
+		for _, row := range searchResult.Chunks {
+			if chunkScalar(row["compile_kwd"]) != "" || chunkScalar(row["knowledge_graph_kwd"]) != "" || chunkScalar(row["raptor_kwd"]) != "" {
+				continue
+			}
+			filtered = append(filtered, row)
+		}
+		searchResult.Chunks = filtered
+	}
 	ids := s.docEngine.GetDocIDs(searchResult.Chunks)
 
 	// Build Keywords list from kwds set
@@ -771,6 +810,28 @@ func RetrievalByChildrenChecked(ctx context.Context, chunks []map[string]interfa
 		}
 		var parentMap map[string]interface{}
 		for _, indexName := range indexNames {
+			if reader, ok := docEngine.(interface {
+				GetSourceParent(context.Context, string, string, string, string, string) (map[string]any, error)
+			}); ok {
+				var err error
+				for _, child := range childList {
+					id, _ := child.chunk["chunk_id"].(string)
+					parentMap, err = reader.GetSourceParent(ctx, indexName, key.kbID, key.docID, id, momID)
+					if err != nil {
+						return nil, fmt.Errorf("get source parent: %w", err)
+					}
+					if parentMap != nil {
+						break
+					}
+				}
+				if parentMap == nil {
+					continue
+				}
+				if chunkScalar(parentMap["doc_id"]) != key.docID || chunkScalar(parentMap["kb_id"]) != key.kbID {
+					return nil, fmt.Errorf("parent chunk does not match document and dataset scope")
+				}
+				break
+			}
 			parent, err := docEngine.GetChunk(ctx, indexName, momID, kbIDs)
 			if err != nil {
 				return nil, fmt.Errorf("get parent chunk: %w", err)
@@ -825,6 +886,19 @@ func RetrievalByChildrenChecked(ctx context.Context, chunks []map[string]interfa
 			}
 		}
 
+		// Each component has a different scale. Do not manufacture lexical or
+		// vector scores from a combined rank when a component was not computed.
+		meanComponent := func(field string) any {
+			var total float64
+			for _, item := range childList {
+				value, ok := item.chunk[field].(float64)
+				if !ok {
+					return nil
+				}
+				total += value
+			}
+			return total / float64(len(childList))
+		}
 		// Build aggregated chunk
 		docTypeKwd := parentMap["doc_type_kwd"]
 		if v, ok := docTypeKwd.(string); ok && v == "" {
@@ -840,8 +914,8 @@ func RetrievalByChildrenChecked(ctx context.Context, chunks []map[string]interfa
 			"important_kwd":       allImportantKwd,
 			"image_id":            parentMap["img_id"],
 			"similarity":          avgSim,
-			"vector_similarity":   avgSim,
-			"term_similarity":     avgSim,
+			"vector_similarity":   meanComponent("vector_similarity"),
+			"term_similarity":     meanComponent("term_similarity"),
 			"vector":              []float64{},
 			"positions":           parentMap["position_int"],
 			"doc_type_kwd":        docTypeKwd,

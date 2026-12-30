@@ -4,6 +4,7 @@ package models
 
 import (
 	"context"
+	"net/url"
 	"strings"
 
 	"multirag/internal/common"
@@ -13,32 +14,55 @@ import (
 type JinaModel struct{ *openAIChatDriver }
 
 func NewJinaModel(urls map[string]string, suffix URLSuffix) *JinaModel {
-	d := newOpenAIChatDriver(urls, suffix, "jina", openAIChatBody)
-	d.optionalDiscoveryKey = true
-	d.reasoningAlias, d.reasoningFallback = true, true
+	d := newOpenAIChatDriver(urls, suffix, "jina", jinaChatBody)
+	d.optionalDiscoveryKey, d.trimReasoning, d.inlineThink = true, true, true
+	d.strictDiscovery = true
+	d.parser = OpenAIParserConfig
 	return &JinaModel{d}
 }
 
-func (j *JinaModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	reply, err := j.openAIChatDriver.ChatWithMessages(ctx, name, messages, api, config, modelUsage)
-	if err == nil && reply.ReasoningContent != nil && (config == nil || config.Tools == nil) {
-		trimmed := strings.TrimPrefix(*reply.ReasoningContent, "\n")
-		reply.ReasoningContent = &trimmed
+func jinaChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	body, err := openAIChatBody(name, messages, config, stream)
+	if err == nil && config != nil && config.Thinking != nil {
+		body["enable_thinking"] = *config.Thinking
 	}
-	return reply, err
+	return body, err
 }
 
-func (j *JinaModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	api = api.withContext(ctx)
-
-	// A tool-bound Agent streams the next model response, including its
-	// final text answer. Plain Jina chat still uses the non-streaming API.
-	if config == nil || config.Tools == nil {
-		resetToolStream(config, modelUsage)
-		return j.DummyModel.ChatStreamlyWithSender(ctx, name, messages, api, config, modelUsage, sender)
+// Only Jina's hosted endpoint needs a user turn in place of leading
+// system messages. Copy the affected turn, including multimodal content.
+func prepareJinaMessages(base string, messages []Message) []Message {
+	endpoint, err := url.Parse(base)
+	if err != nil || !strings.EqualFold(endpoint.Hostname(), "api.jina.ai") {
+		return messages
 	}
-	return j.openAIChatDriver.ChatStreamlyWithSender(ctx, name, messages, api, config, modelUsage, sender)
+	var rules []string
+	for _, m := range messages {
+		if m.Role != "system" {
+			break
+		}
+		text, ok := m.Content.(string)
+		if !ok {
+			return messages
+		}
+		rules = append(rules, text)
+	}
+	if len(rules) == 0 {
+		return messages
+	}
+	out := append([]Message(nil), messages[len(rules):]...)
+	prefix := strings.Join(rules, "\n\n")
+	if len(out) == 0 || out[0].Role != "user" {
+		return append([]Message{{Role: "user", Content: prefix}}, out...)
+	}
+	if content, ok := out[0].Content.(string); ok {
+		out[0].Content = prefix + "\n\n" + content
+	} else if parts, err := ContentParts(out[0].Content); err == nil {
+		out[0].Content = append([]map[string]any{{"type": "text", "text": prefix}}, parts...)
+	}
+	return out
 }
+
 func (j *JinaModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 

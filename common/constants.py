@@ -140,7 +140,7 @@ class PipelineTaskType(StrEnum):
     RAPTOR = "RAPTOR"
     GRAPH_RAG = "GraphRAG"
     MINDMAP = "Mindmap"
-    ARTIFACT = "Artifact"
+    ARTIFACT = "Wiki"
     SKILL = "Skill"
     STRUCTURE_GRAPH = "StructureGraph"
     STRUCTURE_MINDMAP = "StructureMindmap"
@@ -267,7 +267,6 @@ class TenantPermission(StrEnum):
 # environment
 # ENV_STRONG_TEST_COUNT = "STRONG_TEST_COUNT"
 # ENV_RAGFLOW_SECRET_KEY = "RAGFLOW_SECRET_KEY"
-# ENV_REGISTER_ENABLED = "REGISTER_ENABLED"
 # ENV_DOC_ENGINE = "DOC_ENGINE"
 # ENV_SANDBOX_ENABLED = "SANDBOX_ENABLED"
 # ENV_SANDBOX_HOST = "SANDBOX_HOST"

@@ -42,6 +42,15 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         if "deny" in request.url.path:
             return httpx.Response(403, json={"error": {"code": 403, "message": "private-diagnostic"}})
 
+        if "gemini-usage" in request.url.path:
+            usage = {"promptTokenCount": 10, "toolUsePromptTokenCount": 5, "candidatesTokenCount": 4, "thoughtsTokenCount": 1}
+            answer = {"candidates": [{"content": {"role": "model", "parts": [{"text": "answer"}]}}]}
+            if request.url.path.endswith(":streamGenerateContent"):
+                events = [{**answer, "usageMetadata": {"totalTokenCount": 3}}, {"usageMetadata": usage}, {"usageMetadata": {}}]
+                data = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+                return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=httpx.ByteStream(data.encode()))
+            return httpx.Response(200, json={**answer, "usageMetadata": {**usage, "totalTokenCount": 20}})
+
         def response(text: str) -> dict[str, Any]:
             return {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}], "usageMetadata": {"totalTokenCount": 12}}
 
@@ -104,7 +113,7 @@ async def test_vertex_bundle_transport(wire: list[dict[str, Any]], capability: s
             assert bundle.describe_with_prompt(IMAGE, "rules") == "ok"
         else:
             assert bundle.mdl._chat([{"role": "system", "content": "rules"}, *history], options) == ("ok", 12)
-            assert list(bundle.mdl.chat_streamly("rules", history, options)) == ["one", "two", 2]
+            assert list(bundle.mdl.chat_streamly("rules", history, options)) == ["one", "two", 12]
     finally:
         await bundle.aclose()
     assert len(wire) == 6
@@ -115,6 +124,11 @@ async def test_vertex_bundle_transport(wire: list[dict[str, Any]], capability: s
         assert request["path"] == f"/{version}/projects/vertex-project/locations/{region.strip().lower()}/publishers/google/models/gemini-2.5-flash:{action}"
         body = request["body"]
         if capability == "image2text":
+            if index < 4:
+                assert body["systemInstruction"]["parts"] == [{"text": "rules"}]
+                assert body["generationConfig"]["maxOutputTokens"] == 42
+                assert [m["role"] for m in body["contents"]] == ["user", "model"]
+                assert [part["text"] for part in body["contents"][0]["parts"] if "text" in part] == ["ask"]
             parts = body["contents"][0]["parts"]
             assert any("text" in part for part in parts)
             images = [part["inline_data"] for part in parts if "inline_data" in part]
@@ -215,3 +229,171 @@ def test_google_patch_invalid(region: str, account: str | None) -> None:
 
     with pytest.raises(ValueError, match=r"^Invalid Google Cloud connection settings$"):
         google_instance_patch(envelope("eu", "e30="), region=region, api_key=account)
+
+
+async def test_gemini_orders_instructions_across_turns(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("chat", "eu", "json")
+    history = [
+        {"role": "system", "content": "first"},
+        {"role": "user", "content": "ask"},
+        {"role": "system", "content": [{"type": "text", "text": "second"}, {"type": "text", "text": "third"}]},
+        {"role": "assistant", "content": "reply"},
+    ]
+    before = json.dumps(history)
+    try:
+        for limit in (0, 42, 2**31 - 1):
+            options = {"max_tokens": limit}
+            assert await bundle.async_chat("base", history, options) == "ok"
+            assert [text async for text in bundle.async_chat_streamly("base", history, options)] == ["one", "onetwo"]
+            assert bundle.mdl._chat([{"role": "system", "content": "base"}, *history], options) == ("ok", 12)
+            assert list(bundle.mdl.chat_streamly("base", history, options)) == ["one", "two", 12]
+            assert options == {"max_tokens": limit} and json.dumps(history) == before
+            for request in wire[-4:]:
+                body = request["body"]
+                assert [item["role"] for item in body["contents"]] == ["user", "model"]
+                assert [part["text"] for part in body["systemInstruction"]["parts"]] == ["base", "first", "second", "third"]
+                assert body["generationConfig"]["maxOutputTokens"] == limit
+        assert await bundle.async_chat("first", history) == "ok"
+        assert [part["text"] for part in wire[-1]["body"]["systemInstruction"]["parts"]] == ["first", "second", "third"]
+        assert await bundle.async_chat("", history[1:2]) == "ok"
+        assert "systemInstruction" not in wire[-1]["body"]
+    finally:
+        await bundle.aclose()
+
+
+async def test_gemini_rejects_invalid_input_before_transport(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("chat", "eu", "json")
+    model = bundle.mdl
+    question = {"role": "user", "content": "ask"}
+    try:
+        for limit in (-1, 2**31, True, 2.5):
+            with pytest.raises(ValueError, match="int32"):
+                await model.async_chat("", [question], {"max_tokens": limit})
+            with pytest.raises(ValueError, match="int32"):
+                _ = [text async for text in model.async_chat_streamly("", [question], {"max_output_tokens": limit})]
+        for history in (
+            [{"role": "system", "content": "only"}],
+            [{"role": "system", "content": [{"type": "image_url", "image_url": {"url": "unused"}}]}, question],
+        ):
+            with pytest.raises(ValueError, match="Gemini"):
+                model._chat(history)
+            with pytest.raises(ValueError, match="Gemini"):
+                list(model.chat_streamly("", history))
+    finally:
+        await bundle.aclose()
+    assert not wire
+
+
+async def test_vertex_image_chat_separates_system_and_user_media(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("image2text", "eu", "json")
+    history = [
+        {"role": "system", "content": "base"},
+        {"role": "user", "content": "ask"},
+        {"role": "system", "content": [{"type": "text", "text": "second"}, {"type": "text", "text": "third"}]},
+        {"role": "assistant", "content": "reply"},
+    ]
+    before = json.dumps(history)
+    try:
+        for limit in (0, 42, 2**31 - 1):
+            options = {"max_output_tokens": limit}
+            assert await bundle.async_chat("base", history, options, images=[IMAGE]) == "ok"
+            assert [text async for text in bundle.async_chat_streamly("base", history, options, images=[IMAGE])] == ["one", "onetwo"]
+            assert json.dumps(history) == before and options == {"max_output_tokens": limit}
+            for request in wire[-2:]:
+                body = request["body"]
+                assert [part["text"] for part in body["systemInstruction"]["parts"]] == ["base", "second", "third"]
+                assert body["generationConfig"]["maxOutputTokens"] == limit
+                user, reply = body["contents"]
+                assert user["role"] == "user" and reply == {"role": "model", "parts": [{"text": "reply"}]}
+                question, photo = user["parts"]
+                assert question == {"text": "ask"} and base64.urlsafe_b64decode(photo["inline_data"]["data"]) == IMAGE
+        assert await bundle.async_chat("new", history[1:2], {}, images=[IMAGE]) == "ok"
+        assert wire[-1]["body"]["systemInstruction"]["parts"] == [{"text": "new"}]
+        assert "maxOutputTokens" not in wire[-1]["body"]["generationConfig"]
+        assert len(wire) == 7
+    finally:
+        await bundle.aclose()
+
+
+async def test_vertex_image_chat_rejects_invalid_system_and_limits_before_transport(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("image2text", "eu", "json")
+    question = {"role": "user", "content": "ask"}
+    try:
+        for messages, options in [
+            ([{"role": "system", "content": [{"type": "image_url", "image_url": {"url": "unused"}}]}, question], {}),
+            ([question], {"max_tokens": 2**31}),
+            ([question], {"max_output_tokens": -1}),
+            ([question], {"max_tokens": False}),
+        ]:
+            result, count = await bundle.mdl.async_chat("", messages, options, images=[IMAGE])
+            assert "**ERROR**" in result and count == 0
+            chunks = [chunk async for chunk in bundle.mdl.async_chat_streamly("", messages, options, images=[IMAGE])]
+            assert "**ERROR**" in chunks[0] and chunks[-1] == 0
+    finally:
+        await bundle.aclose()
+    assert not wire
+
+
+@pytest.mark.parametrize("capability", ["chat", "image2text"])
+async def test_vertex_metadata_usage_on_native_chat_and_final_stream_frame(wire: list[dict[str, Any]], capability: str) -> None:
+    bundle = bundle_for(capability, "eu", "json", "gemini-usage")
+    media = {"images": [IMAGE]} if capability == "image2text" else {}
+    history = [{"role": "user", "content": "ask"}]
+    try:
+        answer, count = await bundle.mdl.async_chat("rules", history, {}, **media)
+        assert answer == "answer"
+        assert (count, count.prompt, count.completion, count.calls) == (20, 15, 5, 1)
+        parts = [chunk async for chunk in bundle.mdl.async_chat_streamly("rules", history, {}, **media)]
+        assert parts[:-1] == ["answer"]
+        total = parts[-1]
+        assert (total, total.prompt, total.completion, total.calls) == (20, 15, 5, 1)
+        if capability == "chat":
+            assert list(bundle.mdl.chat_streamly("rules", history, {})) == ["answer", 20]
+        assert all("gemini-usage" in request["path"] for request in wire)
+    finally:
+        await bundle.aclose()
+
+
+@pytest.mark.parametrize(("base", "version"), [("https://one.invalid/proxy", "v1beta"), ("https://two.invalid/gateway/v1/", "v1")])
+async def test_registered_gemini_drivers_bind_instance_and_callable_id(monkeypatch: pytest.MonkeyPatch, base: str, version: str) -> None:
+    from core.llm import ChatModel, EmbeddingModel
+    from core.llm.cv import GeminiCV
+    from tests.support.openai_http import intercept_chat
+
+    operations: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.host == httpx.URL(base).host
+        assert request.headers["x-goog-api-key"] == "controlled-token" and "controlled-token" not in str(request.url)
+        path = base.rstrip("/").removesuffix("/v1").split(".invalid", 1)[1]
+        prefix = f"{path}/{version}/models/"
+        assert request.url.path.startswith(prefix)
+        op = request.url.path.removeprefix(prefix)
+        operations.append(op)
+        if op == "embed-b:batchEmbedContents":
+            return httpx.Response(200, json={"embeddings": [{"values": [1.0, 2.0]}]})
+        assert op == "gemini-2.5-flash:generateContent"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "answer"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3, "totalTokenCount": 10},
+            },
+        )
+
+    intercept_chat(monkeypatch, respond)
+    chat = ChatModel["Gemini"]("controlled-token", "gemini-2.5-flash", base, provider="Gemini", max_retries=0)
+    vision = GeminiCV("controlled-token", "gemini-2.5-flash", base_url=base)
+    embedding = EmbeddingModel["Gemini"]("controlled-token", "embed-b", base_url=base)
+    history = [{"role": "user", "content": "hello"}]
+    try:
+        assert await chat.async_chat("", history, {}) == ("answer", 10)
+        assert await vision.async_chat("", history, {}, images=[IMAGE]) == ("answer", 10)
+        vector, total = embedding.encode_queries("hello")
+        assert vector.tolist() == [1.0, 2.0] and total > 0
+        assert operations == ["gemini-2.5-flash:generateContent", "gemini-2.5-flash:generateContent", "embed-b:batchEmbedContents"]
+    finally:
+        for model in (vision, embedding):
+            model.client.close()
+            await model.client.aio.aclose()

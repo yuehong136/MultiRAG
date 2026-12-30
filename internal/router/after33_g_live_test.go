@@ -66,10 +66,10 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	if os.WriteFile(cfg, []byte(fmt.Sprintf("multirag:\n  secret_key: %q\n", signingKey)), 0600) != nil {
 		t.Fatal("config write")
 	}
-	if err := server.FromConfigFile(cfg); err != nil {
+	if err := server.Init(cfg); err != nil {
 		t.Fatal("config load")
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("init variables")
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

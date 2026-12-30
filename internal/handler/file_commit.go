@@ -25,13 +25,13 @@ func NewFileCommitHandler(s *filesvc.FileCommitService) *FileCommitHandler {
 // RegisterFileCommitRoutes extends the existing authenticated v1 group. Existing
 // Files and Datasets wildcard names are reused to avoid Gin radix-tree conflicts.
 func RegisterFileCommitRoutes(group *gin.RouterGroup, h *FileCommitHandler) {
-	for _, scope := range []struct{ prefix, param string }{{"folders", "folder_id"}, {"workspaces", "workspace_id"}, {"workspace", "workspace_id"}, {"datasets", "dataset_id"}} {
+	for _, scope := range []struct{ prefix, param string }{{"workspaces", "workspace_id"}, {"datasets", "dataset_id"}} {
 		for _, route := range []struct{ method, suffix, action string }{{"POST", "/commits", "create"}, {"GET", "/commits", "history"}, {"GET", "/commits/diff", "diff"}, {"GET", "/changes", "changes"}, {"GET", "/commits/:commit_id", "detail"}, {"GET", "/commits/:commit_id/files", "files"}, {"GET", "/commits/:commit_id/tree", "tree"}, {"GET", "/commits/:commit_id/files/:file_id/content", "content"}} {
 			prefix, param, action := scope.prefix, scope.param, route.action
 			group.Handle(route.method, "/"+prefix+"/:"+param+route.suffix, func(c *gin.Context) { h.serve(c, prefix, c.Param(param), action) })
 		}
 	}
-	group.GET("/files/:id/versions", func(c *gin.Context) { h.serve(c, "files", c.Param("id"), "versions") })
+	group.GET("/workspace-files/:file_id/versions", func(c *gin.Context) { h.serve(c, "workspace-files", c.Param("file_id"), "versions") })
 }
 func commitHTTPError(c *gin.Context, err error) {
 	var failure *filesvc.FileCommitError
@@ -66,6 +66,7 @@ func parseCommitRequest(c *gin.Context) (entity.CreateFileCommit, error) {
 	return req, nil
 }
 func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
+	c.Header("Cache-Control", "private, no-store")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		common.ResponseWithCodeData(c, code, nil, message)
@@ -90,20 +91,13 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		if db == nil {
 			db = dao.DB
 		}
-		page, size, desc := 1, 15, true
+		page, size, desc := common.DefaultPage, common.DefaultPageSize, true
 		if action == "history" {
-			if raw, ok := c.GetQuery("page"); ok {
-				page, err = strconv.Atoi(raw)
-			}
-			if err == nil {
-				if raw, ok := c.GetQuery("page_size"); ok {
-					size, err = strconv.Atoi(raw)
-				}
-			}
+			page, size, err = common.ParsePagination(c.Request.URL.Query())
 			if raw, ok := c.GetQuery("desc"); err == nil && ok {
 				desc, err = strconv.ParseBool(raw)
 			}
-			if err != nil || page < 1 || page > 10000000 || size < 1 || size > 100 {
+			if err != nil {
 				common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid pagination")
 				return
 			}

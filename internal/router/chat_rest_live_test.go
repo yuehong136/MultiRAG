@@ -33,7 +33,7 @@ func newChatRESTFixture(t *testing.T) *chatRESTFixture {
 	prevDB, prevKey, prevAdmin, prevStorage := dao.DB, server.GetSecretKey(), local.GetAdminStatus(), storage.GetStorageFactory().GetStorage()
 	dao.DB = f.DB
 	cfg := filepath.Join(t.TempDir(), "test.yml")
-	if os.WriteFile(cfg, []byte("multirag:\n  secret_key: "+utility.GenerateUUID()+"\n"), 0600) != nil || server.FromConfigFile(cfg) != nil || server.InitVariables(nil) != nil {
+	if os.WriteFile(cfg, []byte("multirag:\n  secret_key: "+utility.GenerateUUID()+"\n"), 0600) != nil || server.Init(cfg) != nil || server.InitVariables(t.Context(), nil) != nil {
 		t.Fatal("scratch signing secret")
 	}
 	server.SetSecretKey(utility.GenerateUUID())
@@ -170,7 +170,7 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 	bucket := f.owner + "-downloads"
 	id := utility.GenerateUUID()
 	for _, key := range []string{id, id + ".upload.json"} {
-		if err := f.Store.Put(bucket, key, []byte(key)); err != nil {
+		if err := f.Store.Put(t.Context(), bucket, key, []byte(key)); err != nil {
 			t.Fatal(err)
 		}
 	}

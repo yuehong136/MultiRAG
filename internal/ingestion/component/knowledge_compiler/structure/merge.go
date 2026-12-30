@@ -2,6 +2,7 @@ package structure
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -75,10 +76,12 @@ func (d CosineDecider) Decide(_ context.Context, _, _ common.Product, bestScore 
 // unioned, id preserved). Entity merges record aliases so relation endpoints
 // can be rewritten afterwards (mirrors _struct_local_dedup's entity_aliases).
 type LLMMergeDecider struct {
-	Chat      common.ChatInvoker
-	LLMID     string
-	Embed     common.Embedder
-	Threshold float64
+	Chat          common.ChatInvoker
+	LLMID         string
+	Embed         common.Embedder
+	Threshold     float64
+	Tokenizer     common.Tokenizer
+	total, output int
 
 	mu      sync.Mutex
 	aliases map[string]string
@@ -91,17 +94,14 @@ func NewLLMMergeDecider(chat common.ChatInvoker, llmID string, embed common.Embe
 
 // Decide implements MergeDecider.
 func (d *LLMMergeDecider) Decide(ctx context.Context, existing, incoming common.Product, bestScore float64) (MergeDecision, common.Product, error) {
-	if bestScore < d.Threshold {
-		return DecisionKeepBoth, common.Product{}, nil
-	}
-	merged, err := mergePair(ctx, d.Chat, d.LLMID, existing.Content, incoming.Content)
+	results, err := d.DecideBatch(ctx, []MergePair{{Existing: existing, Incoming: incoming, Score: bestScore}})
 	if err != nil {
 		return DecisionKeepBoth, common.Product{}, err
 	}
-	if merged == nil {
-		return DecisionKeepBoth, common.Product{}, nil
-	}
+	return results[0].Decision, results[0].Replacement, nil
+}
 
+func (d *LLMMergeDecider) replacement(ctx context.Context, existing, incoming common.Product, merged map[string]any) (MergeDecision, common.Product, error) {
 	kind, _ := existing.Meta["kind"].(string)
 	if kind == "entity" {
 		oldName := entityNameValue(existing)
@@ -134,15 +134,13 @@ func (d *LLMMergeDecider) Decide(ctx context.Context, existing, incoming common.
 	}
 	meta["source_chunk_ids"] = chunkIDs
 	refreshMetaFromPayload(meta, kind, merged)
-	replacement := common.Product{
-		ID:       existing.ID,
-		DocID:    existing.DocID,
-		TenantID: existing.TenantID,
-		Variant:  existing.Variant,
-		Content:  payloadJSON(merged),
-		Vector:   vecs[0],
-		Meta:     meta,
+	if len(existing.Vector) > 0 && len(existing.Vector) != len(vecs[0]) {
+		return DecisionKeepBoth, common.Product{}, fmt.Errorf("knowledge_compiler: merged vector differs in dimension")
 	}
+	replacement := existing
+	replacement.Content = payloadJSON(merged)
+	replacement.Vector = vecs[0]
+	replacement.Meta = meta
 	return DecisionMerge, replacement, nil
 }
 
@@ -417,7 +415,8 @@ func NewGroupedDeduper(decider MergeDecider) *GroupedDeduper {
 func groupKey(row common.Product) string {
 	from, _ := row.Meta["from"].(string)
 	to, _ := row.Meta["to"].(string)
-	return from + "\x00" + to
+	kind, _ := row.Meta["kind"].(string)
+	return kind + "\x00" + from + "\x00" + to
 }
 
 // Add folds one row into its endpoint bucket. Safe for concurrent use, but
@@ -558,4 +557,245 @@ func (g *GroupedDeduper) RewriteRelations(ctx context.Context, aliases map[strin
 		}
 	}
 	return nil
+}
+
+// MergePair is a single comparison against a survivor from the same bucket.
+// A survivor participates at most once in a round.
+type MergePair struct {
+	Existing, Incoming common.Product
+	Score              float64
+}
+
+type MergeResult struct {
+	Decision    MergeDecision
+	Replacement common.Product
+}
+
+type comparison struct {
+	Index    int            `json:"index"`
+	Existing map[string]any `json:"existing"`
+	Incoming map[string]any `json:"incoming"`
+}
+
+func (d *LLMMergeDecider) SetMaxBatchTokens(contextWindow, maxOutput int) {
+	d.total, d.output = 0, 0
+	if contextWindow <= 0 {
+		return
+	}
+	d.total = contextWindow / 5
+	if d.total == 0 {
+		return
+	}
+	if maxOutput > 0 {
+		d.output = maxOutput / 5
+	}
+}
+
+func (d *LLMMergeDecider) batches(pairs []MergePair) [][]comparison {
+	var batches [][]comparison
+	var current []comparison
+	total, output := 0, 0
+	count := common.EstimateTokens
+	if d.Tokenizer != nil {
+		count = d.Tokenizer.NumTokens
+	}
+	for i, p := range pairs {
+		if p.Score < d.Threshold || p.Existing.ID == "" {
+			continue
+		}
+		a, b := parsePayload(p.Existing.Content), parsePayload(p.Incoming.Content)
+		if len(a) == 0 || len(b) == 0 {
+			continue
+		}
+		left, right := count(p.Existing.Content), count(p.Incoming.Content)
+		answer := max(left, right)
+		cost := left + right + answer
+		if len(current) > 0 && (d.total > 0 && total+cost > d.total || d.output > 0 && output+answer > d.output) {
+			batches = append(batches, current)
+			current = nil
+			total, output = 0, 0
+		}
+		current = append(current, comparison{Index: i, Existing: a, Incoming: b})
+		total += cost
+		output += answer
+	}
+	if len(current) > 0 {
+		batches = append(batches, current)
+	}
+	return batches
+}
+
+// Each call carries global indices. Missing, duplicated and malformed verdicts
+// retain both products; an error fails the entire round before any alias is set.
+func (d *LLMMergeDecider) judge(ctx context.Context, batch []comparison, payloads []map[string]any) error {
+	if len(batch) == 1 {
+		pair := batch[0]
+		merged, err := mergePair(ctx, d.Chat, d.LLMID, payloadJSON(pair.Existing), payloadJSON(pair.Incoming))
+		if err != nil {
+			return err
+		}
+		payloads[pair.Index] = merged
+		return nil
+	}
+	data, err := json.Marshal(batch)
+	if err != nil {
+		return err
+	}
+	reply, err := common.GenJSON(ctx, d.Chat, common.ChatRequest{LLMID: d.LLMID,
+		SystemPrompt: mergeSystemPrompt + "\nIndependently judge each indexed pair. Only merge items with the same logical identity. Return one JSON object with a results array. Each result must repeat its integer index and include duplicated (boolean) and merged (one complete object, or null if distinct). Never combine different pairs.",
+		UserPrompt:   string(data), Temperature: &mergeJudgeTemperature})
+	if err != nil {
+		return err
+	}
+	valid := make(map[int]bool, len(batch))
+	for _, pair := range batch {
+		valid[pair.Index] = true
+	}
+	seen := map[int]bool{}
+	answers, _ := reply["results"].([]any)
+	for _, answer := range answers {
+		item, _ := answer.(map[string]any)
+		n, ok := item["index"].(float64)
+		i := int(n)
+		if !ok || float64(i) != n || !valid[i] {
+			continue
+		}
+		if seen[i] {
+			payloads[i] = nil
+			continue
+		}
+		seen[i] = true
+		if duplicate, _ := item["duplicated"].(bool); duplicate {
+			payloads[i], _ = item["merged"].(map[string]any)
+		}
+	}
+	return nil
+}
+
+func (d *LLMMergeDecider) DecideBatch(ctx context.Context, pairs []MergePair) ([]MergeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	batches := d.batches(pairs)
+	payloads := make([]map[string]any, len(pairs))
+	jobs := make([]common.CompilerJob, len(batches))
+	for i, batch := range batches {
+		jobs[i] = func() error {
+			err := d.judge(ctx, batch, payloads)
+			if err != nil {
+				cancel(err)
+			}
+			return err
+		}
+	}
+	if err := common.SubmitCompilerJobs(ctx, jobs); err != nil {
+		return nil, err
+	}
+	out := make([]MergeResult, len(pairs))
+	// A failed embedding must leave all aliases from earlier rounds intact.
+	pending := NewLLMMergeDecider(d.Chat, d.LLMID, d.Embed, d.Threshold)
+	for i, payload := range payloads {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pair := pairs[i]
+		if len(payload) == 0 || (pair.Existing.Meta["kind"] == "entity" && entityName(payload) == "") {
+			continue
+		}
+		decision, replacement, err := pending.replacement(ctx, pair.Existing, pair.Incoming, payload)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = MergeResult{Decision: decision, Replacement: replacement}
+	}
+	for alias, canonical := range pending.aliases {
+		d.recordAlias(alias, canonical)
+	}
+	return out, nil
+}
+
+// AddBatch combines independent judgments. Flush before reusing a survivor,
+// because its payload and nearest-neighbour vector may have changed.
+func (g *GroupedDeduper) AddBatch(ctx context.Context, rows []common.Product, threshold float64) error {
+	judge, ok := g.decider.(interface {
+		DecideBatch(context.Context, []MergePair) ([]MergeResult, error)
+	})
+	if !ok {
+		return fmt.Errorf("knowledge_compiler: missing batch merge judge")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	known := map[string]common.Product{}
+	for _, store := range g.stores {
+		for _, p := range store.Snapshot() {
+			known[p.ID] = p
+		}
+	}
+	reserved := map[string]bool{}
+	var candidates []MergePair
+	flush := func() error {
+		if len(candidates) == 0 {
+			return nil
+		}
+		results, err := judge.DecideBatch(ctx, candidates)
+		if err != nil {
+			return err
+		}
+		if len(results) != len(candidates) {
+			return fmt.Errorf("knowledge_compiler: inconsistent verdict count")
+		}
+		for i, result := range results {
+			pair := candidates[i]
+			store := g.stores[groupKey(pair.Existing)]
+			switch result.Decision {
+			case DecisionMerge:
+				value := result.Replacement
+				if value.ID != pair.Existing.ID || groupKey(value) != groupKey(pair.Existing) {
+					return fmt.Errorf("knowledge_compiler: merged identity changed")
+				}
+				store.Upsert(value)
+				known[value.ID] = value
+				g.stats.Updated++
+				g.stats.DuplicatesDropped++
+			default:
+				store.Add(pair.Incoming)
+				known[pair.Incoming.ID] = pair.Incoming
+				g.stats.Inserted++
+			}
+		}
+		clear(reserved)
+		candidates = candidates[:0]
+		return nil
+	}
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		key := groupKey(row)
+		store := g.stores[key]
+		if store == nil {
+			store = common.NewMemStore()
+			g.stores[key] = store
+			g.order = append(g.order, key)
+		}
+		hits := store.TopK(row.Vector, 1, threshold)
+		if len(hits) > 0 && reserved[hits[0].ID] {
+			if err := flush(); err != nil {
+				return err
+			}
+			hits = store.TopK(row.Vector, 1, threshold)
+		}
+		if len(hits) == 0 {
+			store.Add(row)
+			known[row.ID] = row
+			g.stats.Inserted++
+			continue
+		}
+		hit := hits[0]
+		reserved[hit.ID] = true
+		candidates = append(candidates, MergePair{Existing: known[hit.ID], Incoming: row, Score: hit.Score})
+	}
+	return flush()
 }

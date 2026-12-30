@@ -16,7 +16,7 @@ func chunkID(chunk map[string]interface{}) string {
 }
 
 // GetDocIDs returns logical chunk IDs in result order, preserving duplicates.
-func (e *elasticsearchEngine) GetDocIDs(chunks []map[string]interface{}) []string {
+func (e *Engine) GetDocIDs(chunks []map[string]interface{}) []string {
 	ids := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
 		if id := chunkID(chunk); id != "" {
@@ -26,7 +26,7 @@ func (e *elasticsearchEngine) GetDocIDs(chunks []map[string]interface{}) []strin
 	return ids
 }
 
-func (e *elasticsearchEngine) GetAggregation(chunks []map[string]interface{}, field string) []map[string]interface{} {
+func (e *Engine) GetAggregation(chunks []map[string]interface{}, field string) []map[string]interface{} {
 	counts := map[string]int{}
 	add := func(value string) {
 		if field == "tag_kwd" {
@@ -81,7 +81,7 @@ func (e *elasticsearchEngine) GetAggregation(chunks []map[string]interface{}, fi
 
 // GetHighlight honors the requested ES highlight field, otherwise highlights
 // literal keywords in escaped source text. Only generated <em> markup survives.
-func (e *elasticsearchEngine) GetHighlight(chunks []map[string]interface{}, keywords []string, field string) map[string]string {
+func (e *Engine) GetHighlight(chunks []map[string]interface{}, keywords []string, field string) map[string]string {
 	normalized := []string{}
 	seen := map[string]bool{}
 	for _, keyword := range keywords {

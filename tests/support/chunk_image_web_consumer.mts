@@ -17,6 +17,9 @@ globalThis.fetch = async (url, options) => {
   const parsed = new URL(String(url))
   const response = await nativeFetch(input.base + parsed.pathname + parsed.search, options)
   const body = await response.clone().json()
+  if (body.code === 0 && options?.method === 'POST') {
+    assert.equal(body.data.chunk.doc_type_kwd, receipts.length === 0 ? 'image' : 'text')
+  }
   receipts.push({ method: options?.method || 'GET', path: parsed.pathname, status: response.status, code: body.code })
   return response
 }

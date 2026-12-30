@@ -34,22 +34,23 @@ import (
 	"multirag/internal/common"
 )
 
-// The document engine installs its provider at startup, avoiding an import
-// cycle with the Elasticsearch SQL tokenizer.
-var configuredEngine atomic.Pointer[func() string]
+// The engine publishes its selected type after successful initialization.
+// Keeping only the value avoids a dependency cycle with the SQL tokenizer.
+var configuredEngine atomic.Pointer[string]
 
-func engineTypeProvider() string {
-	if get := configuredEngine.Load(); get != nil {
-		return (*get)()
+func EngineType() string {
+	if value := configuredEngine.Load(); value != nil {
+		return *value
 	}
 	return ""
 }
-func RegisterEngineType(get func() string) {
-	if get == nil {
+
+func SetEngineType(value string) {
+	if value == "" {
 		configuredEngine.Store(nil)
 		return
 	}
-	configuredEngine.Store(&get)
+	configuredEngine.Store(&value)
 }
 
 // PoolConfig configures the elastic analyzer pool
@@ -90,6 +91,10 @@ var (
 // Init initializes the elastic analyzer pool with the given configuration
 // Can be called multiple times if the pool was previously closed
 func Init(cfg *PoolConfig) error {
+	// Both API and ingestion call Init before accepting work.
+	if _, err := getCL100KEncoder(); err != nil {
+		return fmt.Errorf("initialize cl100k_base: %w", err)
+	}
 	// Check if we need to reset poolOnce (for testing or re-initialization)
 	if globalPool != nil && !globalPool.initialized {
 		// Pool was closed, reset poolOnce for re-initialization
@@ -490,7 +495,7 @@ func Tokenize(text string) (string, error) {
 
 // Tokenize tokenizes the text using the tokenizer's request-scoped language.
 func (t Tokenizer) Tokenize(text string) (string, error) {
-	if engineTypeProvider() == "infinity" {
+	if EngineType() == "infinity" {
 		return text, nil
 	}
 	return withAnalyzerResult(t.lang, func(a *rag.Analyzer) (string, error) {
@@ -544,7 +549,7 @@ func FineGrainedTokenize(tokens string) (string, error) {
 // FineGrainedTokenize performs fine-grained tokenization using the tokenizer's
 // request-scoped language.
 func (t Tokenizer) FineGrainedTokenize(tokens string) (string, error) {
-	if engineTypeProvider() == "infinity" {
+	if EngineType() == "infinity" {
 		return tokens, nil
 	}
 	return withAnalyzerResult(t.lang, func(a *rag.Analyzer) (string, error) {
@@ -594,18 +599,22 @@ func getCL100KEncoder() (*tiktoken.Tiktoken, error) {
 	return cl100kEncoder.enc, cl100kEncoder.err
 }
 
-// NumTokensFromString returns the number of tokens in s using the cl100k_base
-// BPE encoding. Mirrors Python's num_tokens_from_string (common/token_utils.py):
-// returns 0 on encoder error.
+// Token budget callers cannot return an error. Never accept a broken deployment
+// as a zero-token request if a standalone caller bypassed Init.
+func mustCL100KEncoder() *tiktoken.Tiktoken {
+	enc, err := getCL100KEncoder()
+	if err != nil {
+		panic(fmt.Errorf("initialize cl100k_base: %w", err))
+	}
+	return enc
+}
+
+// NumTokensFromString counts cl100k_base tokens.
 func NumTokensFromString(s string) int {
 	if s == "" {
 		return 0
 	}
-	enc, err := getCL100KEncoder()
-	if err != nil {
-		return 0
-	}
-	return len(enc.Encode(s, nil, nil))
+	return len(mustCL100KEncoder().Encode(s, nil, nil))
 }
 
 // TrimContentToTokenLimit returns a UTF-8 prefix of at most limit cl100k tokens.
@@ -613,26 +622,57 @@ func TrimContentToTokenLimit(s string, limit int) string {
 	if limit <= 0 || s == "" {
 		return ""
 	}
-	enc, err := getCL100KEncoder()
-	if err != nil {
-		// Use the same conservative byte count as NumTokensFromString.
-		s = s[:min(limit, len(s))]
-	} else {
-		tokens := enc.Encode(s, nil, nil)
-		if len(tokens) <= limit {
-			return s
-		}
-		// A token boundary can land inside a UTF-8 sequence.
-		for n := limit; n > 0; n-- {
-			prefix := enc.Decode(tokens[:n])
-			if utf8.ValidString(prefix) && len(enc.Encode(prefix, nil, nil)) <= limit {
-				return prefix
-			}
-		}
-		return ""
+	enc := mustCL100KEncoder()
+	tokens := enc.Encode(s, nil, nil)
+	if len(tokens) <= limit {
+		return s
 	}
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	// A token boundary can land inside a UTF-8 sequence.
+	for n := limit; n > 0; n-- {
+		prefix := enc.Decode(tokens[:n])
+		if utf8.ValidString(prefix) && len(enc.Encode(prefix, nil, nil)) <= limit {
+			return prefix
+		}
 	}
-	return s
+	return ""
+}
+
+// SplitByTokenLimit encodes a long unit once and returns UTF-8 safe slices of
+// the original text. A rune that needs more than limit tokens stays intact.
+func SplitByTokenLimit(text string, limit int) []string {
+	if text == "" {
+		return nil
+	}
+	if limit <= 0 {
+		return []string{text}
+	}
+	enc := mustCL100KEncoder()
+	tokens := enc.Encode(text, nil, nil)
+	if len(tokens) <= limit {
+		return []string{text}
+	}
+	// Byte offsets can fall in the middle of a multi-byte character.
+	offsets := make([]int, len(tokens)+1)
+	for i := range tokens {
+		offsets[i+1] = offsets[i] + len(enc.Decode(tokens[i:i+1]))
+	}
+	var pieces []string
+	for start, token := 0, 0; start < len(text); {
+		for token < len(tokens) && offsets[token] < start {
+			token++
+		}
+		end := offsets[min(token+limit, len(tokens))]
+		for end > start && end < len(text) && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		_, width := utf8.DecodeRuneInString(text[start:])
+		end = max(start+width, end)
+		for end > start+width && len(enc.Encode(text[start:end], nil, nil)) > limit {
+			_, last := utf8.DecodeLastRuneInString(text[start:end])
+			end -= last
+		}
+		pieces = append(pieces, text[start:end])
+		start = end
+	}
+	return pieces
 }

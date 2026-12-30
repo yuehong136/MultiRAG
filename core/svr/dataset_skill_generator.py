@@ -259,7 +259,7 @@ async def generate_skills(kb_id: str, documents: list[dict[str, Any]], chat_mode
             raise TaskCanceledException("Skill compilation cancelled")
 
     check_cancel()
-    raptor = Raptor(128, chat_model, embedding_model, "Please write a concise summary of the following texts:\n{cluster_content}", max_token=256)
+    raptor = Raptor(chat_model, embedding_model)
     sem = asyncio.Semaphore(SKILL_DOC_SUMMARY_CONCURRENCY)
 
     async def summarize(doc: dict[str, Any]) -> SkillNode | None:
@@ -286,7 +286,7 @@ async def generate_skills(kb_id: str, documents: list[dict[str, Any]], chat_mode
         check_cancel()
         if len(roots) <= SKILL_MAX_TOP_CLUSTERS:
             break
-        count, labels = await thread_pool_exec(raptor.clustering, np.asarray([node.vec for node in roots]), 0)
+        count, labels = await thread_pool_exec(raptor.clustering, np.asarray([node.vec for node in roots]))
         if count <= 0 or count >= len(roots):
             break
         buckets: dict[int, list[SkillNode]] = {}

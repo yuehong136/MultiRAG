@@ -46,9 +46,9 @@ def _dataset(idx: str) -> dict:
 
 async def test_list_datasets_structured_paginates_until_total_and_dedupes():
     pages = [
-        FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")], "total": 3}),
+        FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")], "total_datasets": 3}),
         # 与上一页有重叠，验证跨页去重
-        FakeResponse({"code": 0, "data": [_dataset("b"), _dataset("c")], "total": 3}),
+        FakeResponse({"code": 0, "data": [_dataset("b"), _dataset("c")], "total_datasets": 3}),
     ]
     connector, calls = _make_connector(pages)
 
@@ -59,21 +59,18 @@ async def test_list_datasets_structured_paginates_until_total_and_dedupes():
     assert all(c["params"]["page_size"] == 2 for c in calls)
 
 
-async def test_list_datasets_structured_reads_full_page_without_total():
-    pages = [FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")]}), FakeResponse({"code": 0, "data": []})]
-    connector, calls = _make_connector(pages)
-
-    datasets = await connector.list_datasets_structured("key")
-
-    assert [d["id"] for d in datasets] == ["a", "b"]
-    assert len(calls) == 2
+@pytest.mark.parametrize("extra", [{}, {"total": 2}, {"total_datasets": True}, {"total_datasets": 2, "retcode": 0}])
+async def test_list_datasets_rejects_missing_total_and_retired_envelopes(extra: dict) -> None:
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")], **extra})])
+    with pytest.raises(ToolError):
+        await connector.list_datasets_structured("key")
+    assert len(calls) == 1
 
 
-async def test_full_discovery_reads_distinct_short_pages_until_empty_without_total() -> None:
-    connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a")]}), FakeResponse({"code": 0, "data": [_dataset("b")]}), FakeResponse({"code": 0, "data": []})])
-
+async def test_full_discovery_reads_distinct_short_pages_until_total() -> None:
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset(value)], "total_datasets": 2}) for value in ("a", "b")])
     assert [row["id"] for row in await connector.list_datasets_structured("key")] == ["a", "b"]
-    assert [call["params"]["page"] for call in calls] == [1, 2, 3]
+    assert [call["params"]["page"] for call in calls] == [1, 2]
 
 
 async def test_fetch_datasets_page_surfaces_backend_error_message():
@@ -93,7 +90,7 @@ async def test_fetch_datasets_page_surfaces_http_error_message():
 
 
 async def test_resolve_retrieval_dataset_ids_raises_when_no_datasets():
-    pages = [FakeResponse({"code": 0, "data": [], "total": 0})]
+    pages = [FakeResponse({"code": 0, "data": [], "total_datasets": 0})]
     connector, _ = _make_connector(pages)
 
     with pytest.raises(ToolError, match="No accessible datasets"):
@@ -149,33 +146,80 @@ async def test_list_datasets_accepts_explicit_empty_inventory() -> None:
 async def test_list_datasets_retains_first_total_across_later_pages(tail: dict) -> None:
     rows = [_dataset(str(index)) for index in range(100)]
     connector, _ = _make_connector([FakeResponse({"code": 0, "data": rows, "total_datasets": 106}), FakeResponse(tail)], page_size=100)
-    with pytest.raises(ToolError, match=r"stopped before|changed between"):
+    with pytest.raises(ToolError, match=r"Invalid dataset total|changed between"):
         await connector.list_datasets_structured("key")
 
 
-async def test_single_page_clamps_size_and_preserves_filters_and_order() -> None:
+async def test_single_page_preserves_filters_and_order() -> None:
     connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset("b")], "total_datasets": 132})], page_size=100)
-    assert [d["id"] for d in await connector.list_datasets_structured("key", page=2, page_size=1000, id="b", name="ds-b", orderby="name", desc=False)] == ["b"]
-    assert calls == [{"path": "/datasets", "params": {"page": 2, "page_size": 100, "id": "b", "name": "ds-b", "orderby": "name", "desc": False}}]
+    assert [d["id"] for d in await connector.list_datasets_structured("key", page=2, page_size=100, id="b", name="ds-b", orderby="update_time", desc=False)] == ["b"]
+    assert calls == [{"path": "/datasets", "params": {"page": 2, "page_size": 100, "id": "b", "name": "ds-b", "orderby": "update_time", "desc": False}}]
 
 
-async def test_full_discovery_rejects_short_repeated_page_without_total() -> None:
-    connector, _ = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")]}), FakeResponse({"code": 0, "data": [_dataset("a")]})])
+@pytest.mark.parametrize("size", [-1, 0, 101, 1000, True, "1", 1.2])
+async def test_invalid_window_never_uses_a_default_or_clamps_the_value(size: object) -> None:
+    connector, calls = _make_connector([], page_size=100)
+    with pytest.raises(ToolError, match="pagination"):
+        await connector.list_datasets_structured("key", page_size=size)
+    with pytest.raises(ToolError, match="pagination"):
+        await connector.list_chats(api_key="key", page_size=size)
+    assert calls == []
+
+
+async def test_full_discovery_rejects_short_repeated_page() -> None:
+    connector, _ = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")], "total_datasets": 3}), FakeResponse({"code": 0, "data": [_dataset("a")], "total_datasets": 3})])
     with pytest.raises(ToolError, match="progress"):
         await connector.list_datasets_structured("key")
 
 
-@pytest.mark.parametrize("wrapped", [False, True])
-async def test_list_chats_filters_private_fields_and_forwards_paging(wrapped: bool) -> None:
+async def test_list_chats_filters_private_fields_and_forwards_paging() -> None:
     rows = [{"id": "a", "name": "Demo", "description": None, "prompt_config": {"system": "private"}}]
-    connector, calls = _make_connector([FakeResponse({"code": 0, "data": {"chats": rows} if wrapped else rows})])
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": {"chats": rows, "total": 4}})])
     chats = await connector.list_chats(api_key="key", page=2, page_size=3)
     assert [item.model_dump() for item in chats] == [{"id": "a", "name": "Demo", "description": ""}]
     assert calls == [{"path": "/chats", "params": {"page": 2, "page_size": 3, "orderby": "create_time", "desc": True}}]
 
 
-@pytest.mark.parametrize("payload", [{"code": 403}, {"code": 0, "data": {}}, {"code": 0, "data": [{"name": "bad"}]}])
+@pytest.mark.parametrize(
+    "payload",
+    [{"code": 403}, {"code": 0, "data": {}}, {"code": 0, "data": [{"id": "a", "name": "retired"}]}, {"code": 0, "data": {"chats": [{"name": "bad"}], "total": 1}}, {"code": 0, "data": {"chats": []}}],
+)
 async def test_list_chats_rejects_invalid_results(payload: dict) -> None:
     connector, _ = _make_connector([FakeResponse(payload)])
     with pytest.raises(ToolError):
         await connector.list_chats(api_key="key")
+
+
+async def test_explicit_retrieval_is_bounded_ordered_and_exposes_only_the_current_model_field() -> None:
+    ids = [f"{i:032x}" for i in range(10, 13)]
+    connector, calls = _make_connector(
+        [
+            FakeResponse({"code": 0, "data": [_dataset(ids[1]), _dataset(ids[0])], "total_datasets": 2}),
+            FakeResponse({"code": 0, "data": [_dataset(ids[2])], "total_datasets": 1}),
+        ]
+    )
+    assert await connector._resolve_retrieval_dataset_ids("key", [*ids, ids[0].upper(), "00000000-0000-0000-0000-00000000000A"]) == ids
+    assert [(call["path"], call["params"]["ids"], call["params"]["page_size"]) for call in calls] == [("/datasets", ids[:2], 2), ("/datasets", ids[2:], 1)]
+    assert set(server.DatasetInfo.model_fields) == {"id", "name", "description", "embedding_model"}
+    connector, _ = _make_connector([FakeResponse({"code": 0, "data": [{"id": "one", "name": "display", "embd_id": "retired"}], "total_datasets": 1})])
+    assert await connector.list_datasets_structured("key") == [{"id": "one", "name": "display", "description": "", "embedding_model": ""}]
+
+
+@pytest.mark.parametrize("identifier", ["", " ", "invalid", "a,b", "0" * 32])
+async def test_invalid_selection_never_expands_into_the_catalog(identifier: str) -> None:
+    connector, calls = _make_connector([])
+    with pytest.raises(ToolError):
+        await connector._resolve_retrieval_dataset_ids("key", [identifier])
+    with pytest.raises(ToolError):
+        await connector.list_datasets_structured("key", ids=[])
+    with pytest.raises(ToolError):
+        await connector.list_datasets_structured("key", id="a", ids=["b"])
+    assert not calls
+
+
+@pytest.mark.parametrize("body", [{"code": 109, "message": "denied"}, {"code": 0, "data": [], "total_datasets": 0}, {"code": 0, "data": [_dataset("foreign")], "total_datasets": 1}])
+async def test_selection_rejects_missing_foreign_or_denied_without_fallback(body: dict) -> None:
+    connector, calls = _make_connector([FakeResponse(body)])
+    with pytest.raises(ToolError):
+        await connector._resolve_retrieval_dataset_ids("key", ["a" * 32])
+    assert len(calls) == 1 and calls[0]["params"]["ids"] == ["a" * 32]

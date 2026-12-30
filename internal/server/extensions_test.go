@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestServerExtensions(t *testing.T) {
@@ -42,20 +44,19 @@ func TestServerExtensions(t *testing.T) {
 }
 
 func TestOTelConfiguration(t *testing.T) {
-	oldCfg, oldViper := globalConfig, globalViper
-	t.Cleanup(func() { globalConfig, globalViper = oldCfg, oldViper })
+	preserveConfig(t)
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	load := func(values string) error {
 		if err := os.WriteFile(path, []byte("otel: {"+values+"}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return FromConfigFile(path)
+		return Init(path)
 	}
-	if err := load(""); err != nil || GetConfig().OTel != (OTelConfig{Host: "localhost", Port: 4318, SampleRatio: 1}) {
-		t.Fatalf("%+v %v", GetConfig().OTel, err)
+	if err := load(""); err != nil || GetConfig().OTel() != (serverconfig.OTelConfig{Host: "localhost", Port: 4318, SampleRatio: 1}) {
+		t.Fatalf("%+v %v", GetConfig().OTel(), err)
 	}
-	if err := load("host: collector, port: 9142, secure: true, sample_ratio: 0, stdout: true"); err != nil || GetConfig().OTel != (OTelConfig{Host: "collector", Port: 9142, Secure: true, Stdout: true}) {
-		t.Fatalf("%+v %v", GetConfig().OTel, err)
+	if err := load("host: collector, port: 9142, secure: true, sample_ratio: 0, stdout: true"); err != nil || GetConfig().OTel() != (serverconfig.OTelConfig{Host: "collector", Port: 9142, Secure: true, Stdout: true}) {
+		t.Fatalf("%+v %v", GetConfig().OTel(), err)
 	}
 	for _, invalid := range []string{"port: -1", "port: 65536", "host: ' '", "sample_ratio: 1.01", "sample_ratio: .nan", "sample_ratio: -1"} {
 		if err := load(invalid); err == nil {

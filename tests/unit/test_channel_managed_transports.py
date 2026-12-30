@@ -346,6 +346,7 @@ async def test_telegram_keeps_offset_on_worker_retry_and_handler_error(monkeypat
         return MessageAdmission.ACCEPTED
 
     async def api(method: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        assert payload["allowed_updates"] == ["message", "edited_message", "channel_post", "edited_channel_post"]
         offsets.append(payload["offset"])
         if payload["offset"] == 8:
             accepted.set()
@@ -390,3 +391,38 @@ async def test_callback_cancellation_does_not_acknowledge_message() -> None:
         assert acknowledged == []
     finally:
         await channel.stop()
+
+
+async def test_telegram_edits_captions_and_authorless_channel_posts() -> None:
+    channel = TelegramChannel({"bot_id": "123", "bot_token": "demo"})
+    received: list[IncomingMessage] = []
+
+    async def receive(message: IncomingMessage) -> None:
+        received.append(message)
+
+    channel.set_message_handler(receive)
+    private = {"message_id": 7, "chat": {"id": 1, "type": "private"}, "from": {"id": 1, "is_bot": False}, "caption": "  caption  "}
+    post = {"message_id": 7, "chat": {"id": -10, "type": "channel"}, "text": "news"}
+    for kind, item in (("message", private), ("edited_message", {**private, "text": "edited"}), ("channel_post", post), ("edited_channel_post", post)):
+        assert await channel.handle_update({kind: item}) is MessageAdmission.ACCEPTED
+    assert [(m.chat_type, m.sender_id, m.message_id, m.text) for m in received] == [
+        ("p2p", "1", "1:7", "  caption  "),
+        ("p2p", "1", "1:7", "edited"),
+        ("group", "-10", "-10:7", "news"),
+        ("group", "-10", "-10:7", "news"),
+    ]
+    for update in (
+        {"message": post},
+        {"channel_post": private},
+        {"message": private, "edited_channel_post": post},
+        {"message": {**private, "from": None}},
+        {"edited_channel_post": {**post, "from": {"id": 2, "is_bot": True}}},
+        {"message": {**private, "from": {"id": 123, "is_bot": False}}},
+        {"channel_post": {**post, "text": " "}},
+        {"channel_post": {**post, "message_id": True}},
+        {"edited_message": {**private, "message_id": 0}},
+        {"edited_message": {**private, "chat": {"type": "group", "id": False}}},
+        {"channel_post": {**post, "chat": {"type": "group", "id": -10}}},
+    ):
+        assert await channel.handle_update(update) is MessageAdmission.DENIED
+    assert len(received) == 4

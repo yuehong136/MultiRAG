@@ -32,7 +32,7 @@ type BedrockModel struct {
 }
 
 func NewBedrockModel(urls map[string]string, suffix URLSuffix) *BedrockModel {
-	return &BedrockModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
+	return &BedrockModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
 }
 func (b *BedrockModel) Name() string { return "bedrock" }
 
@@ -308,8 +308,24 @@ func validBedrockStop(reason string) error {
 	}
 	return fmt.Errorf("bedrock: missing, failed or unsupported stop reason")
 }
-func (b *BedrockModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+
+// Both Converse and the terminal ConverseStream metadata frame use camelCase.
+type bedrockUsage struct {
+	Input  *int `json:"inputTokens"`
+	Output *int `json:"outputTokens"`
+	Total  *int `json:"totalTokens"`
+}
+
+func (u *bedrockUsage) counts() (*TokenUsage, error) {
+	if u == nil {
+		return nil, nil
+	}
+	return (&replyUsage{Input: u.Input, Output: u.Output, Total: u.Total}).counts()
+}
+
+func (b *BedrockModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	api = api.withContext(ctx)
+	defer func() { reportChatUsage(modelUsage, api, reply, callErr) }()
 
 	body, err := bedrockChatBody(name, messages, config)
 	if err != nil {
@@ -330,6 +346,7 @@ func (b *BedrockModel) ChatWithMessages(ctx context.Context, name string, messag
 			} `json:"message"`
 		} `json:"output"`
 		StopReason string          `json:"stopReason"`
+		Usage      *bedrockUsage   `json:"usage"`
 		Error      json.RawMessage `json:"error"`
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &raw); err != nil {
@@ -353,7 +370,11 @@ func (b *BedrockModel) ChatWithMessages(ctx context.Context, name string, messag
 		text.WriteString(*value)
 	}
 	answer := text.String()
-	result := &ChatResponse{Answer: &answer}
+	usage, err := raw.Usage.counts()
+	if err != nil {
+		return nil, err
+	}
+	result := &ChatResponse{Answer: &answer, Usage: usage, requestID: safeRequestID(resp.Header.Get("x-amzn-requestid"), local)}
 	if strings.TrimSpace(answer) == "" {
 		return nil, fmt.Errorf("bedrock: empty answer")
 	}

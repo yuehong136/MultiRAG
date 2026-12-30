@@ -35,6 +35,7 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.pipeline_analysis_service import PipelineAnalysisService
 from api.db.services.task_service import TaskService
 from api.utils.api_utils import Principal, async_current_user, construct_error_response, construct_json_result, convert_datetime_to_str, get_data_error_result, get_json_result, server_error_response
+from api.utils.browser_fetch import BrowserFetchError
 from api.utils.document_upload import UploadDocumentsManifest, UploadManifestValidationError, resolve_document_upload_names
 from api.utils.file_utils import filename_type, thumbnail
 from api.utils.web_utils import html2pdf, is_valid_url
@@ -42,6 +43,7 @@ from common import settings
 from common.constants import VALID_TASK_STATUS, RetCode
 from common.metadata_utils import convert_conditions, meta_filter, turn2jsonschema
 from common.misc_utils import get_uuid, thread_pool_exec
+from common.raptor_config import RaptorSettings
 from core.nlp import rag_tokenizer, search
 
 router = APIRouter()
@@ -75,16 +77,6 @@ class TokenChunkerConfig(BaseModel):
     delimiters: list[str] = Field(default=["\n\n", "\n", "。", "！", "？"], description="分隔符列表")
     overlapped_percent: float = Field(default=0.1, ge=0.0, le=0.5, description="重叠比例（0.0-0.5）")
     children_delimiters: list[str] | None = Field(default=None, description="子块分隔符列表（用于 child-parent chunking，支持 `pattern` 格式）")
-
-
-class RaptorConfig(BaseModel):
-    """RAPTOR 聚类配置"""
-
-    max_cluster: int = Field(default=64, ge=2, le=256, description="最大聚类数量")
-    max_token: int = Field(default=512, ge=100, le=2048, description="每个摘要的最大 tokens")
-    threshold: float = Field(default=0.1, ge=0.0, le=1.0, description="聚类相似度阈值")
-    random_seed: int = Field(default=42, description="随机种子")
-    prompt: str | None = Field(default=None, description="摘要生成提示词（可选）")
 
 
 class MetadataFieldConfig(BaseModel):
@@ -168,7 +160,7 @@ class AnalyzeDocumentRequest(BaseModel):
     # 组件配置
     hierarchical_config: TitleChunkerConfig | None = Field(default=None, description="TitleChunker 配置（可选）")
     splitter_config: TokenChunkerConfig | None = Field(default=None, description="TokenChunker 配置（请求字段名保留 splitter_config 以兼容既有调用）")
-    raptor_config: RaptorConfig | None = Field(default=None, description="RAPTOR 配置（可选）")
+    raptor_config: RaptorSettings | None = Field(default=None, description="RAPTOR 配置（可选）")
 
     # 元数据提取配置
     metadata_fields: list[MetadataFieldConfig] | None = Field(default=None, description="元数据字段配置列表（为空时使用默认：document_summary, semantic_tags）")
@@ -317,16 +309,6 @@ class WebParseRequest(BaseModel):
     credentials: WebParseCredentials | None = Field(default=None, description="第三方凭据，如 API Key")
 
 
-class RaptorConfig(BaseModel):
-    """RAPTOR配置"""
-
-    max_cluster: int = Field(default=64, ge=1, le=128, description="最大聚类数")
-    max_token: int = Field(default=512, ge=128, le=2048, description="摘要最大token数")
-    threshold: float = Field(default=0.1, ge=0.0, le=1.0, description="聚类阈值")
-    random_seed: int = Field(default=42, description="随机种子")
-    prompt: str | None = Field(default=None, description="自定义prompt")
-
-
 class DocumentAnalysisRequest(BaseModel):
     """文档分析请求"""
 
@@ -334,7 +316,7 @@ class DocumentAnalysisRequest(BaseModel):
     include_summary: bool = Field(default=True, description="是否生成摘要")
     include_tags: bool = Field(default=True, description="是否生成标签")
     summary_type: str = Field(default="short", description="摘要类型: short|long")
-    raptor_config: RaptorConfig | None = Field(default=None, description="RAPTOR配置")
+    raptor_config: RaptorSettings | None = Field(default=None, description="RAPTOR配置")
     use_cache: bool = Field(default=True, description="是否使用缓存")
 
 
@@ -684,7 +666,13 @@ def web_crawl(request_body: WebCrawlRequest, db: Session = Depends(get_db), user
     if not check_kb_team_permission(db, kb, user.id):
         return get_json_result(data=False, retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
 
-    blob = html2pdf(url)
+    try:
+        blob = html2pdf(url)
+    except BrowserFetchError as exc:
+        return construct_json_result(data=False, message=str(exc), code=RetCode.SERVER_ERROR)
+    except Exception as exc:
+        logging.error("Web document conversion failed (%s)", type(exc).__name__)
+        return construct_json_result(data=False, message="Web document conversion failed.", code=RetCode.SERVER_ERROR)
     if not blob:
         return construct_error_response(ValueError("Download failure."))
 
@@ -744,7 +732,7 @@ def create_document(request_body: CreateDocumentRequest, db: Session = Depends(g
             return construct_json_result(data=False, message="Can't find this dataset!", code=RetCode.ARGUMENT_ERROR)
 
         if DocumentService.query(db, name=req["name"], kb_id=kb_id):
-            return construct_json_result(data=False, message="Duplicated document name in the same dataset.", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="duplicated document name in the same dataset", code=RetCode.ARGUMENT_ERROR)
 
         kb_root_folder = FileService.get_kb_folder(db, kb.tenant_id)
         if not kb_root_folder:
@@ -1619,7 +1607,7 @@ def change_auth(
     try:
         doc = DocumentService.get_by_id(db, req["doc_id"])
         if not doc:
-            return construct_json_result(data=False, message="Document not found!", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="document not found", code=RetCode.ARGUMENT_ERROR)
         kb = KnowledgebaseService.get_by_id(db, doc.kb_id)
         if not kb:
             return construct_json_result(data=False, message="Can't find this dataset!", code=RetCode.ARGUMENT_ERROR)
@@ -1652,15 +1640,15 @@ def rename(request_body: RenameRequest, db: Session = Depends(get_db), user=Depe
     try:
         doc = DocumentService.get_by_id(db, req["doc_id"])
         if not doc:
-            return construct_json_result(data=False, message="Document not found!", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="document not found", code=RetCode.ARGUMENT_ERROR)
         if pathlib.Path(req["name"].lower()).suffix != pathlib.Path(doc.name.lower()).suffix:
-            return construct_json_result(data=False, message="The extension of file can't be changed", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="the extension of file can't be changed", code=RetCode.ARGUMENT_ERROR)
         if len(req["name"].encode("utf-8")) > FILE_NAME_LEN_LIMIT:
             return construct_json_result(data=False, message=f"File name must be {FILE_NAME_LEN_LIMIT} bytes or less.", code=RetCode.ARGUMENT_ERROR)
 
         for d in DocumentService.query(db, name=req["name"], kb_id=doc.kb_id):
             if d.name == req["name"]:
-                return construct_json_result(data=False, message="Duplicated document name in the same dataset.", code=RetCode.ARGUMENT_ERROR)
+                return construct_json_result(data=False, message="duplicated document name in the same dataset", code=RetCode.ARGUMENT_ERROR)
 
         if not DocumentService.update_by_id(db, req["doc_id"], {"name": req["name"]}):
             return construct_json_result(data=False, message="Database error (Document rename)!", code=RetCode.ARGUMENT_ERROR)
@@ -1764,12 +1752,12 @@ def update_metadata_setting(request: UpdateMetadataSettingRequest, db: Session =
 
     doc = DocumentService.get_by_id(db, request.doc_id)
     if not doc:
-        return get_data_error_result(retmsg="Document not found!")
+        return get_data_error_result(retmsg="document not found")
 
     DocumentService.update_parser_config(db, doc.id, {"metadata": request.metadata})
     doc = DocumentService.get_by_id(db, doc.id)
     if not doc:
-        return get_data_error_result(retmsg="Document not found!")
+        return get_data_error_result(retmsg="document not found")
 
     return get_json_result(data=DocumentService.serialize_document(db, doc))
 
@@ -1815,7 +1803,7 @@ def set_meta(request: SetMetaRequest, db: Session = Depends(get_db), user=Depend
     try:
         doc = DocumentService.get_by_id(db, req["doc_id"])
         if not doc:
-            return get_data_error_result(retmsg="Document not found!")
+            return get_data_error_result(retmsg="document not found")
 
         # meta已经是字典对象，不需要再解析
         if not DocMetadataService.update_document_metadata(db, req["doc_id"], req["meta"]):
@@ -2621,11 +2609,9 @@ async def run_analyze_v2(
       },
 
       "raptor_config": {                // 默认值：null，RAPTOR 聚类配置
-        "max_cluster": 64,              // 默认值：64，范围：2-256
-        "max_token": 512,               // 默认值：512，范围：100-2048
-        "threshold": 0.1,               // 默认值：0.1，范围：0.0-1.0
-        "random_seed": 42,              // 默认值：42
-        "prompt": null                  // 默认值：null（使用内置提示词）
+        "clustering_threshold": 0.3,   // 相邻余弦相似度分位数，范围 0 到 1
+        "clustering_ratio": 0.5,       // 每层分组数占片段数的比例上限，范围 0 到 1
+        "max_token": 512               // 摘要目标长度，范围 512 到 2048
       },
 
       "metadata_fields": [              // 默认值：null（使用默认字段：document_summary + semantic_tags）
@@ -2723,11 +2709,10 @@ async def run_analyze_v2(
 
     **5. RAPTOR 配置**（默认值：null）
     - `raptor_config`: 聚类递归摘要
-      - `max_cluster`: 最大聚类数（默认：64，范围：2-256）
-      - `max_token`: 摘要大小（默认：512，范围：100-2048）
-      - `threshold`: 相似度阈值（默认：0.1，范围：0.0-1.0，越小聚类越多）
-      - `random_seed`: 随机种子（默认：42，可重现结果）
-      - `prompt`: 自定义摘要提示词（默认：null，使用内置提示词）
+      - clustering_threshold 用于选择分界的相似度分位数，默认 0.3，范围 0 到 1
+      - clustering_ratio 限制每层的分组比例，默认 0.5，范围 0 到 1
+      - max_token 表示摘要目标长度，默认 512，范围 512 到 2048
+      - prompt 可自定义非空摘要提示词，省略时使用内置提示词
 
     **6. 元数据提取**（默认值：null，使用默认字段）
     - `metadata_fields`: 灵活的字段提取配置
@@ -2973,9 +2958,9 @@ async def run_analyze_v2(
     | `chunk_token_size` | `512` | Chunk 大小 |
     | `overlapped_percent` | `0.1` | 重叠比例（10%） |
     | `hierarchy` | `1` | 合并到第几层 |
-    | `max_cluster` | `64` | RAPTOR 最大聚类数 |
+    | `clustering_ratio` | `0.5` | RAPTOR 分组比例上限 |
     | `max_token` | `512` | RAPTOR 摘要长度 |
-    | `threshold` | `0.1` | RAPTOR 聚类阈值 |
+    | `clustering_threshold` | `0.3` | RAPTOR 相似度分位数 |
     | `dedup_strategy` | `"smart"` | 去重策略 |
     | `temperature` | `0.1` | 元数据提取温度 |
     | `parser_config` | `null` | 完整配置（优先级高） |
@@ -3446,10 +3431,9 @@ async def analyze_document_v2(request_body: str | None = Form(default=None, alia
     **raptor_config 示例**:
     ```json
     {
-        "max_cluster": 64,
-        "max_token": 512,
-        "threshold": 0.1,
-        "random_seed": 42
+        "clustering_threshold": 0.3,
+        "clustering_ratio": 0.5,
+        "max_token": 512
     }
     ```
 
@@ -3605,8 +3589,8 @@ async def analyze_document_v2(request_body: str | None = Form(default=None, alia
           "hierarchy": 1
         },
         "raptor_config": {
-          "max_cluster": 32,
-          "max_token": 400
+          "clustering_ratio": 0.25,
+          "max_token": 512
         },
         "dedup_strategy": "semantic"
       }'
@@ -3677,13 +3661,15 @@ async def analyze_document_v2(request_body: str | None = Form(default=None, alia
             filename=file.filename if file else None,
             kb_id=request.kb_id,
             # Parser 配置
-            parser_config=request.parser_config,
+            parser_config=request.parser_config
+            if request.parser_config is not None
+            else {
+                "pdf": {"lang": request.lang},
+                "image": {"lang": request.lang, "llm_name": request.image_llm_name, "system_prompt": request.image_system_prompt},
+                "email": {"fields": request.email_fields},
+            },
             parse_method=request.parse_method or "deepdoc",
             output_format=request.output_format or "json",
-            lang=request.lang,
-            image_llm_name=request.image_llm_name,
-            image_system_prompt=request.image_system_prompt,
-            email_fields=request.email_fields,
             # 处理策略
             processing_strategy=request.processing_strategy,
             hierarchical_config=request.hierarchical_config.model_dump() if request.hierarchical_config else None,
@@ -3803,10 +3789,9 @@ async def analyze_document(
 
     ```json
     {
-        "max_cluster": 64,
+        "clustering_threshold": 0.3,
+        "clustering_ratio": 0.5,
         "max_token": 512,
-        "threshold": 0.1,
-        "random_seed": 42,
         "prompt": "..."
     }
     ```
@@ -3865,7 +3850,7 @@ async def analyze_document(
         -H "Authorization: Bearer YOUR_TOKEN" \
         -F "doc_id=abc123" \
         -F "kb_id=kb_456" \
-        -F 'raptor_config={"max_cluster":32,"max_token":400}'
+        -F 'raptor_config={"clustering_ratio":0.25,"max_token":512}'
     ```
 
     #### 模式3: 分析视频文件（新增）
@@ -3979,13 +3964,12 @@ async def analyze_document(
             if doc.status != "1":
                 raise HTTPException(status_code=400, detail="Document not ready")
 
-        # 解析RAPTOR配置
         raptor_config_dict = None
-        if raptor_config:
+        if raptor_config is not None:
             try:
-                raptor_config_dict = json.loads(raptor_config)
-            except json.JSONDecodeError:
-                raise HTTPException(status_code=400, detail="Invalid raptor_config JSON")
+                raptor_config_dict = RaptorSettings.model_validate_json(raptor_config).model_dump()
+            except ValidationError as exc:
+                raise HTTPException(status_code=400, detail="Invalid raptor_config") from exc
 
         # 调用分析服务
         analysis_service = DocumentAnalysisService(db, user.id)

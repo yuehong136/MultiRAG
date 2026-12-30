@@ -29,8 +29,10 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/router"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
+	"multirag/internal/testsupport/configtest"
 	"multirag/internal/utility"
 )
 
@@ -49,16 +51,16 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal("unowned scratch database")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("load owned config")
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	server.SetSecretKey(server.GetConfig().Server.SecretKey)
+	server.SetSecretKey(server.GetConfig().Server().SecretKey)
 	local.InitAdminStatus(0, "owned user-time acceptance")
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
@@ -270,8 +272,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 				t.Fatal("malformed credential mutated user")
 			}
 		}
-		server.GetConfig().Authentication.DisablePasswordLogin = true
-		t.Cleanup(func() { server.GetConfig().Authentication.DisablePasswordLogin = false })
+		restore := configtest.Override(t, func(v *serverconfig.Settings) { v.Authentication.DisablePasswordLogin = true })
 		old, n := snapshot("owner"), writes("owner")
 		got := call("POST", "/api/v1/auth/login", "", map[string]any{"username": "owner@time.invalid", "password": cipher(password)})
 		if got.code != int(common.CodeForbidden) || snapshot("owner") != old || writes("owner") != n {
@@ -280,7 +281,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		if user, code, err := svc.LoginByEmail(t.Context(), &service.EmailLoginRequest{Email: "owner@time.invalid", Password: cipher(password)}); err == nil || code != common.CodeForbidden || user != nil || snapshot("owner") != old {
 			t.Fatal("disabled email login mutated user")
 		}
-		server.GetConfig().Authentication.DisablePasswordLogin = false
+		restore()
 	})
 	t.Run("database-reject-zero-side-effects", func(t *testing.T) {
 		if _, err := readback.Exec(`CREATE OR REPLACE FUNCTION owned_reject_login() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id='write-fail' THEN RAISE EXCEPTION 'owned write rejection'; END IF; RETURN NEW; END $$; CREATE TRIGGER owned_login_reject BEFORE UPDATE ON t_ai_users FOR EACH ROW EXECUTE FUNCTION owned_reject_login()`); err != nil {

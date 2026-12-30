@@ -156,6 +156,7 @@
 						"tools": [
 							{
 								"component_name": "TavilySearch",
+								"id": "TavilySearch:WildSheepMarch",
 								"name": "TavilySearch",
 								"params": {
 									"api_key": "",
@@ -184,6 +185,7 @@
 							},
 							{
 								"component_name": "TavilyExtract",
+								"id": "TavilyExtract:GreatToolsSmile",
 								"name": "TavilyExtract",
 								"params": {
 									"api_key": ""
@@ -191,6 +193,7 @@
 							},
 							{
 								"component_name": "Google",
+								"id": "Google:SafeSongsRead",
 								"name": "Google",
 								"params": {
 									"api_key": "",
@@ -200,6 +203,7 @@
 							},
 							{
 								"component_name": "Bing",
+								"id": "Bing:SharpMoonsSpin",
 								"name": "Bing",
 								"params": {
 									"api_key": "YOUR_API_KEY (obtained from https://www.microsoft.com/en-us/bing/apis/bing-web-search-api)",
@@ -211,6 +215,7 @@
 							},
 							{
 								"component_name": "DuckDuckGo",
+								"id": "DuckDuckGo:WideDeerHunt",
 								"name": "DuckDuckGo",
 								"params": {
 									"channel": "text",
@@ -219,6 +224,7 @@
 							},
 							{
 								"component_name": "Wikipedia",
+								"id": "Wikipedia:CoolYearsTell",
 								"name": "Wikipedia",
 								"params": {
 									"language": "en",
@@ -259,7 +265,8 @@
 					"params": {
 						"cross_languages": [],
 						"empty_response": "",
-						"kb_ids": [],
+						"dataset_ids": [],
+						"retrieval_from": "dataset",
 						"keywords_similarity_weight": 0.7,
 						"outputs": {
 							"formalized_content": {
@@ -505,6 +512,7 @@
 							"tools": [
 								{
 									"component_name": "TavilySearch",
+									"id": "TavilySearch:WildSheepMarch",
 									"name": "TavilySearch",
 									"params": {
 										"api_key": "",
@@ -533,6 +541,7 @@
 								},
 								{
 									"component_name": "TavilyExtract",
+									"id": "TavilyExtract:GreatToolsSmile",
 									"name": "TavilyExtract",
 									"params": {
 										"api_key": ""
@@ -540,6 +549,7 @@
 								},
 								{
 									"component_name": "Google",
+									"id": "Google:SafeSongsRead",
 									"name": "Google",
 									"params": {
 										"api_key": "",
@@ -549,6 +559,7 @@
 								},
 								{
 									"component_name": "Bing",
+									"id": "Bing:SharpMoonsSpin",
 									"name": "Bing",
 									"params": {
 										"api_key": "YOUR_API_KEY (obtained from https://www.microsoft.com/en-us/bing/apis/bing-web-search-api)",
@@ -560,6 +571,7 @@
 								},
 								{
 									"component_name": "DuckDuckGo",
+									"id": "DuckDuckGo:WideDeerHunt",
 									"name": "DuckDuckGo",
 									"params": {
 										"channel": "text",
@@ -568,6 +580,7 @@
 								},
 								{
 									"component_name": "Wikipedia",
+									"id": "Wikipedia:CoolYearsTell",
 									"name": "Wikipedia",
 									"params": {
 										"language": "en",
@@ -603,7 +616,8 @@
 						"form": {
 							"cross_languages": [],
 							"empty_response": "",
-							"kb_ids": [],
+							"dataset_ids": [],
+							"retrieval_from": "dataset",
 							"keywords_similarity_weight": 0.7,
 							"outputs": {
 								"formalized_content": {
@@ -801,7 +815,7 @@
 							"user_prompt": "This is the order you need to send to the agent."
 						},
 						"label": "Tool",
-						"name": "flow.tool_0"
+						"name": "Web search tools"
 					},
 					"dragging": false,
 					"id": "Tool:TrueCrewsTake",

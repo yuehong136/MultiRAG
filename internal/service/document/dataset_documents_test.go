@@ -9,7 +9,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 type datasetMetadataFixture struct {
@@ -36,13 +36,13 @@ func TestDatasetDocumentsMetadataSourceAndScope(t *testing.T) {
 	if result, err := standalone.datasetDocumentMetadata(t.Context(), kb, documents); err != nil || result["one"]["source"] != "sql" {
 		t.Fatal(result, err)
 	}
-	standalone.engineType = server.EngineInfinity
+	standalone.engineType = serverconfig.EngineInfinity
 	if _, err := standalone.datasetDocumentMetadata(t.Context(), kb, documents); err == nil {
 		t.Fatal("configured missing engine silently used SQL")
 	}
 	fixture := &datasetMetadataFixture{result: &types.SearchResult{Chunks: []map[string]any{{"id": "one", "kb_id": "kb", "meta_fields": map[string]any{"source": "configured-engine"}}, {"id": "two", "kb_id": "kb", "meta_fields": map[string]any{}}}}}
 	svc := NewDocumentService(fixture)
-	svc.engineType = server.EngineInfinity
+	svc.engineType = serverconfig.EngineInfinity
 	result, err := svc.datasetDocumentMetadata(t.Context(), kb, documents)
 	if err != nil || result["one"]["source"] != "configured-engine" || fixture.calls != 1 {
 		t.Fatal(result, err, fixture.calls)
@@ -50,7 +50,7 @@ func TestDatasetDocumentsMetadataSourceAndScope(t *testing.T) {
 	if fixture.context != t.Context() || !reflect.DeepEqual(fixture.request.IndexNames, []string{"multirag_doc_meta_tenant"}) || !reflect.DeepEqual(fixture.request.KbIDs, []string{"kb"}) || !reflect.DeepEqual(fixture.request.Filter["id"], []string{"one", "two"}) {
 		t.Fatal("metadata query escaped page/tenant or context")
 	}
-	statusService := NewDocumentStatusService(nil, fixture, server.EngineInfinity)
+	statusService := NewDocumentStatusService(nil, fixture, serverconfig.EngineInfinity)
 	if got, err := statusService.datasetDocumentMetadata(t.Context(), kb, documents); err != nil || got["one"]["source"] != "configured-engine" || fixture.calls != 2 {
 		t.Fatal("explicit store was not used by the status handler's metadata reader", got, err)
 	}

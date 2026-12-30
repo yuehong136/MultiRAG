@@ -17,10 +17,11 @@ import (
 // CheckConnectionModelInfo is a custom model selected in a connection draft.
 // The instance editor uses InstanceModelInfo for its model_info declarations.
 type CheckConnectionModelInfo struct {
-	ModelName  string   `json:"model_name"`
-	ModelTypes []string `json:"model_types"`
-	MaxTokens  *int     `json:"max_tokens"`
-	Tools      *bool    `json:"is_tools,omitempty"`
+	ModelName  string               `json:"model_name"`
+	ModelTypes []string             `json:"model_types"`
+	MaxTokens  *int                 `json:"max_tokens"`
+	Tools      *bool                `json:"is_tools,omitempty"`
+	Extra      instanceModelOptions `json:"extra,omitempty"`
 }
 
 type CheckConnectionRequest struct {
@@ -79,7 +80,13 @@ func (m *ModelProviderService) selectedModels(provider string, req CheckConnecti
 	var entries []InstanceModelInfo
 	for _, v := range custom {
 		entry := InstanceModelInfo{Name: v.ModelName, Types: v.ModelTypes, MaxTokens: v.MaxTokens}
-		entry.Extra.Tools = v.Tools
+		entry.Extra = v.Extra
+		if v.Tools != nil {
+			if v.Extra.Tools != nil && *v.Extra.Tools != *v.Tools {
+				return nil, errInvalidModelChange
+			}
+			entry.Extra.Tools = v.Tools
+		}
 		entries = append(entries, entry)
 	}
 	if len(req.ModelIDs) > 0 {
@@ -159,6 +166,11 @@ func (m *ModelProviderService) CheckConnection(ctx context.Context, providerName
 	selected, err := m.selectedModels(provider.Name, req)
 	if err != nil {
 		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
+	for _, entry := range selected {
+		if !entry.Extra.valid(provider.Name, entry.Types) {
+			return nil, common.CodeArgumentError, errInvalidModelChange
+		}
 	}
 	if selected == nil && !(provider.Name == "HuggingFace" && models.IsHuggingFaceInferenceRoot(req.BaseURL)) {
 		// An implicit catalog is not consent to probe every billed model.

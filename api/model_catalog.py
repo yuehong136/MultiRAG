@@ -75,6 +75,6 @@ def show_provider_model(provider_name: str, model_name: str, request: Request) -
         return error(404, "Provider not found")
     for model in rows:
         if model.model_name == model_name:
-            row = {"provider_name": provider_name, "region": region, "name": model.model_name, **model.model_dump(exclude={"model_name"})}
+            row = {"provider_name": provider_name, "region": region, "name": model.model_name, **model.model_dump(by_alias=True, exclude={"model_name"})}
             return JSONResponse({"code": 0, "message": "success", "data": row})
     return error(404, "Model not found")

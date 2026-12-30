@@ -4,11 +4,14 @@ import asyncio
 import base64
 import datetime
 import re
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 import xxhash
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, StrictInt, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +30,7 @@ from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, K
 from api.db.services.llm_service import LLMBundle
 from api.utils.api_utils import Principal, async_current_tenant_id, check_duplicate_ids, current_user, get_error_data_result, get_result, server_error_response
 from api.utils.image_utils import read_chunk_image, replace_chunk_image, store_chunk_image
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, PageQuery, PageSizeQuery, parse_pagination, validate_pagination
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata, resolve_reference_metadata_preferences
 from common import settings
 from common.constants import DEFAULT_FUSION_WEIGHTS, LLMType, ParserType, RetCode
@@ -39,7 +42,30 @@ from core.app.tag import label_question
 from core.nlp import search
 from core.prompts.generator import cross_languages, keyword_extraction
 
-router = APIRouter()
+
+class _ChunkRoute(APIRoute):
+    """Expose list type errors for chunk creation without reflecting request values."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        if "POST" not in self.methods or not self.path.endswith("/documents/{document_id}/chunks"):
+            return handler
+
+        async def create(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                for item in exc.errors():
+                    loc = item["loc"]
+                    if len(loc) >= 2 and loc[0] == "body" and loc[1] in {"important_keywords", "questions", "tag_kwd"}:
+                        validation = "is required to be a list" if len(loc) == 2 else "must be a list of strings"
+                        return get_error_data_result(retmsg=f"`{loc[1]}` {validation}")
+                raise
+
+        return create
+
+
+router = APIRouter(route_class=_ChunkRoute)
 
 
 class Chunk(BaseModel):
@@ -54,6 +80,7 @@ class Chunk(BaseModel):
     questions: list[str] = Field(default_factory=list)
     question_tks: str = ""
     image_id: str = ""
+    doc_type_kwd: str = "text"
     available: bool = True
     positions: list[list[int]] = Field(default_factory=list)
 
@@ -131,7 +158,10 @@ def _map_doc(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _strip_chunk_runtime_fields(chunk: dict[str, Any]) -> dict[str, Any]:
-    return {name: float(value) if name.endswith("_flt") and value is not None else value for name, value in chunk.items() if name != "vector" and not re.search(r"(_vec$|_sm_|_tks|_ltks)", name)}
+    result = {name: float(value) if name.endswith("_flt") and value is not None else value for name, value in chunk.items() if name != "vector" and not re.search(r"(_vec$|_sm_|_tks|_ltks)", name)}
+    if not isinstance(result.get("doc_type_kwd"), str):
+        result["doc_type_kwd"] = "text"
+    return result
 
 
 def _chunk_payload(chunk_id: str, chunk: dict[str, Any]) -> dict[str, Any]:
@@ -150,6 +180,7 @@ def _chunk_payload(chunk_id: str, chunk: dict[str, Any]) -> dict[str, Any]:
         "questions": chunk.get("question_kwd", []),
         "dataset_id": dataset,
         "image_id": chunk.get("img_id", ""),
+        "doc_type_kwd": chunk.get("doc_type_kwd") if isinstance(chunk.get("doc_type_kwd"), str) else "text",
         "available": True if available is None else bool(int(available)),
         "positions": chunk.get("position_int", []),
         "tag_kwd": chunk.get("tag_kwd", []),
@@ -197,12 +228,12 @@ def _embedding_model(db: Session, kb: Any) -> LLMBundle:
     return LLMBundle(db, kb.tenant_id, config)
 
 
-@router.get("/datasets/{dataset_id}/documents/{document_id}/chunks", summary="获取文档分块列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/datasets/{dataset_id}/documents/{document_id}/chunks", summary="获取文档分块列表", dependencies=[Depends(parse_pagination)])
 async def list_chunks(
     dataset_id: str,
     document_id: str,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(30, ge=1, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     keywords: str | None = Query(None),
     id: str | None = Query(None, description="Chunk ID to retrieve a specific chunk"),
     available: bool | None = Query(None),
@@ -218,7 +249,7 @@ async def list_chunks(
     index_name = search.index_name(str(kb["tenant_id"]), [str(kb["name"])])
     result: dict[str, Any] = {"total": 0, "chunks": [], "doc": _map_doc(doc)}
     if id:
-        chunk = await asyncio.to_thread(settings.docStoreConn.get, id, index_name, [dataset_id])
+        chunk = await asyncio.to_thread(settings.docStoreConn.get, id, index_name, [dataset_id], **search.management_options())
         if not _chunk_in_scope(chunk, dataset_id, document_id, id):
             return get_result(retcode=RetCode.DATA_ERROR, retmsg=f"Chunk not found: {dataset_id}/{id}")
         result["total"] = 1
@@ -236,13 +267,13 @@ async def list_chunks(
         "question": keywords,
         "sort": True,
     }
-    if settings.docStoreConn.db_type() == "infinity":
+    if settings.docStoreConn.db_type() in {"infinity", "serenedb"}:
         query["must_not"] = {"exists": "compile_kwd"}
     if isinstance(chunk_ids, list):
         query["id"] = list(dict.fromkeys(key.strip() for raw in chunk_ids for key in raw.split(",") if key.strip()))
     if available is not None:
         query["available_int"] = int(available)
-    search_result = await settings.retriever.search(query, index_name, [dataset_id], emb_mdl=None, highlight=True)
+    search_result = await settings.retriever.search(query, index_name, [dataset_id], emb_mdl=None, highlight=True, **search.management_options())
     result["total"] = search_result.total
     chunks = []
     for chunk_id in search_result.ids:
@@ -270,7 +301,7 @@ async def get_chunk(
 
     kb, _ = context
     index_name = search.index_name(str(kb["tenant_id"]), [str(kb["name"])])
-    chunk = await asyncio.to_thread(settings.docStoreConn.get, chunk_id, index_name, [dataset_id])
+    chunk = await asyncio.to_thread(settings.docStoreConn.get, chunk_id, index_name, [dataset_id], **search.management_options())
     if not _chunk_in_scope(chunk, dataset_id, document_id, chunk_id):
         return get_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Chunk not found!")
     return get_result(data=_strip_chunk_runtime_fields(chunk))
@@ -306,6 +337,7 @@ def _add_chunk(user_id: str, dataset_id: str, document_id: str, request: AddChun
             "content_ltks": tokenized,
             "content_sm_ltks": rag_tokenizer.fine_grained_tokenize(tokenized),
             "content_with_weight": req["content"],
+            "doc_type_kwd": "text",
             "important_kwd": req["important_keywords"],
             "important_tks": rag_tokenizer.tokenize(" ".join(req["important_keywords"])),
             "question_kwd": [str(question).strip() for question in req["questions"] if str(question).strip()],
@@ -437,7 +469,7 @@ def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str
             return get_error_data_result(retmsg=context)
         kb, doc = context
         index_name = _index_name(kb)
-        current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id])
+        current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id], **search.management_options())
         if not _chunk_in_scope(current, dataset_id, document_id, chunk_id):
             return get_error_data_result(retmsg=f"Can't find this chunk {chunk_id}")
         req = request.model_dump(exclude_unset=True)
@@ -594,7 +626,7 @@ def _switch_chunks(user_id: str, dataset_id: str, document_id: str, request: Swi
         index_name = _index_name(kb)
         chunk_ids = list(dict.fromkeys(request.chunk_ids))
         for chunk_id in chunk_ids:
-            current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id])
+            current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id], **search.management_options())
             if not _chunk_in_scope(current, dataset_id, document_id, chunk_id):
                 return get_error_data_result(retmsg=f"Can't find this chunk {chunk_id}")
         for chunk_id in chunk_ids:
@@ -667,7 +699,7 @@ class RetrievalTestRequest(BaseModel):
     question: str
     dataset_ids: list[str]
     document_ids: list[str] = Field(default_factory=list)
-    page: int = Field(default=1, ge=1)
+    page: int = Field(default=1, ge=1, strict=True)
     page_size: int = Field(default=30, ge=1, le=REST_API_MAX_PAGE_SIZE, strict=True)
     similarity_threshold: float = Field(default=0.2, ge=0.0, le=1.0)
     vector_similarity_weight: float = Field(default=0.3, ge=0.0, le=1.0)
@@ -681,6 +713,11 @@ class RetrievalTestRequest(BaseModel):
     cross_languages: list[str] = Field(default_factory=list)
     metadata_condition: dict[str, Any] = Field(default_factory=dict)
     search_mode: SearchModeType | None = None
+
+    @model_validator(mode="after")
+    def check_page_window(self) -> RetrievalTestRequest:
+        validate_pagination(self.page, self.page_size)
+        return self
 
     def get_search_mode_dict(self) -> dict[str, Any] | None:
         """将搜索模式转换为字典格式供底层函数使用"""
@@ -750,8 +787,7 @@ async def retrieval_test(request: RetrievalTestRequest, db: Session = Depends(ge
     if "question" not in req:
         return get_error_data_result(retmsg="`question` is required.")
 
-    page = int(req.get("page", 1))
-    size = int(req.get("page_size", 30))
+    page, size = request.page, request.page_size
     question = req["question"]
     # Trim whitespace and validate question
     if isinstance(question, str):

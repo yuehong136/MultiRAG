@@ -57,12 +57,14 @@ def test_clickhouse_inventory_and_active_database(admin_inventory: tuple[ModuleT
 
     monkeypatch.setattr(httpx, "Client", transport)
     rows = services.ServiceMgr.get_all_services()
-    assert rows == [{"id": 0, "service_type": "olap", "name": "clickhouse", "host": "analytics", "port": 8443, "status": "alive"}]
-    detail = services.ServiceMgr.get_service_details(rows[0]["id"])
-    assert detail["extra"] == {"server_version": "26.5.5.8"}
-    assert detail["service_name"] == "clickhouse" and detail["status"] == "alive"
-    assert services.ServiceMgr.get_services_by_type("olap")[0]["id"] == 0
-    assert len(requests) == 2
+    (row,) = rows
+    assert row == {"type": "olap", "name": "clickhouse", "host": "analytics", "port": 8443, "status": "alive", "elapsed": row["elapsed"], "message": ""}
+    assert row["elapsed"].isdecimal()
+    detail = services.ServiceMgr.get_service_details("clickhouse")
+    (typed,) = services.ServiceMgr.get_services_by_type("olap")
+    for current in (detail, typed):
+        assert current["elapsed"].isdecimal() and {**current, "elapsed": row["elapsed"]} == row
+    assert len(requests) == 3
     for request in requests:
         assert str(request.url) == "https://analytics:8443/"
         assert request.method == "POST" and request.content == b"SELECT version() FORMAT TabSeparated"
@@ -118,8 +120,10 @@ def test_tracing_inventory_checks_the_grpc_service(admin_inventory: tuple[Module
             section.update(enabled=True, otlp_endpoint=f"http://127.0.0.1:{port}/?label=private")
             config.SERVICE_CONFIGS.configs = config.load_configurations("service_conf.yaml")
             rows = services.ServiceMgr.get_all_services()
-            assert rows == [{"id": 0, "host": "127.0.0.1", "port": port, "name": "jaeger", "service_type": "tracing", "status": "alive"}]
-            detail = services.ServiceMgr.get_service_details(0)
+            (row,) = rows
+            assert row["elapsed"].isdecimal()
+            assert row == {"host": "127.0.0.1", "port": port, "name": "jaeger", "type": "tracing", "status": "alive", "elapsed": row["elapsed"], "message": ""}
+            detail = services.ServiceMgr.get_service_details("jaeger")
             assert detail["status"] == "timeout" and "private" not in json.dumps(detail)
             assert calls == [0, 0]
         finally:
@@ -131,7 +135,7 @@ def test_bad_tracing_endpoint_is_unavailable_without_exposure(admin_inventory: t
     config, services = admin_inventory
     monkeypatch.setattr(config, "read_config", lambda _: {"observability": {"enabled": True, "otlp_endpoint": endpoint}})
     config.SERVICE_CONFIGS.configs = config.load_configurations("service_conf.yaml")
-    detail = services.ServiceMgr.get_service_details(0)
+    detail = services.ServiceMgr.get_service_details("jaeger")
     assert detail["status"] == "timeout" and "private" not in json.dumps(detail)
 
 
@@ -140,8 +144,8 @@ def test_analytics_inventory_does_not_echo_malformed_hosts(admin_inventory: tupl
     config, services = admin_inventory
     monkeypatch.setattr(config, "read_config", lambda _: {"clickhouse": {"enabled": True, "host": host}})
     config.SERVICE_CONFIGS.configs = config.load_configurations("service_conf.yaml")
-    result = services.ServiceMgr.get_service_details(0)
-    assert (result["status"], result["host"], result["port"]) == ("timeout", "-", "-")
+    result = services.ServiceMgr.get_service_details("clickhouse")
+    assert (result["status"], result["host"], result["port"]) == ("timeout", "-", 0)
     assert host not in json.dumps(result)
 
 
@@ -169,14 +173,16 @@ def test_cache_queue_and_worker_inventory(admin_inventory: tuple[ModuleType, Mod
     monkeypatch.setattr(health_utils, "get_nats_info", lambda host, port: {"status": "timeout" if (host, port) == ("localhost", 4223) else "unknown"})
     monkeypatch.setattr(health_utils, "check_task_executor_alive", lambda: {"status": "timeout"})
     inventory = services.ServiceMgr.get_all_services()
-    assert [(row["name"], row["service_type"], row["status"]) for row in inventory] == [
+    assert [(row["name"], row["type"], row["status"]) for row in inventory] == [
         ("redis", "cache", "alive"),
         ("nats", "message_queue", "timeout"),
         ("task_executor", "task_executor", "timeout"),
     ]
-    assert services.ServiceMgr.get_services_by_type("cache")[0]["extra"] == {"database": 2}
+    assert services.ServiceMgr.get_services_by_type("cache")[0]["name"] == "redis"
+    assert services.ConfigMgr.get_all()[0]["extra"] == {"database": 2}
     assert [row["name"] for row in services.ServiceMgr.get_services_by_type("message_queue")] == ["nats"]
-    assert services.ServiceMgr.get_service_details(2)["extra"] == {"message_queue_type": "redis"}
+    assert services.ServiceMgr.get_service_details("task_executor")["type"] == "task_executor"
+    assert services.ConfigMgr.get_all()[2]["extra"] == {"message_queue_type": "redis"}
 
 
 @pytest.mark.parametrize(
@@ -217,12 +223,13 @@ def test_s3_inventory_only_exposes_a_valid_address(
     monkeypatch.setattr(health_utils, "check_s3_alive", probe)
     (published,) = services.ServiceMgr.get_all_services()
     assert published["status"] == ("timeout" if host == "-" else "alive")
-    assert published["extra"] == {"store_type": "s3"}
+    assert published["type"] == "storage_engine" and "extra" not in published
+    assert services.ConfigMgr.get_all()[0]["extra"] == {"store_type": "s3"}
     assert "private" not in json.dumps(published)
 
 
 @pytest.mark.parametrize(("storage", "expected"), [("MINIO", "minio"), ("AWS_S3", "s3"), ("aws_s3", "s3"), ("OSS", "")])
-def test_file_store_uses_public_ids_and_probes_only_the_selected_provider(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, storage: str, expected: str) -> None:
+def test_file_store_uses_names_and_probes_only_the_selected_provider(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, storage: str, expected: str) -> None:
     config, services = admin_inventory
     monkeypatch.setenv("STORAGE_IMPL", storage)
     monkeypatch.setattr(config, "read_config", lambda _: {"minio": {"host": "unused:9000", "user": "private", "password": "private"}, "s3": {"endpoint_url": "https://s3.example"}})
@@ -236,14 +243,14 @@ def test_file_store_uses_public_ids_and_probes_only_the_selected_provider(admin_
     monkeypatch.setattr(health_utils, "check_minio_alive", lambda: note("minio"))
     monkeypatch.setattr(health_utils, "check_s3_alive", lambda: note("s3"))
     result = services.ServiceMgr.get_all_services()
-    typed = services.ServiceMgr.get_services_by_type("file_store")
+    typed = services.ServiceMgr.get_services_by_type("storage_engine")
     assert len(result) == len(typed) == int(bool(expected))
     if expected:
-        detail = services.ServiceMgr.get_service_details(0)
-        assert all(x["name"] == expected and x["id"] == 0 and "private" not in json.dumps(x) for x in [result[0], typed[0], detail])
-    assert observed == ([expected, expected] if expected else [])
+        detail = services.ServiceMgr.get_service_details(expected)
+        assert all(x["name"] == expected and "id" not in x and x["type"] == "storage_engine" and "private" not in json.dumps(x) for x in [result[0], typed[0], detail])
+    assert observed == ([expected] * 3 if expected else [])
     with pytest.raises(services.AdminException):
-        services.ServiceMgr.get_service_details(len(result))
+        services.ServiceMgr.get_service_details(str(len(result)))
 
 
 @pytest.mark.parametrize("ok", [True, False])

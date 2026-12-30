@@ -4,7 +4,7 @@ DELETE /api/v1/datasets/{dataset_id}/documents 是 Web 会话与 API token 的�
 
 三条钉板值得单独说明：
 - **归属校验**：只能删属于本数据集的文档，防止拿任一自有数据集越权删他人文档；
-- **去重**：重复 ID 只删一次，不让第二次 "Document not found" 把整批判失败；
+- **重复项**：含重复 ID 的请求在查库与删除前整批拒绝；
 - **ids/delete_all 互斥**：两者都不给或都给都拒绝，不再静默返回成功。
 """
 
@@ -101,8 +101,7 @@ def test_delete_rejects_documents_of_another_dataset(client: TestClient, monkeyp
     _assert_sync_facade(sessions)
 
 
-def test_delete_deduplicates_ids(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """重复 ID 只下发一次，避免第二次删除报 not found 把整批判失败。"""
+def test_delete_rejects_duplicate_ids_before_lookup(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     sessions: list[object] = []
     doc = "s3:bucket/file.txt"
     delete_calls = _stub_chain(monkeypatch, sessions, doc_ids=(doc, "doc2"))
@@ -111,11 +110,8 @@ def test_delete_deduplicates_ids(client: TestClient, monkeypatch: pytest.MonkeyP
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["code"] == 0
-    assert body["data"] == {"deleted": 2}
-    assert len(delete_calls) == 1
-    assert sorted(delete_calls[0]["ids"]) == ["doc2", doc]
-    _assert_sync_facade(sessions)
+    assert body == {"code": RetCode.ARGUMENT_ERROR, "message": "Duplicate document ids."}
+    assert not sessions and not delete_calls
 
 
 @pytest.mark.parametrize("value", ["true", "false", "1", "0", 1, 0])

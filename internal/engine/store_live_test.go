@@ -14,14 +14,14 @@ import (
 	esengine "multirag/internal/engine/elasticsearch"
 	infengine "multirag/internal/engine/infinity"
 	"multirag/internal/engine/types"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 type engineStoreLiveConfig struct {
 	Tenant   string
-	Database server.DatabaseConfig
-	ES       server.ElasticsearchConfig
-	Infinity server.InfinityConfig
+	Database serverconfig.DatabaseConfig
+	ES       serverconfig.ElasticsearchConfig
+	Infinity serverconfig.InfinityConfig
 }
 
 func TestEngineStoresLive(t *testing.T) {
@@ -48,9 +48,9 @@ func TestEngineStoresLive(t *testing.T) {
 	var store engine.DocEngine
 	switch kind {
 	case "elasticsearch":
-		store, err = esengine.NewEngine(&cfg.ES)
+		store, err = esengine.NewEngine(cfg.ES)
 	case "infinity":
-		store, err = infengine.NewEngine(&cfg.Infinity)
+		store, err = infengine.NewEngine(cfg.Infinity)
 	default:
 		t.Fatal("explicit engine kind required")
 	}
@@ -141,6 +141,16 @@ func TestEngineStoresLive(t *testing.T) {
 			}
 		}
 	}
+	original := []map[string]any{{"kb_id": kbA, "id": "not-created", "meta_fields": map[string]any{"x": 1}}}
+	if _, err := store.InsertMetadata(ctx, original, cfg.Tenant); err == nil {
+		t.Fatal("engine created a missing store on insert")
+	}
+	if err := store.UpdateMetadata(ctx, "not-created", kbA, map[string]any{"x": 1}, cfg.Tenant); err == nil {
+		t.Fatal("engine created a missing store on update")
+	}
+	if exists, err := store.MetadataStoreExists(ctx, cfg.Tenant); err != nil || exists {
+		t.Fatal("unexpected provisioning", exists, err)
+	}
 	if err := store.CreateMetadataStore(ctx, cfg.Tenant); err != nil {
 		t.Fatal(err)
 	}
@@ -151,9 +161,28 @@ func TestEngineStoresLive(t *testing.T) {
 	}
 
 	if kind == "elasticsearch" {
+		request, err := http.NewRequestWithContext(ctx, "GET", cfg.ES.Hosts+"/multirag_doc_meta_"+cfg.Tenant+"/_doc/meta-two", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.SetBasicAuth(cfg.ES.Username, cfg.ES.Password)
+		check, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check.Body.Close()
+		if check.StatusCode != 200 {
+			t.Fatal("expected metadata keyed by document ID", check.StatusCode)
+		}
+		if _, err := store.InsertMetadata(ctx, []map[string]any{{"kb_id": kbA, "id": "meta-two", "meta_fields": map[string]any{"denied": true}}}, cfg.Tenant); err == nil {
+			t.Fatal("another dataset overwrote this document ID")
+		}
+		if err := store.UpdateMetadata(ctx, "meta-two", kbA, map[string]any{"denied": true}, cfg.Tenant); err == nil {
+			t.Fatal("another dataset updated this document ID")
+		}
 		legacy := map[string]interface{}{"id": "meta'legacy", "kb_id": kbA, "meta_fields": map[string]interface{}{"preserved": true}}
 		raw, _ := json.Marshal(legacy)
-		request, err := http.NewRequest("POST", cfg.ES.Hosts+"/multirag_doc_meta_"+cfg.Tenant+"/_doc/python-physical?refresh=wait_for", bytes.NewReader(raw))
+		request, err = http.NewRequest("POST", cfg.ES.Hosts+"/multirag_doc_meta_"+cfg.Tenant+"/_doc/python-physical?refresh=wait_for", bytes.NewReader(raw))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +204,7 @@ func TestEngineStoresLive(t *testing.T) {
 			t.Fatal("metadata update duplicated Python row", result, err)
 		}
 		fields := result.Chunks[0]["meta_fields"].(map[string]interface{})
-		if fields["preserved"] != true || fields["zero"] != float64(0) {
+		if raw, err := json.Marshal(fields); err != nil || string(raw) != `{"zero":0}` {
 			t.Fatal(fields)
 		}
 		if count, err := store.DeleteMetadata(ctx, map[string]interface{}{"id": "meta'legacy", "kb_id": kbA}, cfg.Tenant); err != nil || count != 1 {
@@ -201,8 +230,8 @@ func TestEngineStoresLive(t *testing.T) {
 	default:
 		t.Fatalf("invalid metadata %T", fields)
 	}
-	if decoded["keep"] != float64(1) || decoded["replace"] != "new" || decoded["zero"] != float64(0) {
-		t.Fatal("metadata merge lost fields", decoded)
+	if raw, err := json.Marshal(decoded); err != nil || string(raw) != `{"replace":"new","zero":0}` {
+		t.Fatal("metadata replacement retained stale keys or lost fields", decoded)
 	}
 	if count, err := store.DeleteMetadata(ctx, map[string]interface{}{"id": []string{"meta'one"}, "kb_id": kbA}, cfg.Tenant); err != nil || count != 1 {
 		t.Fatal(count, err)
@@ -210,6 +239,9 @@ func TestEngineStoresLive(t *testing.T) {
 	result, err = store.Search(ctx, &types.SearchRequest{IndexNames: []string{"multirag_doc_meta_" + cfg.Tenant}, KbIDs: []string{kbB}, SelectFields: []string{"id", "kb_id", "meta_fields"}, Limit: 5})
 	if err != nil || len(result.Chunks) != 1 {
 		t.Fatal("neighbor metadata deleted", result, err)
+	}
+	if neighbor, err := json.Marshal(result.Chunks[0]["meta_fields"]); err != nil || string(neighbor) != `{"neighbor":2}` {
+		t.Fatal("metadata neighbor changed", string(neighbor), err)
 	}
 	if err := store.DropChunkStore(ctx, base, kbA); err != nil {
 		t.Fatal(err)
@@ -226,5 +258,5 @@ func TestEngineStoresLive(t *testing.T) {
 	if exists, err := store.MetadataStoreExists(ctx, cfg.Tenant); err != nil || exists {
 		t.Fatal(exists, err)
 	}
-	t.Log("real engine create/insert/update/remove/delete, typed/quoted IDs, metadata merge and KB/tenant isolation passed")
+	t.Log("real engine create/insert/update/remove/delete, typed/quoted IDs, metadata replacement and KB/tenant isolation passed")
 }

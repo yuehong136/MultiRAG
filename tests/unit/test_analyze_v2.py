@@ -8,6 +8,8 @@
 
 import pytest
 
+from common.raptor_config import RaptorSettings
+
 
 class TestAnalyzeV2Configs:
     """测试各种配置组合"""
@@ -40,13 +42,10 @@ class TestAnalyzeV2Configs:
         assert 100 <= config["chunk_token_size"] <= 4096
         assert 0.0 <= config["overlapped_percent"] <= 0.5
 
-    def test_raptor_config(self):
-        """测试 RAPTOR 配置"""
-        config = {"max_cluster": 64, "max_token": 512, "threshold": 0.1, "random_seed": 42}
-
-        assert 2 <= config["max_cluster"] <= 256
-        assert 100 <= config["max_token"] <= 2048
-        assert 0.0 <= config["threshold"] <= 1.0
+    def test_raptor_config(self) -> None:
+        config = RaptorSettings()
+        assert (config.clustering_threshold, config.clustering_ratio, config.max_token) == (0.3, 0.5, 512)
+        assert "{cluster_content}" in config.prompt
 
     def test_metadata_fields_config(self):
         """测试元数据字段配置"""
@@ -190,7 +189,7 @@ class TestUseCaseScenarios:
         """测试会议录音配置"""
         config = {
             "processing_strategy": "raptor",
-            "raptor_config": {"max_cluster": 20, "max_token": 512},
+            "raptor_config": {"clustering_ratio": 0.2, "max_token": 512},
             "metadata_fields": [
                 {"field_name": "speakers", "prompt": "Identify speakers"},
                 {"field_name": "action_items", "prompt": "Extract action items"},
@@ -199,7 +198,7 @@ class TestUseCaseScenarios:
         }
 
         assert config["processing_strategy"] == "raptor"
-        assert config["raptor_config"]["max_cluster"] == 20
+        assert RaptorSettings.model_validate(config["raptor_config"]).clustering_ratio == 0.2
 
 
 class TestEdgeCases:

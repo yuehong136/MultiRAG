@@ -90,7 +90,20 @@ func TestCLIAPIRouteScope(t *testing.T) {
 			t.Fatal("obsolete public route", key)
 		}
 	}
-	for _, entry := range [][2]string{{"GET", "/api/v1/system/configs"}, {"POST", "/api/v1/auth/logout"}, {"POST", "/api/v1/tenant/metadata_store"}, {"POST", "/api/v1/tenant/chunk_store"}, {"POST", "/api/v1/datasets/search"}, {"GET", "/api/v1/datasets/id"}, {"POST", "/api/v1/datasets/id/documents/stop"}, {"POST", "/api/v1/audio/transcriptions"}, {"POST", "/api/v1/audio/speech"}, {"POST", "/api/v1/file/ocr"}, {"POST", "/api/v1/document/set_meta"}} {
+	for _, path := range []string{"/api/v1/system/configs", "/v1/system/configs"} {
+		for _, auth := range []string{"", "Bearer obsolete"} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			if auth != "" {
+				req.Header.Set("Authorization", auth)
+			}
+			app.ServeHTTP(w, req)
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("retired %s returned %d", path, w.Code)
+			}
+		}
+	}
+	for _, entry := range [][2]string{{"POST", "/api/v1/auth/logout"}, {"POST", "/api/v1/tenant/metadata_store"}, {"POST", "/api/v1/tenant/chunk_store"}, {"POST", "/api/v1/datasets/search"}, {"GET", "/api/v1/datasets/id"}, {"POST", "/api/v1/datasets/id/documents/stop"}, {"POST", "/api/v1/audio/transcriptions"}, {"POST", "/api/v1/audio/speech"}, {"POST", "/api/v1/file/ocr"}, {"POST", "/api/v1/document/set_meta"}} {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, httptest.NewRequest(entry[0], entry[1], strings.NewReader(`{}`)))
 		if w.Code != http.StatusUnauthorized {
@@ -174,7 +187,7 @@ func TestRouterSetupRegistersChatbotInfoOnce(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatalf("failed to decode response body: %v", err)
 	}
-	if body.Code != common.CodeUnauthorized {
+	if resp.Code != http.StatusOK || body.Code != common.CodeDataError || resp.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("status=%d body=%s; want beta auth middleware to handle registered ChatbotInfo route", resp.Code, resp.Body.String())
 	}
 }
@@ -216,7 +229,7 @@ func TestRequiredRouteBindings(t *testing.T) {
 		engine.ServeHTTP(rec, req)
 		var body struct{ Code common.ErrorCode }
 		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
-			json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Code != common.CodeUnauthorized {
+			json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Code != common.CodeDataError {
 			t.Errorf("%s must reject anonymous bot access with the uncached beta response, got HTTP %d", endpoint, rec.Code)
 		}
 	}

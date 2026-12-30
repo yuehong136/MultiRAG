@@ -66,25 +66,9 @@ func (s *DocumentFileService) ReadObject(ctx context.Context, bucket, key string
 	if store == nil {
 		return nil, ErrDocumentFileStorage
 	}
-	confirmed := false
-	if probe, ok := store.(interface {
-		ObjectExistsContext(context.Context, string, string) (bool, error)
-	}); ok {
-		exists, err := probe.ObjectExistsContext(ctx, bucket, key)
-		if err != nil {
-			return nil, ErrDocumentFileStorage
-		}
-		if !exists {
-			return nil, ErrDocumentFileUnavailable
-		}
-		confirmed = true
-	}
-	var data []byte
-	var err error
-	if reader, ok := store.(storage.ContextReader); ok {
-		data, err = reader.GetContext(ctx, bucket, key)
-	} else {
-		data, err = store.Get(bucket, key)
+	data, err := store.Get(ctx, bucket, key)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrBucketNotFound) {
@@ -93,13 +77,7 @@ func (s *DocumentFileService) ReadObject(ctx context.Context, bucket, key string
 		return nil, ErrDocumentFileStorage
 	}
 	if data == nil {
-		if !confirmed {
-			return nil, ErrDocumentFileUnavailable
-		}
-		data = []byte{}
-	}
-	if err = ctx.Err(); err != nil {
-		return nil, err
+		return nil, ErrDocumentFileUnavailable
 	}
 	return data, nil
 }

@@ -89,7 +89,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		list := result.(*CommonResponse)
-		if len(list.Data) != 3 || list.Data[0]["max_tokens"] != float64(0) {
+		if len(list.Data) != 3 || list.Data[0]["context_length"] != float64(0) || list.Data[0]["max_tokens"] != nil {
 			t.Fatalf("list lost metadata: %+v", list)
 		}
 		cmd.Params["page"], cmd.Params["page_size"] = 1, 2

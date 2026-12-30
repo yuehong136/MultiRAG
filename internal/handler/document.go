@@ -32,6 +32,7 @@ import (
 	"multirag/internal/entity"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -56,7 +57,7 @@ type documentServiceIface interface {
 	StopIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
 	RemoveIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
 	Ingest(context.Context, string, *docsvc.IngestDocumentRequest) (common.ErrorCode, error)
-	BatchUpdateDocumentMetadatas(context.Context, string, string, *docsvc.DocumentMetadataSelector, []docsvc.DocumentMetadataUpdate, []docsvc.DocumentMetadataDelete) (*docsvc.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
+	BatchUpdateDocumentMetadatas(context.Context, string, string, *docsvc.MetadataSelector, []docsvc.MetadataUpdate, []docsvc.MetadataDelete) (*docsvc.BatchUpdateMetadatasResponse, common.ErrorCode, error)
 	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
 	UploadDocumentInfoByURL(context.Context, string, string) (*service.AgentUploadDescriptor, common.ErrorCode, error)
 	GetDocumentByID(context.Context, string, string) (*docsvc.DocumentResponse, error)
@@ -366,7 +367,7 @@ type SetMetaRequest struct {
 
 // SetMeta handles the set metadata request for a document
 // @Summary Set Document Metadata
-// @Description Set (merge) metadata for a specific document
+// @Description Replace the metadata of a specific document. Omitted keys are removed.
 // @Tags documents
 // @Accept json
 // @Produce json
@@ -426,15 +427,13 @@ func (h *DocumentHandler) SetMeta(c *gin.Context) {
 
 	err := h.documentService.SetDocumentMetadata(c.Request.Context(), req.DocID, user.ID, meta)
 	if err != nil {
-		errMsg := err.Error()
-		if errors.Is(err, service.ErrDatasetAccessDenied) {
+		switch {
+		case errors.Is(err, service.ErrDatasetAccessDenied):
 			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "no authorization")
-			return
-		}
-		if errors.Is(err, service.ErrChunkNotFound) || strings.Contains(errMsg, "no such document") || strings.Contains(errMsg, "document not found") {
-			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, errMsg)
-		} else {
-			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, 1, nil, "Failed to set metadata: "+errMsg)
+		case errors.Is(err, service.ErrChunkNotFound):
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, "Document not found.")
+		default:
+			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, 1, nil, "Failed to set metadata.")
 		}
 		return
 	}
@@ -586,9 +585,9 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 	present := make(map[string]bool, len(raw))
 	for key := range raw {
 		// encoding/json otherwise also binds case-insensitive field aliases.
-		if key != strings.ToLower(key) {
-			delete(raw, key)
-			continue
+		if key != strings.ToLower(key) || (key != "name" && bytes.Equal(bytes.TrimSpace(raw[key]), []byte("null"))) {
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Invalid document update field.")
+			return
 		}
 		present[key] = true
 	}
@@ -600,8 +599,25 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 	var req docsvc.UpdateDatasetDocumentRequest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
+		message := "Invalid document update field."
+		var field *json.UnmarshalTypeError
+		if errors.As(err, &field) && field.Type != nil && field.Field != "" {
+			expected := "value"
+			switch field.Type.Kind() {
+			case reflect.String:
+				expected = "string"
+			case reflect.Int, reflect.Int64:
+				expected = "integer"
+			case reflect.Float64:
+				expected = "number"
+			case reflect.Map:
+				expected = "dictionary"
+			}
+			message = fmt.Sprintf("Field: <%s> - Message: <Input should be a valid %s>", field.Field, expected)
+		}
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, message)
 		return
 	}
 
@@ -716,9 +732,9 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 }
 
 type documentMetadataBatchRequest struct {
-	Selector *docsvc.DocumentMetadataSelector `json:"selector"`
-	Updates  []docsvc.DocumentMetadataUpdate  `json:"updates"`
-	Deletes  []docsvc.DocumentMetadataDelete  `json:"deletes"`
+	Selector *docsvc.MetadataSelector `json:"selector"`
+	Updates  []docsvc.MetadataUpdate  `json:"updates"`
+	Deletes  []docsvc.MetadataDelete  `json:"deletes"`
 }
 
 func (h *DocumentHandler) MetadataBatchUpdate(c *gin.Context) {
@@ -773,7 +789,7 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No Authentication")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "no authentication")
 		return
 	}
 
@@ -1049,14 +1065,15 @@ func (h *DocumentHandler) ListDatasetDocuments(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid page")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
-	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "10"))
-	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid page_size")
+	switch order := c.DefaultQuery("orderby", "create_time"); order {
+	case "create_time", "update_time", "name":
+	default:
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid orderby field: "+order)
 		return
 	}
 
@@ -1071,7 +1088,11 @@ func (h *DocumentHandler) ListDatasetDocuments(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		common.ResponseWithCodeData(c, code, nil, err.Error())
+		if result != nil && code == common.CodeDataError {
+			common.ResponseWithCodeData(c, code, gin.H{"docs": result.Docs, "total": result.Total}, err.Error())
+		} else {
+			common.ResponseWithCodeData(c, code, nil, err.Error())
+		}
 		return
 	}
 	if opts.ForFilter {
@@ -1104,24 +1125,27 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 		}
 	}
 	statuses := queryValues(c, "run", "run_status")
-	opts.RunStatuses = normalizeRunStatusFilter(statuses)
-	if len(statuses) > 0 && len(opts.RunStatuses) == 0 {
-		return opts, "Invalid filter run status conditions"
+	var invalid []string
+	opts.RunStatuses, invalid = normalizeRunStatusFilter(statuses)
+	if len(invalid) > 0 {
+		return opts, "Invalid filter run status conditions: " + strings.Join(invalid, ", ")
 	}
 
 	opts.Name = c.Query("name")
 	docID := strings.TrimSpace(c.Query("id"))
 	docIDs := queryValues(c, "ids")
 	query := c.Request.URL.Query()
-	if (query.Has("id") && docID == "") || ((query.Has("ids") || query.Has("ids[]")) && len(docIDs) == 0) {
+	if len(query["id"]) > 1 {
+		return opts, "Use ids for multiple document IDs."
+	}
+	if (query.Has("id") && docID == "") || len(docIDs) != len(query["ids"])+len(query["ids[]"]) {
 		return opts, "Document IDs cannot be blank"
 	}
 	if docID != "" && len(docIDs) > 0 {
-		return opts, fmt.Sprintf("Should not provide both 'id':%s and 'ids'%v", docID, docIDs)
+		return opts, fmt.Sprintf("should not provide both 'id':%s and 'ids'%v", docID, docIDs)
 	}
 	if docID != "" {
-		opts.DocIDs = []string{docID}
-		opts.DocIDFilterApplied = true
+		opts.ExplicitDocID = docID
 	} else if len(docIDs) > 0 {
 		opts.DocIDs = docIDs
 		opts.DocIDFilterApplied = true
@@ -1142,6 +1166,34 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 		opts.CreateTimeTo = createTimeTo
 	}
 
+	if raw := query.Get("metadata_condition"); raw != "" {
+		var value any
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF {
+			return opts, "metadata_condition must be valid JSON."
+		}
+		condition, ok := value.(map[string]any)
+		if !ok {
+			return opts, "metadata_condition must be an object."
+		}
+		if logic, supplied := condition["logic"]; supplied && logic != "and" && logic != "or" {
+			return opts, "Invalid metadata condition."
+		}
+		if conditions, ok := condition["conditions"].([]any); ok {
+			for _, item := range conditions {
+				clause, _ := item.(map[string]any)
+				_, hasValue := clause["value"]
+				if clause["name"] == nil || clause["comparison_operator"] == nil || !hasValue {
+					return opts, "Invalid metadata condition."
+				}
+			}
+		}
+		opts.MetadataCondition = common.ParseAndConvert(condition)
+		if input := opts.MetadataCondition; input != nil && (len(input.Conditions) == 0 || !common.ValidMetaConditions(input.Conditions, input.Logic)) {
+			return opts, "Invalid metadata condition."
+		}
+	}
 	opts.Metadata, err = parseMetadataQuery(query)
 	if err != nil {
 		return opts, err.Error()
@@ -1234,9 +1286,9 @@ func queryValues(c *gin.Context, names ...string) []string {
 	return out
 }
 
-func normalizeRunStatusFilter(statuses []string) []string {
+func normalizeRunStatusFilter(statuses []string) ([]string, []string) {
 	if len(statuses) == 0 {
-		return nil
+		return nil, nil
 	}
 	statusTextToNumeric := map[string]string{
 		"UNSTART":  string(entity.TaskStatusUnstart),
@@ -1255,15 +1307,17 @@ func normalizeRunStatusFilter(statuses []string) []string {
 		string(entity.TaskStatusSchedule): true,
 	}
 	out := make([]string, 0, len(statuses))
+	var invalid []string
 	for _, status := range statuses {
 		normalized := statusTextToNumeric[strings.ToUpper(status)]
 		if normalized == "" {
 			normalized = status
 		}
 		if !validStatuses[normalized] {
-			return nil
+			invalid = append(invalid, status)
+			continue
 		}
 		out = append(out, normalized)
 	}
-	return out
+	return out, invalid
 }

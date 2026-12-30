@@ -11,6 +11,7 @@
     "models": "compatible-mode/v1/models",
     "embedding": "compatible-mode/v1/embeddings",
     "rerank": "compatible-api/v1/reranks",
+    "tts": "api/v1/services/aigc/multimodal-generation/generation",
     "asr": "api/v1/services/aigc/multimodal-generation/generation"
   },
   "models": [
@@ -32,7 +33,7 @@
       "tools": { "support": true }
     },
     {
-      "name": "qwen-tts-flash",
+      "name": "qwen3-tts-flash",
       "model_types": ["tts"]
     },
     {

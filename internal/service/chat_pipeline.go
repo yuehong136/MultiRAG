@@ -6,22 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"multirag/internal/dao"
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"multirag/internal/agent/audio"
+	"multirag/internal/agenticrag"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service/nlp"
 	"multirag/internal/tokenizer"
 )
 
@@ -148,7 +149,11 @@ func sendEmptyRetrievalAnswer(ctx context.Context, frame AnswerFrame, sender fun
 // voice keeps the answer usable; request cancellation still propagates.
 func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.Chat, frame AnswerFrame) (AnswerFrame, error) {
 	enabled, _ := dialog.PromptConfig["tts"].(bool)
-	if !enabled || frame.Answer == "" {
+	if !enabled || ctx.Err() != nil {
+		return frame, ctx.Err()
+	}
+	text := audio.SpeechText(frame.Answer)
+	if text == "" {
 		return frame, ctx.Err()
 	}
 	driver, name, api, err := s.modelProviderService.getModelConfig(ctx, dao.DB, dialog.TenantID, "", entity.ModelTypeTTS)
@@ -158,11 +163,6 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 	speech, ok := driver.(models.TTSDriver)
 	if !ok {
 		return frame, ctx.Err()
-	}
-	text := strings.Join(strings.FieldsFunc(frame.Answer, func(r rune) bool { return r < 32 || r == 127 || r >= 0x1f300 && r <= 0x1faff }), " ")
-	chars := []rune(text)
-	if len(chars) > 500 {
-		text = string(chars[:500])
 	}
 	local := models.APIConfig{}
 	if api != nil {
@@ -185,8 +185,8 @@ func fitChatHistory(history []models.Message, model *models.ChatModel, settings 
 		return nil, fmt.Errorf("%w: final user message required", ErrRetrievalArgument)
 	}
 	window := tokenizer.DefaultContextWindow
-	if limit := model.ModelConfig.MaxTokens; limit != nil && *limit > 0 {
-		window = *limit
+	if limit := model.ModelConfig.ContextLength; limit > 0 {
+		window = limit
 	}
 	costs := make([]tokenizer.MessageCost, len(history))
 	for i, message := range history {
@@ -257,6 +257,12 @@ func fitChatHistory(history []models.Message, model *models.ChatModel, settings 
 	if err := models.ValidateMessages(fitted); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRetrievalArgument, err)
 	}
+	if remaining <= 0 {
+		return nil, fmt.Errorf("%w: chat input exceeds the model context length", ErrRetrievalArgument)
+	}
+	if model.ModelConfig.MaxOutput > 0 {
+		remaining = min(remaining, model.ModelConfig.MaxOutput)
+	}
 	if settings != nil {
 		if raw, ok := settings["max_tokens"]; ok {
 			data, err := json.Marshal(raw)
@@ -264,7 +270,9 @@ func fitChatHistory(history []models.Message, model *models.ChatModel, settings 
 			if err == nil && json.Unmarshal(data, &requested) == nil && requested > remaining {
 				settings["max_tokens"] = remaining
 			}
-		} else if model.ModelConfig.MaxTokens != nil {
+		} else if requested := model.ModelConfig.MaxTokens; requested != nil {
+			settings["max_tokens"] = min(*requested, remaining)
+		} else if model.ModelConfig.MaxOutput > 0 {
 			settings["max_tokens"] = remaining
 		}
 	}
@@ -275,7 +283,13 @@ func (s *ChatPipelineService) completionModel(ctx context.Context, dialog *entit
 	var model *models.ChatModel
 	var err error
 	if dialog.TenantLLMID != nil {
-		model, err = s.modelProviderService.GetChatModelByIDWithContext(ctx, dialog.TenantID, *dialog.TenantLLMID)
+		// A comparison can override the model for one turn. Use the chosen
+		// registration's capabilities, independently of the saved picker.
+		capabilities := entity.ModelTypeChat
+		if models.IsRegisteredModelID(*dialog.TenantLLMID) {
+			capabilities |= entity.ModelTypeImage2Text
+		}
+		model, err = s.modelProviderService.chatModelForCapabilities(ctx, dao.DB, dialog.TenantID, *dialog.TenantLLMID, capabilities)
 	} else {
 		model, err = s.modelProviderService.GetChatModel(ctx, dialog.TenantID, dialog.LLMID)
 	}
@@ -365,13 +379,19 @@ func (s *ChatPipelineService) modelMessages(messages []map[string]interface{}, s
 
 // buildGenConf builds generation config from dialog and request
 func (s *ChatPipelineService) buildGenConf(dialog *entity.Chat, config map[string]interface{}) map[string]interface{} {
-	genConf := make(map[string]interface{})
+	// No saved preference means off. An explicit request takes priority,
+	// including a reset to the current default.
+	genConf := map[string]any{"thinking": false}
 
 	// Start with dialog's LLM setting
 	if dialog.LLMSetting != nil {
 		for k, v := range dialog.LLMSetting {
 			genConf[k] = v
 		}
+	}
+
+	if mode, ok := genConf["thinking"].(string); ok {
+		genConf["thinking"] = mode == "enabled"
 	}
 
 	// Override with request config
@@ -389,6 +409,8 @@ func (s *ChatPipelineService) buildGenConf(dialog *entity.Chat, config map[strin
 type completionKnowledge struct {
 	model            *models.ChatModel
 	researchProgress string
+	researchStatus   agenticrag.Status
+	recheck          func(context.Context) error
 	sql              *AnswerFrame
 	history          []models.Message
 	chunks           []SourcedChunk
@@ -574,12 +596,12 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			req.DocIDs = selected
 		}
 	}
-	if req.DocIDs == nil && len(req.Filter) == 0 && len(fieldMap) > 0 && len(kbTenantIDStrings(kbs)) == 1 && (s.chunks.engineType == "elasticsearch" || s.chunks.engineType == "infinity" && len(kbs) == 1) {
+	if (req.DocIDs == nil || len(req.DocIDs) > 0) && len(req.Filter) == 0 && len(fieldMap) > 0 && len(kbTenantIDStrings(kbs)) == 1 && (s.chunks.engineType == "elasticsearch" || s.chunks.engineType == "serenedb" || s.chunks.engineType == "infinity" && len(kbs) == 1) {
 		model, err := s.completionModel(ctx, dialog)
 		if err != nil {
 			return nil, err
 		}
-		row, err := s.useSQL(ctx, dialog, kbs, question, model, fieldMap, citations)
+		row, err := s.useSQL(ctx, dialog, kbs, question, model, fieldMap, citations, req.DocIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -632,60 +654,30 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	}
 	web := s.shouldUseWebSearch(dialog, config["internet"])
 	var result *RetrievalTestResponse
-	var embedding *models.EmbeddingModel
-	var recordEmbedding sync.Once
-	retrieve := func(ctx context.Context, query string) (*nlp.RetrievalResult, error) {
-		if len(kbIDs) == 0 {
-			return &nlp.RetrievalResult{}, nil
-		}
-		request := *req
-		request.Question = query
-		res, err := s.chunks.RetrievalTest(ctx, &request, actor)
-		if err != nil {
-			return nil, err
-		}
-		if res == nil {
-			return nil, fmt.Errorf("chat retrieval returned no result")
-		}
-		if res.embedding != nil {
-			recordEmbedding.Do(func() { embedding = res.embedding })
-		}
-		return &nlp.RetrievalResult{Chunks: res.Chunks, DocAggs: res.DocAggs, Total: res.Total}, nil
-	}
 	if depth := researchDepth(dialog.PromptConfig["reasoning"], config["reasoning"]); depth > 0 {
-		model, err := s.completionModel(ctx, dialog)
+		knowledge.model, err = s.completionModel(ctx, dialog)
 		if err != nil {
 			return nil, err
 		}
-		dr := NewDeepResearcher(model, dialog.PromptConfig, retrieve, web)
-		dr.maxDepth = depth
-		info := map[string]interface{}{"chunks": []map[string]interface{}{}, "total": int64(0), "doc_aggs": []interface{}{}}
-		researchCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		var progress func(string)
-		var sendErr error
-		if sender != nil {
-			var mu sync.Mutex
-			progress = func(message string) {
-				mu.Lock()
-				defer mu.Unlock()
-				if sendErr != nil {
-					return
+		request := agenticrag.Request{
+			Question: question, Query: req.Question, Depth: depth, History: researchHistory(history),
+			Complete: planningComplete(knowledge.model),
+			Progress: func(message string) error {
+				if sender == nil {
+					return ctx.Err()
 				}
 				knowledge.researchProgress += message + "\n"
-				if sendErr = sender(AnswerFrame{ReasoningContent: knowledge.researchProgress}); sendErr != nil {
-					cancel()
-				}
-			}
+				return sender(AnswerFrame{ReasoningContent: knowledge.researchProgress})
+			},
 		}
-		err = dr.Research(researchCtx, info, req.Question, req.Question, progress)
-		if sendErr != nil {
-			return nil, sendErr
+		if web {
+			key := webSearchKey(dialog)
+			request.Web = researchWeb(tavilyEndpoint, key)
 		}
+		result, knowledge.researchStatus, knowledge.recheck, err = s.agenticSearch(ctx, actor, req, request)
 		if err != nil {
 			return nil, err
 		}
-		result = &RetrievalTestResponse{Chunks: chunksFromKBInfos(info), embedding: embedding}
 	} else {
 		result = &RetrievalTestResponse{}
 		if len(kbIDs) > 0 {
@@ -710,8 +702,8 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			result.Chunks = chunksFromKBInfos(info)
 		}
 		if web {
-			dr := NewDeepResearcher(nil, dialog.PromptConfig, nil, true)
-			info, err := dr.tavilyRetrieve(ctx, req.Question)
+			key := webSearchKey(dialog)
+			info, err := tavilyRetrieve(ctx, tavilyEndpoint, key, question)
 			if err != nil {
 				return nil, err
 			}
@@ -734,12 +726,14 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	}
 	window := tokenizer.DefaultContextWindow
 	if len(chunks) > 0 {
-		knowledge.model, err = s.completionModel(ctx, dialog)
-		if err != nil {
-			return nil, err
+		if knowledge.model == nil {
+			knowledge.model, err = s.completionModel(ctx, dialog)
+			if err != nil {
+				return nil, err
+			}
 		}
-		if limit := knowledge.model.ModelConfig.MaxTokens; limit != nil && *limit > 0 {
-			window = *limit
+		if limit := knowledge.model.ModelConfig.ContextLength; limit > 0 {
+			window = limit
 		}
 	}
 	budget, err := answerKnowledgeBudget(window, history)
@@ -772,6 +766,16 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			system += "\n\n" + prompt
 		}
 	}
+	switch knowledge.researchStatus {
+	case agenticrag.Partial:
+		system += "\nAnswer only the supported parts. Clearly identify the parts for which evidence is missing."
+	case agenticrag.Conflict:
+		system += "\nDistinguish conflicting sources and explain what cannot be resolved. Do not silently choose a side."
+	case agenticrag.Insufficient:
+		if attachmentText == "" && !hasImages {
+			system += "\nThe search did not establish an answer. Explain that there is insufficient evidence in the user's language. Do not invent claims or citations."
+		}
+	}
 	if knowledge.citations && len(selected) > 0 {
 		system += "\nUse [ID:chunk_id] with actual chunk IDs from the provided knowledge blocks."
 	}
@@ -780,6 +784,11 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 }
 
 func (s *ChatPipelineService) finalizeCompletion(ctx context.Context, actor string, knowledge *completionKnowledge, answer string) (string, map[string]interface{}, error) {
+	if knowledge.recheck != nil {
+		if err := knowledge.recheck(ctx); err != nil {
+			return "", nil, err
+		}
+	}
 	if len(knowledge.chunks) == 0 {
 		answer, _ = cleanAnswerCitations(answer, nil, false)
 		return answer, answerReference(nil), ctx.Err()
@@ -1003,6 +1012,7 @@ func (s *ChatPipelineService) useSQL(
 	chatModel *models.ChatModel,
 	fieldMap map[string]interface{},
 	quote bool,
+	docIDs []string,
 ) (ans map[string]interface{}, err error) {
 	if chat == nil || chatModel == nil || len(kbs) == 0 {
 		return nil, nil
@@ -1018,16 +1028,33 @@ func (s *ChatPipelineService) useSQL(
 		return nil, nil
 	}
 
-	// Build the table name. Infinity: multirag_{tenant}_{kb_id} (one per
-	// KB). ES: multirag_{tenant} (kb_id in WHERE).
-	tableName := chatTableName(kbs[0].TenantID, kbs, string(s.chunks.engineType))
-	if tableName == "" {
+	if docIDs != nil && len(docIDs) == 0 {
+		return nil, nil
+	}
+	for _, kb := range kbs {
+		if kb == nil || !isValidUUID(kb.ID) || kb.TenantID != kbs[0].TenantID {
+			return nil, ErrRetrievalArgument
+		}
+	}
+	for _, id := range docIDs {
+		if !isValidUUID(id) {
+			return nil, ErrRetrievalArgument
+		}
+	}
+	docIDs = append([]string(nil), docIDs...)
+	kbIDs := kbIDStrings(kbs)
+	engineName := string(s.chunks.engineType)
+	tableName := chatTableName(kbs[0].TenantID, kbs, engineName)
+	if tableName == "" || engineName == "infinity" && len(kbs) != 1 {
 		return nil, ErrRetrievalArgument
 	}
-
-	// Build engine-specific prompts. Mirrors the three-way dispatch
-	// at dialog_service.py:1031-1105.
-	engineName := string(s.chunks.engineType)
+	bind := func(query string) (string, error) {
+		scoped, err := types.DialogSelect(query, tableName, kbIDs, docIDs, engineName == "infinity")
+		if err != nil {
+			return "", ErrRetrievalArgument
+		}
+		return scoped, nil
+	}
 	sysPrompt, userPrompt, overrideSQL := buildSQLPrompts(engineName, tableName, question, fieldMap)
 
 	// Step 1: generate SQL. If the question is a "how many rows in the
@@ -1047,20 +1074,15 @@ func (s *ChatPipelineService) useSQL(
 		}
 	}
 
-	// Step 1.5: inject the kb_id WHERE filter for ES / OS / OceanBase.
-	// No-op for Infinity (the table name already encodes the KB scope).
-	// Mirrors add_kb_filter at dialog_service.py:992-1021, called from
-	// get_table right after normalize_sql.
-	if filtered, ok := addKBFilter(sqlText, engineName, kbs); ok {
-		sqlText = filtered
-	} else {
-		return nil, ErrRetrievalArgument
+	sqlText, err = bind(sqlText)
+	if err != nil {
+		return nil, err
 	}
 
 	// Step 2: try to execute. On failure, repair once with the
 	// engine-specific execution-error prompt so the LLM regenerates
 	// correctly (Flow B at dialog_service.py:1164-1205).
-	rows, execErr := docEngine.RunSQL(ctx, tableName, sqlText, kbIDStrings(kbs), "json")
+	rows, execErr := docEngine.RunSQL(ctx, tableName, sqlText, kbIDs, "json")
 	if execErr != nil {
 		common.Debug("SQL retrieval: initial execution failed, attempting repair",
 			zap.Error(execErr))
@@ -1070,14 +1092,12 @@ func (s *ChatPipelineService) useSQL(
 		if repairErr != nil {
 			return nil, fmt.Errorf("repair retrieval query: %w", repairErr)
 		}
-		// Re-apply the kb filter after the LLM-driven repair.
-		if filtered, ok := addKBFilter(repaired, engineName, kbs); ok {
-			repaired = filtered
-		} else {
-			return nil, ErrRetrievalArgument
+		repaired, err = bind(repaired)
+		if err != nil {
+			return nil, err
 		}
 		sqlText = repaired
-		rows, execErr = docEngine.RunSQL(ctx, tableName, repaired, kbIDStrings(kbs), "json")
+		rows, execErr = docEngine.RunSQL(ctx, tableName, repaired, kbIDs, "json")
 		if execErr != nil {
 			return nil, fmt.Errorf("execute repaired retrieval query: %w", execErr)
 		}
@@ -1095,18 +1115,18 @@ func (s *ChatPipelineService) useSQL(
 	// repair doesn't yield source columns, fall through to the
 	// best-effort answer (matches Python's `returning best-effort
 	// answer` log at line 1221).
-	if !isAggregateSQL(sqlText) && !hasSourceColumns(rows) {
+	if quote && !isAggregateSQL(sqlText) && !hasSourceColumns(rows) {
 		common.Debug("SQL retrieval: result missing source columns; attempting repair")
 		expectedCol := expectedDocNameColumn(engineName)
 		repaired, repairErr := repairSQLForMissingColumns(
 			ctx, chatModel, sysPrompt, tableName, question, sqlText, expectedCol, engineName, fieldMap,
 		)
 		if repairErr == nil && repaired != "" {
-			// Re-apply the kb filter after the LLM-driven repair.
-			if filtered, ok := addKBFilter(repaired, engineName, kbs); ok {
-				repaired = filtered
+			repaired, err = bind(repaired)
+			if err != nil {
+				return nil, err
 			}
-			repairedRows, repairedErr := docEngine.RunSQL(ctx, tableName, repaired, kbIDStrings(kbs), "json")
+			repairedRows, repairedErr := docEngine.RunSQL(ctx, tableName, repaired, kbIDs, "json")
 			if repairedErr == nil && len(repairedRows) > 0 && hasSourceColumns(repairedRows) {
 				common.Debug("SQL retrieval: missing-columns repair succeeded",
 					zap.String("sql", repaired))
@@ -1130,7 +1150,7 @@ func (s *ChatPipelineService) useSQL(
 	// and best-effort empty refs.
 	answerStr, ref := s.buildSQLReference(
 		ctx, docEngine, tableName, sqlText, rows,
-		sysPrompt, engineName, kbs, fieldMap,
+		sysPrompt, engineName, kbs, fieldMap, quote,
 	)
 	return map[string]interface{}{
 		"answer":    answerStr,
@@ -1170,60 +1190,6 @@ func isValidUUID(s string) bool {
 	return uuidRe.MatchString(s)
 }
 
-// addKBFilter injects a validated kb_id WHERE filter into sqlText for
-// ES / OS / OceanBase engines. Infinity is a no-op because the table
-// name already encodes the KB scope. Mirrors dialog_service.py:992-1021.
-//
-// Returns the (possibly modified) SQL and a boolean indicating whether
-// all kb_ids passed UUID validation. When validation fails, the SQL is
-// returned unchanged — the engine will likely reject the un-filtered
-// query, triggering the repair path (Python's `_assert_valid_uuid` raises
-// ValueError, which `get_table`'s try/except catches and routes to the
-// repair flow).
-//
-// If the SQL already has a WHERE clause with `kb_id =`, the filter is
-// not duplicated. Otherwise a fresh WHERE is appended, or `kb_id = '...'
-// AND` is prepended to an existing WHERE.
-func addKBFilter(sqlText, engineName string, kbs []*entity.Knowledgebase) (string, bool) {
-	if engineName == "infinity" || len(kbs) == 0 {
-		return sqlText, true
-	}
-
-	// Validate all kb_ids as UUIDs.
-	for _, kb := range kbs {
-		if kb == nil || !isValidUUID(kb.ID) {
-			return sqlText, false
-		}
-	}
-
-	kbIDs := kbIDStrings(kbs)
-	var kbFilter string
-	if len(kbIDs) == 1 {
-		kbFilter = fmt.Sprintf("kb_id = '%s'", kbIDs[0])
-	} else {
-		parts := make([]string, len(kbIDs))
-		for i, kid := range kbIDs {
-			parts[i] = fmt.Sprintf("kb_id = '%s'", kid)
-		}
-		kbFilter = "(" + strings.Join(parts, " OR ") + ")"
-	}
-
-	lower := strings.ToLower(sqlText)
-	if !strings.Contains(lower, "where ") {
-		// No WHERE clause: append one. Honor ORDER BY if present.
-		if oIdx := strings.Index(lower, "order by"); oIdx >= 0 {
-			sqlText = sqlText[:oIdx] + " WHERE " + kbFilter + "  order by " + sqlText[oIdx+len("order by"):]
-		} else {
-			sqlText += " WHERE " + kbFilter
-		}
-	} else if !strings.Contains(lower, "kb_id =") && !strings.Contains(lower, "kb_id=") {
-		// Has WHERE but no kb_id: insert "kb_id = '...' AND" after WHERE.
-		whereRe := regexp.MustCompile(`(?i)\bwhere\b `)
-		sqlText = whereRe.ReplaceAllString(sqlText, "where "+kbFilter+" and ")
-	}
-	return sqlText, true
-}
-
 // generateSQL calls the chat model to produce a SQL SELECT.
 // sysPrompt and userPrompt are pre-built by buildSQLPrompts and already
 // carry engine-specific instructions (json_extract_string for Infinity/
@@ -1257,6 +1223,12 @@ func buildSQLPrompts(engineName, tableName, question string, fieldMap map[string
 	sort.Strings(names)
 
 	switch engineName {
+	case "serenedb":
+		sysPrompt = "Generate one read-only SELECT for the supplied table. Use json_extract_string(chunk_data, 'FieldName') with exact keys without a $. prefix. For numbers use CAST(json_extract_string(chunk_data, 'FieldName') AS DECIMAL(18,4)). Include doc_id and docnm_kwd for rows. Alias extracted fields. Return SQL only."
+		userPrompt = fmt.Sprintf("Table: %s\nJSON fields: %s\nQuestion: %s", tableName, strings.Join(names, ", "), question)
+		if isRowCountQuestion(question) {
+			overrideSQL = fmt.Sprintf("SELECT COUNT(*) AS rows FROM %s", tableName)
+		}
 	case "infinity":
 		sysPrompt = infinitySQLSysPrompt
 		bullets := strings.Builder{}
@@ -1381,6 +1353,10 @@ func sortedFieldNames(fieldMap map[string]interface{}) []string {
 // OpenSearch share the direct-column template. expectedCol is
 // "docnm" for Infinity or "docnm_kwd" for everything else.
 func buildMissingColumnsRepairPrompt(engineName, tableName, question, prevSQL, expectedCol string, fieldMap map[string]interface{}) string {
+	if engineName == "serenedb" {
+		_, prompt, _ := buildSQLPrompts(engineName, tableName, question, fieldMap)
+		return prompt + "\nPrevious SQL: " + prevSQL + "\nInclude doc_id and " + expectedCol + " on each row."
+	}
 	isJSONEngine := engineName == "infinity" || engineName == "oceanbase"
 	names := sortedFieldNames(fieldMap)
 	bullets := strings.Builder{}
@@ -1410,6 +1386,10 @@ func buildMissingColumnsRepairPrompt(engineName, tableName, question, prevSQL, e
 // buildExecutionErrorRepairPrompt returns the engine-specific user
 // prompt for the execution-error repair flow.
 func buildExecutionErrorRepairPrompt(engineName, tableName, question, errMsg string, fieldMap map[string]interface{}) string {
+	if engineName == "serenedb" {
+		_, prompt, _ := buildSQLPrompts(engineName, tableName, question, fieldMap)
+		return prompt + "\nExecution error: " + errMsg + "\nCorrect the SQL using only the listed fields."
+	}
 	isJSONEngine := engineName == "infinity" || engineName == "oceanbase"
 	names := sortedFieldNames(fieldMap)
 	bullets := strings.Builder{}
@@ -1672,35 +1652,9 @@ func extractSourceColumnIndexes(rows []map[string]interface{}) (docIDIdx, docNam
 	return
 }
 
-// WHERE-clause extraction for the aggregate secondary fetch.
-// Mirrors dialog_service.py:1321.
-var whereClauseRe = regexp.MustCompile(`(?i)\bwhere\b(.+?)(?:\bgroup by\b|\border by\b|\blimit\b|$)`)
-
-// limitClauseRe detects whether a SQL already has a LIMIT clause.
-var limitClauseRe = regexp.MustCompile(`(?i)\blimit\b`)
-
-// buildChunkFetchSQL extracts the WHERE clause from the original SQL
-// and constructs a secondary SQL to fetch source chunks. Mirrors
-// dialog_service.py:1327-1331. Returns ("", false) when no WHERE is
-// present. The `multiKB` flag controls whether `kb_id` is included
-// in the SELECT list (single-kb queries don't need it because the
-// caller already knows the kb_id).
 func buildChunkFetchSQL(originalSQL, tableName, expectedCol string, multiKB bool) (string, bool) {
-	m := whereClauseRe.FindStringSubmatch(originalSQL)
-	if len(m) < 2 {
-		return "", false
-	}
-	where := strings.TrimSpace(m[1])
-	kbCol := ""
-	if multiKB {
-		kbCol = ", kb_id"
-	}
-	sql := fmt.Sprintf("select doc_id, %s%s from %s where %s",
-		expectedCol, kbCol, tableName, where)
-	if !limitClauseRe.MatchString(sql) {
-		sql += " limit 20"
-	}
-	return sql, true
+	query, err := types.CitationSelect(originalSQL, tableName, expectedCol, multiKB)
+	return query, err == nil
 }
 
 // toIfaceSlice converts a []map[string]interface{} to []interface{} for
@@ -1841,8 +1795,12 @@ func (s *ChatPipelineService) buildSQLReference(
 	sysPrompt, engineName string,
 	kbs []*entity.Knowledgebase,
 	fieldMap map[string]interface{},
+	quote bool,
 ) (string, map[string]interface{}) {
 	if len(rows) == 0 {
+		if !quote {
+			return "No results.", map[string]interface{}{}
+		}
 		return "No results.", map[string]interface{}{
 			"chunks":   []map[string]interface{}{},
 			"doc_aggs": []interface{}{},
@@ -1853,6 +1811,9 @@ func (s *ChatPipelineService) buildSQLReference(
 	// Scalar shortcut — matches the previous renderSQLAnswer behavior.
 	if len(rows) == 1 && len(rows[0]) == 1 {
 		for _, v := range rows[0] {
+			if !quote {
+				return cleanCellValue(v), map[string]interface{}{}
+			}
 			return cleanCellValue(v), map[string]interface{}{
 				"chunks":   []map[string]interface{}{},
 				"doc_aggs": []interface{}{},
@@ -1864,7 +1825,7 @@ func (s *ChatPipelineService) buildSQLReference(
 	kbIDs := kbIDStrings(kbs)
 	docIDIdx, docNameIdx, kbIDIdx, columns := extractSourceColumnIndexes(rows)
 	expectedCol := expectedDocNameColumn(engineName)
-	hasSrc := len(docIDIdx) > 0 && len(docNameIdx) > 0
+	hasSrc := quote && len(docIDIdx) > 0 && len(docNameIdx) > 0
 
 	// Build the set of "display column" indices (everything except
 	// doc_id, docnm*, kb_id*). Python uses set subtraction at
@@ -1925,6 +1886,10 @@ func (s *ChatPipelineService) buildSQLReference(
 	rowsJoined := stripISOTimestamps(strings.Join(bodyRows, "\n"))
 
 	answer := strings.Join([]string{header.String(), sep, rowsJoined}, "\n")
+
+	if !quote {
+		return answer, map[string]interface{}{}
+	}
 
 	// --- Reference: chunks + doc_aggs ---
 	ref := map[string]interface{}{
@@ -2081,6 +2046,11 @@ func normalizeInternetFlag(v interface{}) *bool {
 	return nil
 }
 
+func webSearchKey(chat *entity.Chat) string {
+	key, _ := chat.PromptConfig["tavily_api_key"].(string)
+	return strings.TrimSpace(key)
+}
+
 // shouldUseWebSearch returns true if web search should be enabled.
 // Mirrors Python's _should_use_web_search (dialog_service.py:122-126):
 // Tavily key must be present on chat.PromptConfig AND the internet
@@ -2090,11 +2060,7 @@ func normalizeInternetFlag(v interface{}) *bool {
 // kwargs["internet"] at the call site) — same shape as Python's
 // `_should_use_web_search(chat.prompt_config, kwargs.get("internet"))`.
 func (s *ChatPipelineService) shouldUseWebSearch(chat *entity.Chat, internet interface{}) bool {
-	if chat.PromptConfig == nil {
-		return false
-	}
-	tavilyKey, _ := chat.PromptConfig["tavily_api_key"].(string)
-	if tavilyKey == "" {
+	if webSearchKey(chat) == "" {
 		return false
 	}
 	normalized := normalizeInternetFlag(internet)

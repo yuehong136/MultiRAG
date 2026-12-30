@@ -56,7 +56,8 @@ func parseTCADP(ctx context.Context, filename string, data []byte, fileType stri
 			"MarkdownImageResponseType": cfg.markdownImage,
 		},
 	}
-	resp, err := postPDFJSON(ctx, strings.TrimRight(baseURL, "/")+"/reconstruct_document", bearer(apiKey), requestBody)
+	client := pdfHTTPClient(baseURL, common.GetEnv(common.EnvTCADPAPIServer))
+	resp, err := postPDFJSON(ctx, client, strings.TrimRight(baseURL, "/")+"/reconstruct_document", bearer(apiKey), requestBody)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: TCADP submit: %w", err)}
 	}
@@ -82,7 +83,6 @@ func parseTCADP(ctx context.Context, filename string, data []byte, fileType stri
 		return ParseResult{Err: fmt.Errorf("parser: invalid TCADP result URL")}
 	}
 	origin, _ := url.Parse(baseURL)
-	client := pdfHTTPClient
 	if origin != nil && strings.EqualFold(origin.Host, downloadReq.URL.Host) && origin.Scheme == downloadReq.URL.Scheme && downloadReq.URL.User == nil {
 		if auth := bearer(apiKey); auth != "" {
 			downloadReq.Header.Set("Authorization", auth)

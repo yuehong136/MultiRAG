@@ -1,8 +1,10 @@
 package router
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 	filesvc "multirag/internal/service/file"
+	"multirag/internal/testsupport/configtest"
 
 	"bytes"
 	"context"
@@ -76,10 +78,10 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			t.Error("signing config survived cleanup")
 		}
 	})
-	if err = server.FromConfigFile(keyPath); err != nil {
+	if err = server.Init(keyPath); err != nil {
 		t.Fatal("read owned signing config")
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("initialize signing config")
 	}
 	t.Cleanup(func() { server.SetSecretKey(previousSecret) })
@@ -194,7 +196,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			t.Fatal("seed exact memory message", status)
 		}
 	}
-	engine, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	engine, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal("create actual ES message adapter")
 	}
@@ -205,7 +207,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	id := strings.Repeat("a", 32)
 	raw, _ := json.Marshal(service.AgentUploadDescriptor{ID: id, CreatedBy: owner, Name: "active.html", Size: 3, Extension: "html", MIMEType: "text/html", CreatedAt: 1})
 	for key, data := range map[string][]byte{id: []byte("abc"), id + ".upload.json": raw} {
-		if err := f.Store.Put(owner+"-downloads", key, data); err != nil {
+		if err := f.Store.Put(t.Context(), owner+"-downloads", key, data); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,10 +220,9 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(docsvc.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(filesvc.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil, nil, nil, nil)
 	r.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
-	config := server.GetConfig()
-	priorOrigins := config.Authentication.PasswordRecoveryOrigins
-	config.Authentication.PasswordRecoveryOrigins = []string{"http://localhost:5173"}
-	t.Cleanup(func() { config.Authentication.PasswordRecoveryOrigins = priorOrigins })
+	configtest.Override(t, func(v *serverconfig.Settings) {
+		v.Authentication.PasswordRecoveryOrigins = []string{"http://localhost:5173"}
+	})
 	preflight, _ := http.NewRequest("OPTIONS", httpServer.URL+"/api/v1/auth/password/reset", nil)
 	preflight.Header.Set("Origin", "http://localhost:5173")
 	preflight.Header.Set("Sec-Fetch-Site", "same-site")
@@ -540,7 +541,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(root, location, []byte("xyz")); err != nil {
+	if err := f.Store.Put(t.Context(), root, location, []byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
 	jsonRequest("POST", "/api/v1/files/link-to-datasets?mode=add", owner, map[string]any{"file_ids": []string{file}, "kb_ids": []string{kb}}, common.CodeSuccess, true)

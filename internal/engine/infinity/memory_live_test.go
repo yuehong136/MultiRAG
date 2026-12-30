@@ -17,12 +17,13 @@ import (
 	"github.com/google/uuid"
 	infinity "github.com/infiniflow/infinity-go-sdk"
 	"multirag/internal/engine/types"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/testsupport"
 )
 
 // Independent verifier bypasses the application pool.
-func openMemoryConnection(ctx context.Context, cfg *server.InfinityConfig) (*infinity.InfinityConnection, error) {
+func openMemoryConnection(ctx context.Context, cfg *serverconfig.InfinityConfig) (*infinity.InfinityConnection, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -40,7 +41,7 @@ func openMemoryConnection(ctx context.Context, cfg *server.InfinityConfig) (*inf
 	return infinity.Connect(infinity.NetworkAddress{IP: host, Port: port})
 }
 
-func infinityScratchConfig(t *testing.T) (server.InfinityConfig, string) {
+func infinityScratchConfig(t *testing.T) (serverconfig.InfinityConfig, string) {
 	t.Helper()
 	path := os.Getenv("MULTIRAG_AFTERDCF_G_INFINITY_CONFIG")
 	if path == "" {
@@ -53,7 +54,7 @@ func infinityScratchConfig(t *testing.T) (server.InfinityConfig, string) {
 	if err != nil {
 		t.Fatal("read private Infinity config")
 	}
-	var cfg server.InfinityConfig
+	var cfg serverconfig.InfinityConfig
 	if json.Unmarshal(raw, &cfg) != nil {
 		t.Fatal("invalid Infinity config")
 	}
@@ -152,7 +153,7 @@ func TestMemoryMessageInfinityScratch(t *testing.T) {
 	if _, err := table.Insert(rows); err != nil {
 		t.Fatal("seed actual memory rows", err)
 	}
-	e, err := NewEngine(&cfg)
+	e, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

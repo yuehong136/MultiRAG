@@ -40,9 +40,12 @@ from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_par
 from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser
 from api.utils.document_pipeline_validation import merge_pipeline_parameters, pipeline_definition, pipeline_with_parameters, validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
+from api.utils.validation_utils import reject_parser_extensions
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, TaskStatus
+from common.doc_store.search_metadata import SearchMetadata
 from common.metadata_config import apply_metadata_config, metadata_config_view
+from common.misc_utils import thread_pool_exec_long_time
 from core.graphrag.persistence import GRAPH_KINDS, GraphRAGControlLease, GraphRAGLease, delete_rows, graph_rows, settled_io
 from core.graphrag.phase_markers import clear_phase_markers
 from core.nlp import search
@@ -53,14 +56,14 @@ logger = logging.getLogger(__name__)
 # 统一索引任务的类型表。graph / mindmap 是对外名称，任务、绑定列和产物都由结构图谱承担。
 # 旧 GraphRAG 的任务与图数据只在清空 graph 时处理，退役安排见 docs/ragflow-porting/graphrag-retirement.md。
 _STRUCTURE_INDEX_TYPES = ("structure_graph", "structure_mindmap", "timeline", "session_graph", "session_essence", "structure")
-VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill", *_STRUCTURE_INDEX_TYPES)
+VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "wiki", "skill", *_STRUCTURE_INDEX_TYPES)
 
 _INDEX_TYPE_TO_TASK_TYPE = {
     **{key: key for key in _STRUCTURE_INDEX_TYPES},
     "graph": "structure_graph",
     "raptor": "raptor",
     "mindmap": "structure_mindmap",
-    "artifact": "artifact",
+    "wiki": "wiki",
     "skill": "skill",
 }
 
@@ -69,7 +72,7 @@ _INDEX_TYPE_TO_TASK_ID_FIELD = {
     "graph": "structure_graph_task_id",
     "raptor": "raptor_task_id",
     "mindmap": "structure_mindmap_task_id",
-    "artifact": "artifact_task_id",
+    "wiki": "wiki_task_id",
     "skill": "skill_task_id",
 }
 
@@ -78,7 +81,7 @@ _INDEX_TYPE_TO_DISPLAY_NAME = {
     "graph": "Graph",
     "raptor": "RAPTOR",
     "mindmap": "Mindmap",
-    "artifact": "Artifact",
+    "wiki": "Wiki",
     "skill": "Skill",
 }
 
@@ -133,10 +136,9 @@ def _pipeline_config(
 
 def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, Any]) -> None:
     """Pin the tenant-owned groups until the dataset transaction commits."""
-    ext = config.get("ext")
-    if GROUP_FIELD not in config and not (isinstance(ext, dict) and GROUP_FIELD in ext):
+    if GROUP_FIELD not in config:
         return
-    raw = config[GROUP_FIELD] if GROUP_FIELD in config else ext[GROUP_FIELD]
+    raw = config[GROUP_FIELD]
     if not isinstance(raw, list) or len(raw) > 64 or any(not isinstance(key, str) or not key.strip() for key in raw):
         raise ValueError("Invalid compilation group selection")
     config[GROUP_FIELD] = compilation_group_ids(config)
@@ -145,8 +147,8 @@ def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, 
 
 def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
     """创建数据集。"""
-    # 承接 ext：把前端塞进 ext 的旧 web 参数合并回 req
-    ext_fields = req.pop("ext", None) or {}
+    if "ext" in req:
+        return False, "Extra inputs are not permitted: ext"
 
     # 字段名转换
     embd_id = req.pop("embedding_model", None) or None
@@ -159,28 +161,23 @@ def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
         parser_cfg = apply_metadata_config(req.get("parser_config") or {}, auto_meta)
         req["parser_config"] = parser_cfg
 
-    req.update(ext_fields)
-
-    extension_method = req.pop("chunk_method", None)
-    final_parser_id = req.pop("parser_id", extension_method or parser_id or "naive")
+    final_parser_id = parser_id or "naive"
     if not is_builtin_parser(final_parser_id):
         return False, builtin_parser_error()
 
     name = req.pop("name").strip()
-    if KnowledgebaseService.name_exists(db, name=name, tenant_id=tenant_id):
-        return False, f"Dataset name '{name}' already exists"
-
     try:
+        name = KnowledgebaseService.available_name(db, tenant_id=tenant_id, name=name)
         dsl = _dataset_pipeline(db, tenant_id, req)
         patch = req.pop("parser_config", None)
         if patch is None:
             patch = {}
         if not isinstance(patch, dict):
             raise ValueError("parser_config must be a JSON object")
+        reject_parser_extensions(patch)
         parser_config = _pipeline_config(db, tenant_id, dsl, patch) if dsl else get_parser_config(final_parser_id, patch)
         _validate_compilation_groups(db, tenant_id, parser_config)
 
-        # create_with_name 会自动处理 embd_id 默认值；剩余 req（avatar/description/permission + ext 透传字段）作为 kwargs
         e, payload = KnowledgebaseService.create_with_name(
             db=db,
             name=name,
@@ -246,7 +243,7 @@ def delete_datasets(db: Session, tenant_id: str, ids: list[str] | None = None, d
     errors = []
     success_count = 0
     db_type = settings.docStoreConn.db_type()
-    is_tenant_scoped = db_type in {"elasticsearch", "opensearch"}
+    is_tenant_scoped = db_type in {"elasticsearch", "opensearch", "serenedb"}
     for kb_id, kb in kb_id_instance_pairs:
         for doc in DocumentService.query(db, kb_id=kb_id):
             if not DocumentService.remove_document(db, doc, tenant_id):
@@ -266,9 +263,10 @@ def delete_datasets(db: Session, tenant_id: str, ids: list[str] | None = None, d
 
         try:
             if is_tenant_scoped:
-                # 共享租户索引（ES/OpenSearch）：先按 kb_id 删内容，再 drop 索引，避免残留/误删其它 KB
+                # 共享租户索引按 kb_id 清理，避免删除其他知识库。
                 tenant_index_name = search.index_name(kb.tenant_id)[0]
-                settings.docStoreConn.delete({"kb_id": kb_id}, tenant_index_name, kb_id)
+                if db_type != "serenedb":
+                    settings.docStoreConn.delete({"kb_id": kb_id}, tenant_index_name, kb_id)
                 settings.docStoreConn.delete_idx(tenant_index_name, kb_id)
             else:
                 settings.docStoreConn.delete_idx(search.index_name_one(kb.tenant_id, kb.name), kb_id)
@@ -299,7 +297,7 @@ async def delete_datasets_async(tenant_id: str, ids: list | None = None, delete_
         with db_connection() as s:
             return delete_datasets(s, tenant_id, ids, delete_all)
 
-    return await asyncio.to_thread(_run)
+    return await thread_pool_exec_long_time(_run)
 
 
 def _dataset_connectors(dataset_id: str, tenant_id: str) -> Select[Any]:
@@ -326,6 +324,7 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
         patch = {}
     if not isinstance(patch, dict):
         raise ValueError("parser_config must be a JSON object")
+    reject_parser_extensions(patch)
     target = req.get("pipeline_id", current)
     if target is not None and not isinstance(target, str):
         raise ValueError("Invalid dataset pipeline.")
@@ -352,7 +351,6 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
         switched = bool(current) or canonical_parser_id(method) != canonical_parser_id(builtin)
         if not switched and not patch:
             return
-        patch.update(patch.pop("ext", {}) or {})
         base = get_parser_config(method, shared if current else None) if switched else stored
         config = flatten_parent_child_config(deep_merge(base, patch), patch)
         if "table_column_roles" in patch:
@@ -369,7 +367,16 @@ def _sync_dataset_pagerank(tenant_id: str, dataset_id: str, rank: int) -> None:
     else:
         where["exists"] = PAGERANK_FLD
         fields = {"remove": PAGERANK_FLD}
-    if not settings.docStoreConn.update(where, fields, search.index_name(tenant_id), dataset_id):
+    # A tenant has no chunk index before the first ingestion. A generic
+    # false result may also mean a lost acknowledgement and must roll back.
+    store = settings.docStoreConn
+    indexes = search.index_name(tenant_id)
+    if isinstance(store, SearchMetadata) or settings.DOC_ENGINE_SERENEDB:
+        (index,) = indexes
+        updated = store.update(where, fields, index, dataset_id, allow_missing_index=True)
+    else:
+        updated = store.update(where, fields, indexes, dataset_id)
+    if not updated:
         raise RuntimeError("Unable to update dataset pagerank")
 
 
@@ -379,8 +386,8 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     if "embedding_model" in req:
         req["embd_id"] = req.pop("embedding_model")
 
-    # 承接 ext：合并前端塞进 ext 的旧 web 参数
-    ext_fields = req.pop("ext", None) or {}
+    if "ext" in req:
+        return False, "Extra inputs are not permitted: ext"
 
     # auto_metadata_config -> parser_config
     auto_meta = req.pop("auto_metadata_config", None)
@@ -390,10 +397,6 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
 
     if "chunk_method" in req:
         req["parser_id"] = req.pop("chunk_method")
-    if "parser_config" in req:
-        # An explicit null or empty object takes precedence over the extension.
-        ext_fields.pop("parser_config", None)
-    req.update(ext_fields)
 
     if not req:
         return False, "no properties were modified"
@@ -408,7 +411,7 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     if not owner:
         if "permission" in req:
             return False, "Only dataset owner can change permission"
-        # The extension must not make counters, tenant model IDs or identity mutable.
+        # Team members cannot update counters, tenant model IDs or identity.
         if req.keys() - {
             "name",
             "description",
@@ -545,6 +548,9 @@ async def list_dataset_filters(db: AsyncSession, tenant_id: str) -> dict[str, An
 def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     """获取数据集列表，返回 {"data": [...], "total": int}。"""
     kb_id = args.get("id")
+    selected_ids = args.get("ids")
+    if selected_ids is not None and (not selected_ids or kb_id is not None):
+        return False, "Provide either id or a nonempty list of ids"
     name = args.get("name")
     page = args.get("page", 1)
     page_size = args.get("page_size", 30)
@@ -554,7 +560,7 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     parser_id = args.get("parser_id")
     # Restrict the already-authorized rows in get_list. An unknown owner must
     # remain a filter, never collapse to an unfiltered query.
-    owner_ids = [owner.strip() for owner in args.get("owner_ids") or [] if isinstance(owner, str) and owner.strip()]
+    owner_ids = [owner.strip() for group in args.get("owner_ids") or [] if isinstance(group, str) for owner in group.split(",") if owner.strip()]
     ips_arg = args.get("include_parsing_status", False)
     if isinstance(ips_arg, str):
         include_parsing_status = ips_arg.lower() not in ("false", "0", "")
@@ -569,6 +575,9 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     tenants = TenantService.get_joined_tenants_by_user_id(db, tenant_id)
     tenant_ids = [m.tenant_id for m in tenants]
 
+    if selected_ids is not None and not KnowledgebaseService.can_list_all(db, tenant_ids, tenant_id, selected_ids):
+        return False, "One or more datasets are missing or inaccessible"
+
     kbs, total = KnowledgebaseService.get_list(
         db,
         tenant_ids,
@@ -582,6 +591,7 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
         keywords,
         parser_id,
         owner_ids=owner_ids,
+        ids=selected_ids,
     )
 
     populate_model_labels(db, tenant_id, kbs)
@@ -763,7 +773,7 @@ def run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> 
 
         return queue_structure(db, kb, tenant_id, task_type)
 
-    if index_type in {"artifact", "skill"}:
+    if index_type in {"wiki", "skill"}:
         from api.db.services.compilation_task_service import queue_compilation
 
         return queue_compilation(db, kb, tenant_id, index_type)
@@ -900,7 +910,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         return success, result
 
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
-    if index_type in {"artifact", "skill"} or (index_type == "raptor" and wipe):
+    if index_type in {"wiki", "skill"} or (index_type == "raptor" and wipe):
         from api.db.services.document_ingest_service import writable_kb
 
         if not writable_kb(db, kb.id, tenant_id, lock=True):
@@ -930,7 +940,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         return True, {}
 
     index_name = search.index_name_one(kb.tenant_id, kb.name)
-    if index_type in {"artifact", "skill"}:
+    if index_type in {"wiki", "skill"}:
         from core.utils.compilation_index import CompilationIndex
 
         index = CompilationIndex(kb.tenant_id, kb.id, kb.name)

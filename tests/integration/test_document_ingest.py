@@ -76,8 +76,12 @@ def test_http_keep_clear_apply_reset_cancel_and_canonical_contracts(ingest_api: 
     assert post(env, [env["a"]], 2)["code"] == 102
     assert post(env, [env["a"]], 0)["code"] == 0
     assert snapshot(env)["index"] == before["index"]
-    with env["engine"].begin() as db:
+    with Session(env["engine"]) as db:
         db.execute(sa.update(Document).where(Document.id == env["a"]).values(process_duration=42))
+        kb = db.get_one(Knowledgebase, env["kb"])
+        # A stale nested template must never be resolved or copied to a document.
+        kb.parser_config = {**kb.parser_config, "ext": {"compilation_template_group_id": ["missing-group"]}}
+        db.commit()
     assert post(env, [env["a"]], 1, delete=True, apply_kb=True)["code"] == 0
     queued = tasks(env, env["a"])
     assert len(queued) == 1 and queued[0]["progress"] == 0
@@ -666,6 +670,17 @@ def test_actual_pipeline_late_generation_cannot_mutate_new_rows(ingest_api: dict
                 if future.done():
                     future.result()
                 pytest.fail(f"Worker did not reach the {boundary} barrier.")
+            if boundary in {"insert", "count"}:
+                # Indexing accounts rows and tokens together. The final recount
+                # must still fence this generation before publishing completion.
+                with Session(env["engine"]) as reader:
+                    reader.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
+                    DocumentService._sync_progress(reader, [{"id": env["a"]}], strict=True)
+                    doc = reader.get_one(Document, env["a"])
+                    kb = reader.get_one(Knowledgebase, env["kb"])
+                    assert reader.get_one(Task, old_id).progress < 1 and doc.progress < 1
+                    expected = (0, 0) if boundary == "insert" else (1, 9)
+                    assert (doc.chunk_num, doc.token_num) == (kb.chunk_num, kb.token_num) == expected
             assert post(env, [env["a"]], delete=True)["code"] == 0
             current = tasks(env, env["a"])[0]["id"]
             new_row = source(env, env["a"], identifier=row_id, text="Current same-ID pipeline")
@@ -1889,6 +1904,8 @@ def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api
 
     def parse(**kwargs: Any) -> Any:
         assert kwargs["url"] == "http://opendataloader.invalid/v1/convert/file"
+        assert kwargs["allow_private"] is False
+        assert kwargs["headers"] == {}
         assert kwargs["data"]["to_formats"] == '["json", "md"]'
         with PdfReader(BytesIO(kwargs["files"]["files"][1])) as reader:
             pages = [page.extract_text().splitlines()[0] for page in reader.pages]
@@ -1901,11 +1918,13 @@ def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api
             }
             for i, text in enumerate(pages, 1)
         ]
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"document": {"json_content": {"texts": blocks}}})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"document": {"json_content": {"texts": blocks}}})
 
+    monkeypatch.delenv("OPENDATALOADER_APISERVER", raising=False)
+    monkeypatch.delenv("OPENDATALOADER_API_KEY", raising=False)
     parser = opendataloader_parser.OpenDataLoaderParser()
     parser.api_url = "http://opendataloader.invalid"
-    monkeypatch.setattr(opendataloader_parser, "requests", SimpleNamespace(post=parse))
+    monkeypatch.setattr(opendataloader_parser.model_http, "post", parse)
     monkeypatch.setattr(tenant_model_service, "get_ocr_model_reference", lambda *_args: "controlled-odl")
     monkeypatch.setattr(naive, "get_model_config_by_type_and_name", lambda *_args: {})
     monkeypatch.setattr(naive, "LLMBundle", lambda *_args, **_kwargs: SimpleNamespace(mdl=parser))
@@ -2026,3 +2045,149 @@ def test_pipeline_table_columns_reach_index_and_owned_document_metadata(ingest_a
         record = db.scalar(sa.select(PipelineOperationLog).where(PipelineOperationLog.document_id == document_id))
         assert record is not None and record.dsl["components"][parser]["obj"]["params"]["spreadsheet"] == effective
     evidence(env, "pipeline-table", {"task": task_id, "columns": columns, "indexed": [row["pk"] for row in indexed]})
+
+
+@pytest.mark.parametrize("kind", ["txt", "plain", "html"])
+def test_real_ingest_document_token_budget(ingest_api: dict[str, Any], search_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """Read real TXT and EML bytes through the worker, then independently read every indexed chunk."""
+    from email.message import EmailMessage
+
+    from common.constants import TaskStatus
+    from common.token_utils import num_tokens_from_string
+    from core.svr import task_executor as worker
+
+    env, native = ingest_api, search_store
+    doc_id = env["b"]
+    budget = 17
+    body = " ".join(f"marker{number:03d}中文" for number in range(34))
+    expected = body
+    if kind == "txt":
+        payload = body.encode()
+    else:
+        message = EmailMessage()
+        message["Subject"] = "Owned worker input"
+        message.set_content(f"<p>{body}</p>" if kind == "html" else body, subtype=kind)
+        expected = "".join(f"{key}: {value}" for key, value in message.items()) + body
+        payload = message.as_bytes()
+    env["storage_adapter"].put(env["kb"], "b.txt", payload)
+    with Session(env["engine"]) as db:
+        doc = db.get(Document, doc_id)
+        assert doc
+        doc.size = len(payload)
+        if kind != "txt":
+            doc.name, doc.parser_id = "b.eml", "email"
+        doc.parser_config = {**doc.parser_config, "chunk_token_num": budget, "delimiter": "\r\n", "toc_extraction": False}
+        db.commit()
+
+    assert post(env, [doc_id])["code"] == 0
+    task_id = tasks(env, doc_id)[0]["id"]
+    index = native["register_index"](env["collection"])
+    env["ingest_manifest"]["search_index"] = {"backend": native["backend"], "index": index}
+    evidence(env, "manifest", env["ingest_manifest"])
+    assert native["store"].create_idx(index, env["kb"], 768)
+
+    async def embedding(docs: list[dict[str, Any]], *args: Any) -> int:
+        for chunk in docs:
+            chunk["q_768_vec"] = [0.2] * 768
+        return 7
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "docStoreConn", native["store"])
+        patch.setattr(settings, "DOC_ENGINE", native["backend"])
+        patch.setattr(settings, "DOC_ENGINE_INFINITY", False)
+        patch.setattr(settings, "DOC_ENGINE_OCEANBASE", False)
+        patch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
+        patch.setattr(worker, "LLMBundle", lambda *args, **kwargs: SimpleNamespace(encode=lambda texts: ([[0.2] * 768], 7)))
+        patch.setattr(worker, "embedding", embedding)
+        with Session(env["engine"]) as db:
+            task = TaskService.get_task(db, task_id)
+            assert task is not None and task["parser_config"]["chunk_token_num"] == budget
+            task["task_type"] = ""
+            asyncio.run(worker.do_handle_task(db, task))
+        with Session(env["engine"]) as db:
+            DocumentService.update_progress_immediately(db, [{"id": doc_id}])
+        with Session(env["engine"]) as db:
+            stored = db.get(Document, doc_id)
+            assert stored and stored.run == TaskStatus.DONE.value and stored.progress == 1
+            count = stored.chunk_num
+        result = native["reader"].search(index=index, body={"size": 100, "query": {"term": {"doc_id": doc_id}}})
+        rows = sorted((hit["_source"] for hit in result["hits"]["hits"]), key=lambda row: row["chunk_order_int"])
+        texts = [row["content_with_weight"] for row in rows]
+        assert len(rows) == count == result["hits"]["total"]["value"] and count > 3
+        assert all(0 < num_tokens_from_string(text) <= budget for text in texts)
+        assert "".join("".join(texts).split()) == "".join(expected.split())
+        evidence(env, "ingest-token-budget", {"backend": native["backend"], "kind": kind, "chunks": texts, "count": count, "budget": budget, "controlled_embedding": True})
+
+
+@pytest.mark.parametrize("failure", ["", "lost_reply", "refresh"])
+def test_worker_bulk_checkpoint_visibility(ingest_api: dict[str, Any], search_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """A second client must observe either the complete checkpoint or its compensation."""
+    from core.svr import task_executor as worker
+
+    env, native = ingest_api, search_store
+    document, dataset = env["b"], env["kb"]
+    assert post(env, [document])["code"] == 0
+    task_id = tasks(env, document)[0]["id"]
+    index = native["register_index"](env["collection"])
+    writer, reader, store = native["writer"], native["reader"], native["store"]
+    assert store.create_idx(index, dataset, 768)
+    # Automatic refresh must not mask a missing visibility barrier.
+    writer.indices.put_settings(index=index, body={"index": {"refresh_interval": "-1"}})
+    rows = [{"id": uuid4().hex, "doc_id": document, "kb_id": dataset, "content_with_weight": f"part {i}", "mom": "same parent"} for i in range(6)]
+    rows[0]["ingest_tokens_int"] = 17
+    bulks: list[tuple[int, Any]] = []
+    refreshes: list[str] = []
+    original_bulk, original_refresh = writer.bulk, writer.indices.refresh
+
+    def bulk(**kwargs: Any) -> Any:
+        operations = kwargs.get("operations", kwargs.get("body"))
+        bulks.append((len(operations) // 2, kwargs["refresh"]))
+        ack = original_bulk(**kwargs)
+        assert ack["errors"] is False
+        if failure == "lost_reply" and len(bulks) > 1:
+            raise ConnectionError("controlled lost reply after accepting child rows")
+        return ack
+
+    def refresh(**kwargs: Any) -> Any:
+        refreshes.append(kwargs["index"])
+        if failure == "refresh" and len(refreshes) == 1:
+            return {"_shards": {"total": 2, "successful": 1, "failed": 1}}
+        return original_refresh(**kwargs)
+
+    errors: list[str] = []
+
+    def progress(prog: float, msg: str) -> None:
+        if prog < 0:
+            errors.append(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "docStoreConn", store)
+        patch.setattr(settings, "DOC_ENGINE", native["backend"])
+        patch.setattr(settings, "DOC_BULK_SIZE", 2)
+        patch.setattr(writer, "bulk", bulk)
+        patch.setattr(writer.indices, "refresh", refresh)
+        with Session(env["engine"]) as db:
+            ok = asyncio.run(worker.insert_chunks(db, task_id, env["owners"][0], dataset, rows, progress, index, {"fields": []}))
+    snapshot_rows = reader.search(index=index, body={"size": 20, "query": {"term": {"doc_id": document}}})["hits"]["hits"]
+    with Session(env["engine"]) as reader_db:
+        doc, task = reader_db.get(Document, document), reader_db.get(Task, task_id)
+        assert task is not None and doc is not None
+        saved_ids = (task.chunk_ids or "").split()
+        if failure:
+            assert not ok and len(errors) == 1 and "were removed" in errors[0]
+            assert not snapshot_rows and not saved_ids and doc.chunk_num == doc.token_num == 0
+        else:
+            assert ok and not errors
+            assert len(snapshot_rows) == 7
+            assert {item["_id"] for item in snapshot_rows} == {row["id"] for row in rows} | {rows[0]["mom_id"]}
+            assert saved_ids == [row["id"] for row in rows]
+            assert (doc.chunk_num, doc.token_num) == (6, 17)
+    if failure == "lost_reply":
+        assert bulks == [(2, False)] * (INSERT_ATTEMPTS + 1)
+    else:
+        assert bulks == [(2, False), (2, False), (2, False), (1, False)]
+    # A failed checkpoint flushes ambiguous writes before compensation, then
+    # confirms the delete before independently reading back the remaining rows.
+    expected_refreshes = {"": 1, "lost_reply": 2, "refresh": 3}
+    assert refreshes == [index] * expected_refreshes[failure]
+    evidence(env, "worker-bulk", {"failure": failure, "backend": native["backend"], "writes": bulks, "refreshes": refreshes, "visible": len(snapshot_rows), "registered": saved_ids})

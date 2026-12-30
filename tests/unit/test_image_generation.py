@@ -306,7 +306,7 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
     def row(index: int, name: str, capability: str, provider: str) -> tuple[TenantModel, TenantModelInstance, TenantModelProvider]:
         return (
             TenantModel(id=f"{index:032x}", model_name=name, model_type=MODEL_TYPE_BITS[capability], status="active", extra={}),
-            TenantModelInstance(id="b" * 32, instance_name="first", status="active"),
+            TenantModelInstance(id="b" * 32, instance_name="first", api_key="fixture", status="active"),
             TenantModelProvider(id="c" * 32, provider_name=provider, status="active"),
         )
 

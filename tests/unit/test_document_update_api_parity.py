@@ -7,21 +7,21 @@ from sqlalchemy.orm import Session
 from api.apps.services import document_api_service
 from api.db import UserTenantRole
 from api.db.services.user_service import UserTenantService
-from api.utils.validation_utils import UpdateDocumentReq
+from api.utils.document_update_contract import DocumentUpdatePatch
 
 
 def test_update_document_req_accepts_scalar_meta_fields():
-    req = UpdateDocumentReq(meta_fields={"author": "Ada", "score": 0.95, "tags": ["ai", 1, 2.0]})
+    req = DocumentUpdatePatch(meta_fields={"author": "Ada", "score": 0.95, "tags": ["ai", 1, 2.0]})
 
     assert req.meta_fields == {"author": "Ada", "score": 0.95, "tags": ["ai", 1, 2.0]}
 
 
 def test_update_document_req_rejects_nested_meta_fields():
     with pytest.raises(ValidationError):
-        UpdateDocumentReq(meta_fields={"nested": {"key": "value"}})
+        DocumentUpdatePatch(meta_fields={"nested": {"key": "value"}})
 
     with pytest.raises(ValidationError):
-        UpdateDocumentReq(meta_fields={"tags": ["ok", {"bad": "value"}]})
+        DocumentUpdatePatch(meta_fields={"tags": ["ok", {"bad": "value"}]})
 
 
 def test_document_update_write_permission_is_admin_or_owner_only():

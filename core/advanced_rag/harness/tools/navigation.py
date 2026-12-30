@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import batched
 
 from common.asyncio_utils import finish_owned_work
+from common.wiki_search import rank_wiki_pages
 from core.advanced_rag.knowlege_compile.dataset_nav import navigation_groups, search_dataset_nav
 from core.advanced_rag.knowlege_compile.structure import _struct_graph_entity, _struct_graph_relation
 from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
@@ -85,27 +88,43 @@ class _Outline:
                     relation["source_chunk_ids"] = _ids(row.get("source_chunk_ids") if kind == "relation" else edge.get("source_chunk_ids"))
                     self.relations.append(relation)
 
-    def select(self, graph: bool) -> list[str]:
+    def select(self, graph: bool, *, direct: bool = False) -> list[str]:
         if not self.seeds:
             return []
-        # Expand exactly one hop in either direction. Do not feed a newly
-        # discovered neighbor back into the same frontier.
-        # A published scope can contain both the merged graph and its
-        # individual rows. Count a named entity only once within that scope.
+        # A scope can contain both a serialized graph and its indexed rows.
         unique: dict[tuple[str, str], Row] = {}
         for entity in self.entities:
             existing = unique.setdefault((entity["name"].casefold(), entity["type"]), entity)
             if existing is not entity:
                 existing["names"].update(entity["names"])
                 existing["source_chunk_ids"] = _ids(existing["source_chunk_ids"] + entity["source_chunk_ids"])
-        self.entities = list(unique.values())
-        direct = [e for e in self.entities if e["names"] & self.seeds][: 3 if graph else 24]
-        frontier = {key for e in direct for key in e["names"]}
-        self.relations = [r for r in self.relations if {r["from"].casefold(), r["to"].casefold()} & frontier][:32]
-        adjacent = {r[k].casefold() for r in self.relations for k in ("from", "to")} - frontier
-        neighbors = [e for e in self.entities if e["names"] & adjacent and not e["names"] & frontier][:10]
-        self.entities = direct + neighbors
-        return _ids([cid for item in [*self.entities, *self.relations] for cid in item["source_chunk_ids"]])[:24]
+        entities = list(unique.values())
+        seeds = [e for e in entities if e["names"] & self.seeds]
+        if graph:
+            seeds.sort(key=lambda e: -e["mention_count"])
+        selected = seeds[: 2 if graph else 5 if direct else 24]
+        frontier = {name for e in selected for name in e["names"]}
+        visited = set(frontier)
+        relations: list[Row] = []
+        known = {name for e in entities for name in e["names"]}
+        for _ in range(2 if graph else 1):
+            adjacent = set()
+            for edge in self.relations:
+                pair = {edge["from"].casefold(), edge["to"].casefold()}
+                if not pair & frontier or not pair <= known or edge in relations:
+                    continue
+                adjacent.update(pair - visited)
+                relations.append(edge)
+                if len(relations) >= (256 if graph else 32):
+                    break
+            neighbors = [e for e in entities if e["names"] & adjacent and not e["names"] & visited][: 128 if graph else 10]
+            if not neighbors:
+                break
+            selected.extend(neighbors)
+            frontier = {key for entity in neighbors for key in entity["names"]}
+            visited.update(frontier)
+        self.entities, self.relations = selected, relations
+        return _ids([cid for item in [*selected, *relations] for cid in item["source_chunk_ids"]])[: 128 if graph else 24]
 
     async def refine(self, tools: RAGTools, query: str, result: Row) -> Row:
         # Bind each label to returned source text. A compiled title or relation
@@ -158,65 +177,208 @@ def _scope(row: Row) -> tuple[str, str, tuple[str, ...]]:
     return row.get("doc_id", ""), row["compile_kwd"], tuple(_ids(row.get("compilation_template_ids")))
 
 
+_PRODUCTS = ("knowledge_graph", "mind_map", "timeline", "page_index", "tree", WIKI_PAGE_COMPILE_KWD, "artifact_page", "essence")
+_PAGES = {WIKI_PAGE_COMPILE_KWD, "artifact_page", "essence"}
+
+
+def _product(row: Row) -> str:
+    kind = row["compile_kwd"]
+    if kind in _PAGES:
+        return kind
+    return row.get("compilation_template_kind_kwd") or ("knowledge_graph" if kind == "hypergraph" else kind)
+
+
+def _sample(index: CompilationIndex, rows: list[Row], vector: list[float], graph: bool, direct: bool) -> tuple[list[Row], set[str]]:
+    # The vectors of relationships and entire graphs cannot seed a particular
+    # entity. Mention counts break ties only after similarity qualification.
+    candidates = [r for r in rows if r.get("knowledge_graph_kwd") not in ("graph", "relation")] if graph or direct else rows
+    hits: list[Row] = []
+    if vector and candidates:
+        if graph:
+            hits = index.rank(candidates, vector, 64, 0.8)
+            hits.sort(key=lambda row: -int(row.get("mention_count_int") or 1))
+            hits = hits[:2]
+        else:
+            hits = index.rank(candidates, vector, 5 if direct else 8)
+    ranked = {r["id"] for r in hits}
+    scopes = {_scope(row) for row in hits}
+    extra = [r for r in rows if r["id"] not in ranked]
+    # Prefer complete graphs and the edges of dense hits. Small legacy
+    # outlines have no vector and still support exact lexical matching.
+    extra.sort(key=lambda r: (r.get("knowledge_graph_kwd") != "graph" and r["compile_kwd"] != "raptor_graph", _scope(r) not in scopes))
+    if not (graph and hits):
+        return hits + extra[:64], ranked
+    # Bound hydration even for large collections. Follow indexed endpoints
+    # before loading the immutable text, preserving template/document scope.
+    selected = list(hits)
+    names = {s.casefold() for r in hits for s in [r.get("name_kwd"), *_ids(r.get("entity_names_kwd"))] if isinstance(s, str)}
+    for _ in range(2):
+        adjacent = set()
+        for row in extra:
+            if _scope(row) not in scopes or row.get("knowledge_graph_kwd") != "relation":
+                continue
+            pair = {str(row.get(key, "")).casefold() for key in ("from_entity_kwd", "to_entity_kwd")}
+            if names & pair:
+                adjacent.update(pair - names)
+                selected.append(row)
+                if len(adjacent) >= 128:
+                    break
+        selected.extend(r for r in extra if _scope(r) in scopes and str(r.get("name_kwd", "")).casefold() in adjacent)
+        names.update(adjacent)
+    return list({r["id"]: r for r in [*selected, *extra[:64]]}.values()), ranked
+
+
+def _aggregate_sources(row: Row) -> dict[str, list[str]]:
+    payload = json.loads(row["content_with_weight"])
+    documents = {item["document_id"]: _ids(item["chunk_ids"]) for item in payload["sources"]}
+    chunks = {cid for ids in documents.values() for cid in ids}
+    if list(documents) != row.get("doc_ids_kwd") or chunks != set(_ids(row.get("source_chunk_ids"))):
+        raise PermissionError("Invalid merged graph sources")
+    return documents
+
+
+def _validated_documents(tools: RAGTools, index: CompilationIndex, manifest: Row, row: Row) -> list[str]:
+    kb_id = index.kb_id
+    if row.get("kb_id", kb_id) != kb_id or row.get("tenant_id", index.tenant_id) != index.tenant_id or row["id"] != manifest["id"] or _scope(row) != _scope(manifest):
+        raise PermissionError("Invalid compilation binding")
+    if any(row.get(k) != manifest.get(k) for k in ("scope_kwd", "knowledge_graph_kwd", "compilation_template_kind_kwd")):
+        raise PermissionError("Invalid compilation projection")
+    docs = _ids(row.get("source_doc_ids", row.get("doc_ids_kwd", [row.get("doc_id")])))
+    if not docs or (tools.doc_ids is not None and not set(docs).issubset(tools.doc_ids)):
+        return []
+    return docs
+
+
+def _wiki_sources(tools: RAGTools, index: CompilationIndex, rows: list[Row], query: str, vector: list[float]) -> list[_Sources]:
+    # Only immutable page rows participate. Hydrate in batches so a lexical
+    # match after the first vector window can still win, even without an encoder.
+    sources: dict[str, _Sources] = {}
+
+    def pages() -> Iterator[Row]:
+        for group in batched(rows, 64):
+            for manifest, row in zip(group, index.read(list(group)), strict=True):
+                docs = _validated_documents(tools, index, manifest, row)
+                if not docs:
+                    continue
+                ids = _ids(row.get("source_chunk_ids")) if "source_chunk_ids" in row else None
+                if ids == []:
+                    continue
+                sources[row["id"]] = _Sources(index.kb_id, docs, ids[:24] if ids else None)
+                yield row
+
+    lexical = rank_wiki_pages(pages(), query, key="id", include_body=True)
+    eligible = [row for row in rows if row["id"] in sources]
+    dense = [row["id"] for row in index.rank(eligible, vector, 12)] if vector and eligible else []
+    # Reciprocal rank fusion avoids comparing BM25 and cosine scores directly.
+    scores: dict[str, float] = defaultdict(float)
+    for ranking in (lexical, dense):
+        for rank, key in enumerate(ranking[:12], 1):
+            scores[key] += 1 / (60 + rank)
+    return [sources[key] for key in sorted(scores, key=lambda k: -scores[k])[:12]]
+
+
+def _resolve_sources(tools: RAGTools, index: CompilationIndex, rows: list[Row], terms: list[str], vector: list[float], name: str) -> list[_Sources]:
+    graph = name == "graph_explore"
+    direct = name == "direct"
+    kb_id = index.kb_id
+    sample, ranked = _sample(index, rows, vector, graph, direct)
+    outlines: dict[tuple[str, str, tuple[str, ...]], _Outline] = defaultdict(_Outline)
+    merged: dict[tuple[str, str, tuple[str, ...]], dict[str, set[str]]] = {}
+    documents: list[str] = []
+    anchored: set[str] = set()
+    batch: list[_Sources] = []
+    for manifest, row in zip(sample, index.read(sample), strict=True):
+        docs = _validated_documents(tools, index, manifest, row)
+        if not docs:
+            continue
+        dense = row["id"] in ranked
+        kind = row["compile_kwd"]
+        if kind == "raptor_graph" or row.get("knowledge_graph_kwd") in ("entity", "relation", "graph"):
+            scope = _scope(row)
+            if row.get("scope_kwd") == "dataset":
+                if not graph or tools.doc_ids is not None or docs != manifest.get("input_document_ids") or row.get("doc_id") != kb_id:
+                    raise PermissionError("Invalid merged graph binding")
+                refs = merged.setdefault(scope, defaultdict(set))
+                for doc, ids in _aggregate_sources(row).items():
+                    refs[doc].update(ids)
+            elif docs != [row.get("doc_id")]:
+                raise PermissionError("Invalid outline document")
+            embedded = manifest.get("vector_field") or any(k.startswith("q_") and k.endswith("_vec") for k in manifest)
+            lexical = [] if graph and vector and embedded else terms
+            outlines[scope].add(row, lexical, dense)
+            continue
+        text = " ".join(str(row.get(key, "")) for key in ("title_kwd", "content_with_weight", "summary_with_weight")).casefold()
+        if dense or any(term in text for term in terms):
+            if "source_chunk_ids" in row:
+                anchored.update(docs)
+                if ids := _ids(row["source_chunk_ids"]):
+                    batch.append(_Sources(kb_id, docs, ids[:24]))
+            elif not (graph or direct):
+                # An older document summary can route a navigation tool.
+                # It can never broaden an explicit graph or direct lookup.
+                documents.extend(docs)
+    for scope, outline in outlines.items():
+        doc = scope[0]
+        if outline.seeds:
+            anchored.add(doc)
+        if ids := outline.select(graph, direct=direct):
+            if scope in merged:
+                for member, allowed in merged[scope].items():
+                    if scoped := [cid for cid in ids if cid in allowed]:
+                        batch.append(_Sources(kb_id, [member], scoped, outline))
+            else:
+                batch.append(_Sources(kb_id, [doc], ids, outline))
+    if legacy := [doc for doc in dict.fromkeys(documents) if doc not in anchored]:
+        batch.append(_Sources(kb_id, legacy[:8]))
+    return batch[:8]
+
+
 def _source_documents(tools: RAGTools, name: str, query: str) -> list[_Sources]:
     sources: list[_Sources] = []
     vector: list[float] = []
     terms = query.casefold().replace(",", " ").split()[:12]
     for kb_id, (tenant, kb_name) in tools.bindings.items():
         rows = [row for row in tools.compilation.get(kb_id, ()) if row["compile_kwd"] in NAVIGATION_KINDS[name]]
+        if name == "graph_explore" and tools.doc_ids is None:
+            published = [row for row in rows if row.get("scope_kwd") == "dataset"]
+            rows = published or rows
+        else:
+            rows = [row for row in rows if row.get("scope_kwd") != "dataset"]
         if not rows:
             continue
         index = CompilationIndex(tenant, kb_id, kb_name)
-        hits = []
-        if tools.embed_mdl is not None:
-            if not vector:
-                encoded, _ = tools.embed_mdl.encode_queries(query)
-                vector = [float(v) for v in encoded]
-            hits = index.rank(rows, vector, 8)
-        ranked = {row["id"] for row in hits}
-        scopes = {_scope(row) for row in hits}
-        # Include unembedded graph/edge records for a dense seed. Older
-        # publications have no vector; use a bounded lexical sample instead.
-        extra = [r for r in rows if r["id"] not in ranked]
-        # A dense document summary must not hide its unembedded RAPTOR
-        # graph. Prefer complete graphs, then edges for the ranked scopes.
-        sample = hits + sorted(extra, key=lambda r: (r.get("knowledge_graph_kwd") != "graph" and r["compile_kwd"] != "raptor_graph", _scope(r) not in scopes))[:64]
-        outlines: dict[tuple[str, str, tuple[str, ...]], _Outline] = defaultdict(_Outline)
-        documents: list[str] = []
-        anchored: set[str] = set()
-        batch: list[_Sources] = []
-        for manifest, row in zip(sample, index.read(sample), strict=True):
-            if row.get("kb_id", kb_id) != kb_id or row.get("tenant_id", tenant) != tenant or row["id"] != manifest["id"] or _scope(row) != _scope(manifest):
-                raise PermissionError("Invalid compilation binding")
-            docs = _ids(row.get("source_doc_ids", row.get("doc_ids_kwd", [row.get("doc_id")])))
-            if not docs or (tools.doc_ids is not None and not set(docs).issubset(tools.doc_ids)):
-                continue
-            dense = row["id"] in ranked
-            kind = row["compile_kwd"]
-            if kind == "raptor_graph" or row.get("knowledge_graph_kwd") in ("entity", "relation", "graph"):
-                if docs != [row.get("doc_id")]:
-                    raise PermissionError("Invalid outline document")
-                outlines[_scope(row)].add(row, terms, dense)
-                continue
-            text = " ".join(str(row.get(key, "")) for key in ("title_kwd", "content_with_weight", "summary_with_weight")).casefold()
-            if dense or any(term in text for term in terms):
-                if "source_chunk_ids" in row:
-                    anchored.update(docs)
-                    if ids := _ids(row["source_chunk_ids"]):
-                        batch.append(_Sources(kb_id, docs, ids[:24]))
-                else:
-                    # Document-level summaries have no chunk provenance.
-                    documents.extend(docs)
-        for (doc, _, _), outline in outlines.items():
-            if outline.seeds:
-                anchored.add(doc)
-            if ids := outline.select(name == "graph_explore"):
-                batch.append(_Sources(kb_id, [doc], ids, outline))
-        # A document summary cannot broaden an explicit (even empty) source set.
-        if legacy := [doc for doc in dict.fromkeys(documents) if doc not in anchored]:
-            batch.append(_Sources(kb_id, legacy[:8]))
-        sources.extend(batch[:8])
+        if tools.embed_mdl is not None and not vector:
+            encoded, _ = tools.embed_mdl.encode_queries(query)
+            vector = [float(v) for v in encoded]
+        if name == "wiki_query":
+            sources.extend(_wiki_sources(tools, index, rows, query, vector))
+        else:
+            sources.extend(_resolve_sources(tools, index, rows, terms, vector, name))
     return sources
+
+
+def compiled_sources(tools: RAGTools, query: str) -> list[list[_Sources]]:
+    """Group exact references per dataset and product. No model generation."""
+    batches: list[list[_Sources]] = []
+    vector: list[float] = []
+    terms = query.casefold().replace(",", " ").split()[:12]
+    for kb, (tenant, kb_name) in tools.bindings.items():
+        groups: dict[str, list[Row]] = defaultdict(list)
+        for row in tools.compilation.get(kb, ()):
+            product = _product(row)
+            if product in _PRODUCTS and row.get("scope_kwd") != "dataset" and (product in _PAGES or row.get("knowledge_graph_kwd") in ("graph", "entity", "relation")):
+                groups[product].append(row)
+        if not groups:
+            continue
+        index = CompilationIndex(tenant, kb, kb_name)
+        if tools.embed_mdl is not None and not vector:
+            encoded, _ = tools.embed_mdl.encode_queries(query)
+            vector = [float(v) for v in encoded]
+        for product in _PRODUCTS:
+            if rows := groups.get(product):
+                if batch := _resolve_sources(tools, index, rows, terms, vector, "direct"):
+                    batches.append(batch)
+    return batches
 
 
 _Document = tuple[str, str]
@@ -345,7 +507,7 @@ async def navigate(tools: RAGTools, name: str, query: str, keywords: str = "") -
     sources = await finish_owned_work(asyncio.to_thread(_source_documents, tools, name, effective_query))
     result: Row = {"chunks": [], "doc_aggs": [], "total": 0}
     for source in sources:
-        found = _narrow_result(await tools.lookup(effective_query, kb=source.kb, docs=source.docs, chunk_ids=source.ids), keywords)
+        found = _narrow_result(await tools.lookup(effective_query, kb=source.kb, docs=source.docs, chunk_ids=source.ids, refresh_sources=name == "wiki_query"), keywords)
         if source.outline and found["chunks"]:
             found = await source.outline.refine(tools, effective_query, found)
         tools.merge(result, found)

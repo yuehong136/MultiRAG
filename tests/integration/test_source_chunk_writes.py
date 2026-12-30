@@ -30,7 +30,7 @@ from tests.support.document_ingest import ingest_api as ingest_api
 from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 
-BULK_CHUNKS = 230
+BULK_CHUNKS = 289
 
 
 def _start(env: dict[str, Any], key: str = "b") -> str:
@@ -101,6 +101,7 @@ def test_brief_store_failure_is_retried_without_duplicates(ingest_api: dict[str,
 @pytest.mark.parametrize("fault", ["store", "partial_store", "sql_before", "sql_after"])
 def test_failed_run_removes_only_its_own_chunks(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     env = ingest_api
+    monkeypatch.setattr(settings, "DOC_BULK_SIZE", 4)
     older = source(env, env["b"], text="Kept from an earlier parse")
     assert settings.docStoreConn.insert([older], env["collection"], env["kb"]) == []
     with Session(env["engine"]) as db:
@@ -191,13 +192,16 @@ def test_cleanup_keeps_what_another_page_task_uses(ingest_api: dict[str, Any]) -
 
 
 @pytest.mark.parametrize("winner", ["cancel", "reparse"])
-def test_replaced_worker_removes_nothing(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, winner: str) -> None:
+@pytest.mark.parametrize(("size", "checkpoint"), [(4, 4), (32, 256)])
+def test_replaced_worker_removes_nothing(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, winner: str, size: int, checkpoint: int) -> None:
     env = ingest_api
+    monkeypatch.setattr(settings, "DOC_BULK_SIZE", size)
+    monkeypatch.setattr(task_executor, "CHUNK_CHECKPOINT_ROWS", checkpoint)
     task_id = _start(env)
     with Session(env["engine"]) as db:
         db.execute(sa.update(Task).where(Task.id == task_id).values(progress=0.1, progress_msg="Started"))
         db.commit()
-    rows = [source(env, env["b"], text=f"Chunk {number}") for number in range(6)]
+    rows = [source(env, env["b"], text=f"Chunk {number}") for number in range(checkpoint + 2)]
     native = settings.docStoreConn.insert
     seen: list[int] = []
     messages: list[str] = []
@@ -209,8 +213,9 @@ def test_replaced_worker_removes_nothing(ingest_api: dict[str, Any], monkeypatch
         return result
 
     def replaced(identifier: str) -> bool:
-        # The decision arrives between two batches, before the worker sees the cancel flag.
-        if len(seen) == 1 and not after:
+        # The owner changes after the first committed checkpoint, before
+        # the stale worker can start the next request.
+        if sum(seen) == checkpoint and not after:
             if winner == "cancel":
                 assert post(env, [env["b"]], 2)["code"] == 0
             else:
@@ -229,7 +234,7 @@ def test_replaced_worker_removes_nothing(ingest_api: dict[str, Any], monkeypatch
     schema = settings.docStoreConn.get_client().describe_collection(env["collection"])
     with Session(env["engine"]) as db:
         done = asyncio.run(task_executor.insert_chunks(db, task_id, env["owners"][0], env["kb"], rows, progress, env["collection"], schema))
-    assert not done and seen == [4]
+    assert not done and seen == [size] * (checkpoint // size)
     assert messages == ["The task was canceled or replaced before all chunks were written."]
     assert snapshot(env) == after
     if winner == "reparse":
@@ -252,7 +257,7 @@ def test_unavailable_cleanup_is_reported(ingest_api: dict[str, Any], monkeypatch
     assert _task(env, task_id).progress == -1 and _ledger(env) == (0, 0, 0, 0)
 
 
-@pytest.mark.parametrize("fail_at", [None, 200])
+@pytest.mark.parametrize("fail_at", [None, 200, 288])
 def test_large_document_keeps_redis_and_batch_reads_small(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fail_at: int | None) -> None:
     env = ingest_api
     task_id = _start(env)
@@ -260,6 +265,7 @@ def test_large_document_keeps_redis_and_batch_reads_small(ingest_api: dict[str, 
     rows[0]["ingest_tokens_int"] = 1000
     native = settings.docStoreConn.insert
     written: list[str] = []
+    checkpoints: list[int] = []
     reads: list[int] = []
     redis_writes: list[int] = []
 
@@ -273,6 +279,12 @@ def test_large_document_keeps_redis_and_batch_reads_small(ingest_api: dict[str, 
         reads.append(len(kwargs["ids"]))
         return document_history(*args, **kwargs)
 
+    register = status_service.add_document_chunk_count
+
+    def count(db: Session, document: str, dataset: str, delta: int) -> None:
+        checkpoints.append(delta)
+        register(db, document, dataset, delta)
+
     execute = REDIS_CONN.REDIS.execute_command
 
     def redis_command(*args: Any, **options: Any) -> Any:
@@ -282,9 +294,12 @@ def test_large_document_keeps_redis_and_batch_reads_small(ingest_api: dict[str, 
     with monkeypatch.context() as scope:
         scope.setattr(settings.docStoreConn, "insert", insert)
         scope.setattr(status_service, "document_history", history)
+        scope.setattr(status_service, "add_document_chunk_count", count)
+        scope.setattr(settings, "DOC_BULK_SIZE", 32)
         scope.setattr(REDIS_CONN.REDIS, "execute_command", redis_command)
         done, messages = _run(env, task_id, rows)
-    assert max(reads) <= settings.DOC_BULK_SIZE
+    assert max(reads) <= 32
+    assert checkpoints == ([256, 33] if fail_at is None else [] if fail_at < 256 else [256])
     assert redis_writes and max(redis_writes) < 4096
     if fail_at is None:
         assert done and not messages and len(index_snapshot(env)) == BULK_CHUNKS

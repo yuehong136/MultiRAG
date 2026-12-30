@@ -114,7 +114,7 @@ async def state(bootstrapped_async_engine: Any, objects: Objects) -> AsyncIterat
 
 async def create(env: dict[str, Any], files: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
     async with env["sessions"]() as db:
-        return await FileCommitService(db, env["objects"]).create("folders", env["folder"], env["tenant"], env["user"], CreateCommit(message="snapshot", files=files, **kwargs))
+        return await FileCommitService(db, env["objects"]).create("workspaces", env["folder"], env["tenant"], env["user"], CreateCommit(message="snapshot", files=files, **kwargs))
 
 
 async def test_full_tree_inheritance_diff_delete_and_content(state: dict[str, Any]) -> None:
@@ -124,7 +124,7 @@ async def test_full_tree_inheritance_diff_delete_and_content(state: dict[str, An
     third = await create(env, [{"file_id": env["file"], "operation": "rename", "new_name": "renamed.txt"}])
     async with env["sessions"]() as db:
         svc = FileCommitService(db, env["objects"])
-        folder = await svc.resolve("folders", env["folder"], env["tenant"], env["user"])
+        folder = await svc.resolve("workspaces", env["folder"], env["tenant"], env["user"])
         before, after = await svc.commit(folder, first["id"]), await svc.commit(folder, second["id"])
         assert [(r["file_id"], r["operation"]) for r in diff_trees(before.tree_state, after.tree_state)] == [(env["second"], "add")]
         assert await svc.content(after, env["file"]) == b"old"  # inherited, no delta item
@@ -139,7 +139,7 @@ async def test_full_tree_inheritance_diff_delete_and_content(state: dict[str, An
     async with env["sessions"]() as reader:
         assert await reader.get(File, env["file"]) is None
         svc = FileCommitService(reader, env["objects"])
-        folder = await svc.resolve("folders", env["folder"], env["tenant"], env["user"])
+        folder = await svc.resolve("workspaces", env["folder"], env["tenant"], env["user"])
         old = await svc.commit(folder, third["id"])
         assert await svc.content(old, env["file"]) == b"old"
         assert env["file"] not in (await svc.commit(folder, deleted["id"])).tree_state
@@ -237,13 +237,19 @@ async def test_api_scope_http_sql_object_roundtrip(state: dict[str, Any]) -> Non
         path = "/api/v1/workspaces/" + env["folder"]
         assert (await client.get(path + "/commits")).status_code == 401
         client.headers["Authorization"] = "Bearer " + tokens[env["user"]]
+        for prefix in ("workspace", "folders"):
+            legacy = f"/api/v1/{prefix}/{env['folder']}"
+            assert (await client.post(legacy + "/commits", json={"message": "retired", "files": []})).status_code == 404
+            for suffix in ("/commits", "/commits/diff", "/changes", "/commits/x", "/commits/x/files", "/commits/x/tree", "/commits/x/files/file/content"):
+                assert (await client.get(legacy + suffix)).status_code == 404
+        assert (await client.get(f"/api/v1/files/{env['file']}/versions")).status_code == 404
         response = await client.post(path + "/commits", json={"message": "http", "files": []})
         assert response.status_code == 200, response.text
         commit = response.json()["data"]["id"]
         for suffix in ("/commits", f"/commits/{commit}", f"/commits/{commit}/files", f"/commits/{commit}/tree", f"/commits/diff?from={commit}&to={commit}", "/changes"):
             assert (await client.get(path + suffix)).json()["code"] == 0
         assert (await client.get(path + f"/commits/{commit}/files/{env['file']}/content")).json()["data"]["content"] == "old"
-        assert (await client.get(f"/api/v1/files/{env['file']}/versions")).json()["code"] == 0
+        assert (await client.get(f"/api/v1/workspace-files/{env['file']}/versions")).json()["code"] == 0
         assert (await client.post(path + "/commits", json={"message": "bad", "files": [{"file_id": env["file"], "operation": "delete", "unknown": 1}]})).status_code == 422
         chat_id, session_id = uuid4().hex, uuid4().hex
         env["journal"].event("reserve-session-unknown-field-regression", chat_id=chat_id, session_id=session_id)
@@ -275,14 +281,14 @@ async def test_api_scope_http_sql_object_roundtrip(state: dict[str, Any]) -> Non
         env["objects"].put(kb_id, "artifact.txt", b"private")
         dataset_path = "/api/v1/datasets/" + kb_id
         assert (await client.get(dataset_path + "/commits")).status_code == 404
-        assert (await client.get("/api/v1/folders/" + kb_folder + "/commits")).status_code == 404
+        assert (await client.get("/api/v1/workspaces/" + kb_folder + "/commits")).status_code == 404
         client.headers["Authorization"] = "Bearer " + tokens[env["user"]]
         saved = await client.post(dataset_path + "/commits", json={"message": "dataset", "files": []})
         assert saved.status_code == 200, saved.text
         dataset_commit = saved.json()["data"]["id"]
         assert (await client.get(dataset_path + f"/commits/{dataset_commit}/files/{artifact}/content")).json()["data"]["content"] == "private"
         client.headers["Authorization"] = "Bearer " + tokens[env["other"]]
-        assert (await client.get(f"/api/v1/files/{artifact}/versions")).status_code == 404
+        assert (await client.get(f"/api/v1/workspace-files/{artifact}/versions")).status_code == 404
         async with env["sessions"]() as db:
             kb = await db.get(Knowledgebase, kb_id)
             kb.permission = "team"
@@ -305,7 +311,7 @@ async def test_api_scope_http_sql_object_roundtrip(state: dict[str, Any]) -> Non
         for suffix in ("/commits", f"/commits/{commit}", f"/commits/{commit}/tree", f"/commits/{commit}/files/{env['file']}/content"):
             assert (await client.get(path + suffix)).status_code == 404
         assert (await client.post(path + "/commits", json={"message": "denied", "files": []})).status_code == 404
-        assert (await client.get(f"/api/v1/files/{env['file']}/versions")).status_code == 404
+        assert (await client.get(f"/api/v1/workspace-files/{env['file']}/versions")).status_code == 404
 
 
 async def test_ordinary_files_move_delete_preserves_history(state: dict[str, Any], bootstrapped_engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -354,11 +360,11 @@ async def test_cross_tenant_ancestors_scope_and_failed_delete(state: dict[str, A
     async with env["sessions"]() as db:
         svc = FileCommitService(db, env["objects"])
         with pytest.raises(CommitError):
-            await svc.resolve("folders", bad, env["tenant"], env["user"])
-        folder = await svc.resolve("folders", env["folder"], env["tenant"], env["user"])
+            await svc.resolve("workspaces", bad, env["tenant"], env["user"])
+        folder = await svc.resolve("workspaces", env["folder"], env["tenant"], env["user"])
         with pytest.raises(CommitError, match="ancestry"):
             await svc.rows(folder)
-        nested = await svc.resolve("folders", env["nested"], env["tenant"], env["user"])
+        nested = await svc.resolve("workspaces", env["nested"], env["tenant"], env["user"])
         with pytest.raises(CommitError, match="Commit not found"):
             await svc.commit(nested, first["id"])
     # A later invalid item cannot leave an earlier delete committed.

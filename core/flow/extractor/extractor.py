@@ -127,7 +127,7 @@ class Extractor(ProcessBase, LLM):
         cfg = deepcopy(self._param.knowledge_compilation)
         kind = cfg.get("kind") or self._param.field_name
         cfg["kind"] = "hypergraph" if kind == "graph" else kind
-        if cfg["kind"] in {"artifacts", "tree"}:
+        if cfg["kind"] in {"wiki", "tree"}:
             raise ValueError("Use a document compilation group for this template kind")
         key = "flow-" + xxhash.xxh64(self._id.encode()).hexdigest()
         template = Template.model_validate({"id": key, "name": self._id, "kind": cfg["kind"], "config": cfg})

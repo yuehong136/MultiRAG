@@ -316,7 +316,7 @@ func (s *ConnectorOAuthService) destination(source string) (string, string, erro
 	if err != nil || u.RawQuery != "" {
 		return "", "", errConnectorOAuthUnavailable
 	}
-	if u.Path != "/api/v1/connectors/"+source+"/oauth/web/callback" && !(source == "box" && u.Path == "/connectors/box/oauth/web/callback") {
+	if u.Path != "/api/v1/connectors/"+source+"/oauth/web/callback" {
 		return "", "", errConnectorOAuthUnavailable
 	}
 	origin := s.config.PopupOrigin

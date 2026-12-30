@@ -28,6 +28,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -76,10 +77,16 @@ func (g *GoogleModel) client(ctx context.Context, config *APIConfig) (*genai.Cli
 	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
 		return nil, errors.New("Google base URL must be an HTTP(S) endpoint without credentials, query or fragment")
 	}
+	version := "v1beta"
+	baseURL = strings.TrimRight(baseURL, "/")
+	if strings.HasSuffix(baseURL, "/v1") {
+		version = "v1"
+	}
+	baseURL = strings.TrimSuffix(baseURL, "/"+version)
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey: strings.TrimSpace(*config.APIKey), Backend: genai.BackendGeminiAPI,
-		HTTPClient:  &http.Client{Timeout: 2 * time.Minute},
-		HTTPOptions: genai.HTTPOptions{BaseURL: baseURL},
+		HTTPClient:  &http.Client{Timeout: 2 * time.Minute, Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
+		HTTPOptions: genai.HTTPOptions{BaseURL: baseURL, APIVersion: version},
 	})
 	if err != nil {
 		return nil, errors.New("Google client configuration is invalid")
@@ -100,10 +107,10 @@ func googleRequestError(ctx context.Context, err error) error {
 	return errors.New("Google request failed")
 }
 
-func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
+func googleGenerationConfig(config *ChatConfig) (*genai.GenerateContentConfig, error) {
 	result := &genai.GenerateContentConfig{}
 	if config == nil {
-		return result
+		return result, nil
 	}
 	if config.Thinking != nil {
 		result.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: *config.Thinking}
@@ -113,6 +120,9 @@ func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
 		}
 	}
 	if config.MaxTokens != nil {
+		if *config.MaxTokens < 0 || *config.MaxTokens > math.MaxInt32 {
+			return nil, errors.New("Google max_tokens is out of int32 range")
+		}
 		result.MaxOutputTokens = int32(*config.MaxTokens)
 	}
 	if config.Temperature != nil {
@@ -126,7 +136,7 @@ func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
 	if config.Stop != nil {
 		result.StopSequences = append([]string(nil), (*config.Stop)...)
 	}
-	return result
+	return result, nil
 }
 
 func validateGoogleChat(modelName, message *string) error {
@@ -248,7 +258,17 @@ func googleChatUsage(metadata *genai.GenerateContentResponseUsageMetadata) (*Tok
 	if metadata == nil {
 		return nil, nil
 	}
-	in, out, total := int(metadata.PromptTokenCount), int(metadata.CandidatesTokenCount)+int(metadata.ThoughtsTokenCount), int(metadata.TotalTokenCount)
+	if metadata.PromptTokenCount < 0 || metadata.ToolUsePromptTokenCount < 0 || metadata.CandidatesTokenCount < 0 || metadata.ThoughtsTokenCount < 0 {
+		return nil, errors.New("Google returned invalid token usage")
+	}
+	in := int(metadata.PromptTokenCount) + int(metadata.ToolUsePromptTokenCount)
+	out := int(metadata.CandidatesTokenCount) + int(metadata.ThoughtsTokenCount)
+	total := int(metadata.TotalTokenCount)
+	// GenAI's scalar metadata fields cannot distinguish empty from all-zero.
+	// A metrics-only tail must not erase a previous nonempty snapshot.
+	if in == 0 && out == 0 && total == 0 {
+		return nil, nil
+	}
 	return (&replyUsage{Input: &in, Output: &out, Total: &total}).counts()
 }
 
@@ -301,12 +321,12 @@ func (g *GoogleModel) generate(modelName string, contents []*genai.Content, apiC
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &ChatResponse{Answer: &answer, ReasoningContent: &reasoning, ToolCalls: calls, Usage: usage}, nil
+	return &ChatResponse{Answer: &answer, ReasoningContent: &reasoning, ToolCalls: calls, Usage: usage, requestID: safeRequestID(response.ResponseID, apiConfig)}, nil
 }
 
 // ChatWithMessages preserves roles, system instructions and text/image content.
 func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	apiConfig = apiConfig.withContext(ctx)
 
 	if strings.TrimSpace(modelName) == "" {
@@ -340,18 +360,17 @@ func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName s
 	}
 	receivedAnswer, finished := false, false
 	var calls []map[string]any
-	var usage *TokenUsage
+	var usage chatStreamUsage
 	for response, err := range client.Models.GenerateContentStream(ctx, modelName, contents, generation) {
 		if err != nil {
 			return googleRequestError(ctx, err)
 		}
 		if response != nil {
-			if response.UsageMetadata != nil {
-				usage, err = googleChatUsage(response.UsageMetadata)
-				if err != nil {
-					return err
-				}
+			counts, countErr := googleChatUsage(response.UsageMetadata)
+			if countErr != nil {
+				return countErr
 			}
+			usage.record(response.ResponseID, counts)
 			if len(response.Candidates) > 0 && response.Candidates[0] != nil && response.Candidates[0].FinishReason != "" {
 				finished = true
 			}
@@ -385,7 +404,13 @@ func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName s
 	if _, err := toolCallsFromInternal(calls); err != nil {
 		return err
 	}
-	return finishToolStream(results, calls, usage, modelUsage, sender)
+	if err := finishToolStream(results, calls, usage.counts, modelUsage, sender); err != nil {
+		return err
+	}
+	if modelUsage != nil {
+		modelUsage.RequestID = safeRequestID(usage.id, apiConfig)
+	}
+	return nil
 }
 
 // googleResponseTransport rejects null objects before SDK conversion can panic,
@@ -400,8 +425,15 @@ func (t googleResponseTransport) RoundTrip(request *http.Request) (*http.Respons
 	if err != nil || response.StatusCode < 200 || response.StatusCode >= 300 {
 		return response, err
 	}
-	body, err := io.ReadAll(response.Body)
+	var reader io.Reader = response.Body
+	if !t.embeddings {
+		reader = io.LimitReader(reader, (1<<20)+1)
+	}
+	body, err := io.ReadAll(reader)
 	response.Body.Close()
+	if !t.embeddings && len(body) > 1<<20 {
+		return nil, errors.New("Google model inventory exceeds page limit")
+	}
 	if err != nil {
 		return nil, errors.New("could not read Google response")
 	}
@@ -423,6 +455,17 @@ func (t googleResponseTransport) RoundTrip(request *http.Request) (*http.Respons
 			return nil, errors.New("missing Google model inventory")
 		}
 		for _, model := range *payload.Models {
+			if raw, ok := model["supportedGenerationMethods"]; ok {
+				var actions []*string
+				if json.Unmarshal(raw, &actions) != nil || actions == nil {
+					return nil, errors.New("invalid Google model actions")
+				}
+				for _, action := range actions {
+					if action == nil {
+						return nil, errors.New("invalid Google model action")
+					}
+				}
+			}
 			var name string
 			if err := json.Unmarshal(model["name"], &name); err != nil || strings.TrimSpace(name) == "" {
 				return nil, errors.New("invalid Google model response")
@@ -481,7 +524,7 @@ func (g *GoogleModel) Embed(parent context.Context, modelName *string, texts []s
 		return nil, err
 	}
 	// Each SDK client is request-scoped; other Google calls retain their transport.
-	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: http.DefaultTransport, embeddings: true}
+	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: hostedModelTransport(), embeddings: true}
 	contents := make([]*genai.Content, len(texts))
 	for i, text := range texts {
 		contents[i] = genai.NewContentFromText(text, genai.RoleUser)
@@ -523,6 +566,41 @@ func (g *GoogleModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[st
 	return nil, errors.New("Google balance lookup is unsupported")
 }
 
+var googleDiscoveryID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
+
+type googleDiscoveryCapabilities struct {
+	declared, generate, embed bool
+	limit                     int
+}
+
+// A remote action is a capability declaration. A display name is never an ID.
+// Without an action only existing catalog metadata can make a model selectable.
+func (c googleDiscoveryCapabilities) types(catalog []string) []string {
+	var types []string
+	if catalog == nil {
+		if c.generate {
+			types = append(types, "chat")
+		}
+		if c.embed {
+			types = append(types, "embedding")
+		}
+		return types
+	}
+	for _, kind := range catalog {
+		switch kind {
+		case "chat", "vision", "image2text":
+			if !c.declared || c.generate {
+				types = append(types, kind)
+			}
+		case "embedding":
+			if !c.declared || c.embed {
+				types = append(types, kind)
+			}
+		}
+	}
+	return types
+}
+
 func (g *GoogleModel) ListModels(parent context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	apiConfig = apiConfig.withContext(parent)
 
@@ -532,30 +610,78 @@ func (g *GoogleModel) ListModels(parent context.Context, apiConfig *APIConfig) (
 	if err != nil {
 		return nil, err
 	}
-	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: http.DefaultTransport}
+	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: hostedModelTransport()}
 	names := []string{}
+	models := map[string]googleDiscoveryCapabilities{}
 	seen := map[string]bool{}
+	total := 0
 	token := ""
 	for {
 		page, err := client.Models.List(ctx, &genai.ListModelsConfig{PageToken: token})
 		if err != nil {
 			return nil, googleRequestError(ctx, err)
 		}
+		total += len(page.Items)
+		if total > 2000 {
+			return nil, errors.New("Google model inventory exceeds limit")
+		}
 		for _, model := range page.Items {
-			if model != nil {
-				names = append(names, model.Name)
+			if model == nil || model.InputTokenLimit < 0 {
+				return nil, errors.New("invalid Google model")
+			}
+			name := strings.TrimPrefix(model.Name, "models/")
+			key := strings.TrimSpace(*apiConfig.APIKey)
+			if !googleDiscoveryID.MatchString(name) || name == key || len(key) >= 8 && strings.Contains(name, key) {
+				return nil, errors.New("invalid Google model ID")
+			}
+			caps := googleDiscoveryCapabilities{declared: len(model.SupportedActions) > 0, limit: int(model.InputTokenLimit)}
+			for _, action := range model.SupportedActions {
+				switch action {
+				case "generateContent":
+					caps.generate = true
+				case "embedContent", "batchEmbedContents":
+					caps.embed = true
+				}
+			}
+			if previous, ok := models[name]; ok {
+				if previous != caps {
+					return nil, errors.New("inconsistent Google model declaration")
+				}
+				continue
+			}
+			models[name] = caps
+			if !caps.declared || caps.generate || caps.embed {
+				names = append(names, name)
 			}
 		}
 		if page.NextPageToken == "" {
-			return ParseListModel(apiConfig, g.Name(), names, nil)
+			break
 		}
-		if seen[page.NextPageToken] {
-			return nil, errors.New("Google returned a repeated model page token")
-		}
-		seen[page.NextPageToken] = true
 		token = page.NextPageToken
+		if seen[token] || len(seen) >= 127 || len(token) > 4096 || strings.TrimSpace(token) != token || token == *apiConfig.APIKey || len(*apiConfig.APIKey) >= 8 && strings.Contains(token, *apiConfig.APIKey) {
+			return nil, errors.New("invalid or repeated Google model page token")
+		}
+		seen[token] = true
 	}
+	rows, err := ParseListModel(apiConfig, g.Name(), names, nil)
+	if err != nil {
+		return nil, err
+	}
+	result := rows[:0]
+	for _, row := range rows {
+		caps := models[row.Name]
+		row.ModelTypes = caps.types(row.ModelTypes)
+		if len(row.ModelTypes) == 0 {
+			continue
+		}
+		if row.MaxTokens == nil && caps.limit > 0 {
+			row.MaxTokens = &caps.limit
+		}
+		result = append(result, row)
+	}
+	return result, nil
 }
+
 func (g *GoogleModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
 	apiConfig = apiConfig.withContext(ctx)
 
@@ -571,7 +697,10 @@ func googleHistory(messages []Message, config *ChatConfig) ([]*genai.Content, *g
 	if err := ValidateMessages(messages); err != nil {
 		return nil, nil, err
 	}
-	generation := googleGenerationConfig(config)
+	generation, err := googleGenerationConfig(config)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := googleTools(config, generation); err != nil {
 		return nil, nil, err
 	}

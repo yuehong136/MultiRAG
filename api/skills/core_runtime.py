@@ -37,7 +37,12 @@ class PythonCoreSearch(SkillSearchRuntime):
         return score / (1 + score)
 
     def supported(self) -> bool:
-        return os.environ.get("DOC_ENGINE", "milvus").strip().lower() == "milvus"
+        engine = os.environ.get("DOC_ENGINE", "milvus").strip().lower()
+        if engine == "serenedb":
+            from api.skills.serenedb_store import SereneDBSkillStore
+
+            return isinstance(self.store, SereneDBSkillStore)
+        return engine == "milvus" and isinstance(self.store, PythonCoreStore)
 
 
 _search: SkillSearchRuntime | None = None
@@ -47,7 +52,12 @@ _task: asyncio.Task[None] | None = None
 def get_core_search() -> SkillSearchRuntime:
     global _search
     if _search is None:
-        _search = PythonCoreSearch(PythonCoreStore())
+        if os.environ.get("DOC_ENGINE", "milvus").strip().lower() == "serenedb":
+            from api.skills.serenedb_store import SereneDBSkillStore
+
+            _search = PythonCoreSearch(SereneDBSkillStore())
+        else:
+            _search = PythonCoreSearch(PythonCoreStore())
     return _search
 
 

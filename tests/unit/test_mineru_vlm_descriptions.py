@@ -27,6 +27,8 @@ from deepdoc.parser import mineru_parser
 from deepdoc.parser.mineru_parser import MinerUParser
 from tests.pdf_bbox_support import make_pdf
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 
 def image_block(path: str = "images/figure.png", **fields: Any) -> dict[str, Any]:
     return {"type": "image", "img_path": path, "image_caption": ["Figure caption"], "image_footnote": ["Figure footnote"], "page_idx": 0, "bbox": [100, 100, 500, 500], **fields}

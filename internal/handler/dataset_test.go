@@ -16,7 +16,7 @@ import (
 
 func TestDatasetUpdateExplicitParserConfig(t *testing.T) {
 	db, reader, _ := modelIDScratchDB(t)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
@@ -50,6 +50,9 @@ func TestDatasetUpdateExplicitParserConfig(t *testing.T) {
 		success bool
 	}{
 		{`{"parse_type":1}`, false},
+		{`{"ext":{}}`, false}, {`{"parser_config":{"ext":{"delimiter":"abc"}}}`, false},
+		{`{"parser_config":{"raptor":{"ext":{"tree_builder":"psi"}}}}`, false},
+		{`{"name":"foo","name":"other"}`, false}, {`{"unknown":"field"}`, false},
 		{`{"parse_type":0,"parser_id":"naive"}`, false},
 		{`{"parse_type":2,"pipeline_id":" "}`, false},
 		{`{"parse_type":2,"pipeline_id":null}`, false},
@@ -65,14 +68,16 @@ func TestDatasetUpdateExplicitParserConfig(t *testing.T) {
 		{`{}`, false},
 		{`{"parser_config":null}`, true},
 		{`{"parser_config":{}}`, true},
-		{`{"ext":{"parser_config":{}}}`, true},
-		{`{"ext":{"parser_config":null}}`, true},
+		{`{"ext":{"parser_config":{}}}`, false},
+		{`{"ext":{"parser_config":null}}`, false},
 		{`{"parser_config":[]}`, false},
 		{`{"embedding_model":" "}`, false},
-		{`{"parser_config":{},"ext":{"parser_config":{"chunk_token_num":777}}}`, true},
+		{`{"parser_config":{},"ext":{"parser_config":{"chunk_token_num":777}}}`, false},
 	} {
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/datasets/"+id, strings.NewReader(tc.body)))
+		req := httptest.NewRequest(http.MethodPut, "/datasets/"+id, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		app.ServeHTTP(rec, req)
 		var got struct {
 			Code common.ErrorCode `json:"code"`
 			Data map[string]any   `json:"data"`

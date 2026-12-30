@@ -48,7 +48,7 @@ def test_merge_entities_edges_and_provenance() -> None:
 
 
 def test_only_one_owner_and_known_child_are_eligible() -> None:
-    group = [{"id": "one", "kind": "graph"}, {"id": "two", "kind": "knowledge_graph"}, {"id": "three", "kind": "timeline"}, {"id": "bad", "kind": "graph"}, {"id": "wiki", "kind": "artifacts"}]
+    group = [{"id": "one", "kind": "graph"}, {"id": "two", "kind": "knowledge_graph"}, {"id": "three", "kind": "timeline"}, {"id": "bad", "kind": "graph"}, {"id": "wiki", "kind": "wiki"}]
     docs = [{"doc_id": "same", "compilation_template_ids": [key], "parts": [key]} for key in ["one", "two", "three", "bad", "wiki", "absent"]]
     docs.extend([{"doc_id": "q", "compilation_template_ids": ["one", "two"]}, {"doc_id": "q", "compilation_template_ids": ["one"], "compilation_template_kind_kwd": "timeline"}])
     docs.extend([{**docs[0], "scope_kwd": scope} for scope in ("dataset", "other", "")])

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +30,8 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -37,9 +39,6 @@ import (
 
 type agentCaseStore struct {
 	storage.Storage
-	strict interface {
-		ObjectExistsContext(context.Context, string, string) (bool, error)
-	}
 	journal      *testsupport.CaseJournal
 	bucket       string
 	mu           sync.Mutex
@@ -56,13 +55,13 @@ func (s *agentCaseStore) reserve(bucket, key string) {
 		s.keys[identity] = true
 	}
 }
-func (s *agentCaseStore) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+func (s *agentCaseStore) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	s.reserve(bucket, key)
-	return s.strict.ObjectExistsContext(ctx, bucket, key)
+	return s.Storage.ObjectExists(ctx, bucket, key)
 }
-func (s *agentCaseStore) Put(bucket, key string, data []byte, tenantID ...string) error {
+func (s *agentCaseStore) Put(ctx context.Context, bucket, key string, data []byte, tenantID ...string) error {
 	s.reserve(bucket, key)
-	err := s.Storage.Put(bucket, key, data, tenantID...)
+	err := s.Storage.Put(ctx, bucket, key, data, tenantID...)
 	s.mu.Lock()
 	s.puts++
 	fail := s.failAt > 0 && s.puts == s.failAt
@@ -85,9 +84,9 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	var cfg struct {
-		AdminDSN   string             `json:"admin_dsn"`
-		PGEndpoint string             `json:"pg_endpoint"`
-		Minio      server.MinioConfig `json:"minio"`
+		AdminDSN   string                   `json:"admin_dsn"`
+		PGEndpoint string                   `json:"pg_endpoint"`
+		Minio      serverconfig.MinioConfig `json:"minio"`
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -97,8 +96,11 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed, err := url.Parse(cfg.AdminDSN)
-	if err != nil || parsed.Host != "127.0.0.1:5432" || cfg.PGEndpoint != parsed.Host {
+	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() != "127.0.0.1" || cfg.PGEndpoint != parsed.Host || parsed.Path != "/postgres" || (parsed.RawQuery != "" && parsed.RawQuery != "sslmode=disable") {
 		t.Fatal("explicit TCP endpoint required")
+	}
+	if port, err := strconv.Atoi(parsed.Port()); err != nil || port < 1 || port > 65535 {
+		t.Fatal("explicit local PostgreSQL TCP port required")
 	}
 	admin, err := sql.Open("pgx", cfg.AdminDSN)
 	if err != nil {
@@ -174,8 +176,13 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stamp := int64(1777777777000)
-	for _, v := range []entity.UserCanvasVersion{{ID: "v1", UserCanvasID: "shared", Release: false, DSL: entity.JSONMap{"secret": "draft"}, BaseModel: entity.BaseModel{UpdateTime: &stamp}}, {ID: "v2", UserCanvasID: "shared", Release: true, DSL: entity.JSONMap{"value": "published"}, BaseModel: entity.BaseModel{UpdateTime: &stamp}}, {ID: "foreign-version", UserCanvasID: "private", Release: true, DSL: entity.JSONMap{"secret": "private"}}} {
+	// The older draft was edited after the release. Only creation order defines the timeline.
+	earlier, later := int64(1777777777000), int64(1777777778000)
+	for _, v := range []entity.UserCanvasVersion{
+		{ID: "v3", UserCanvasID: "shared", Release: false, DSL: entity.JSONMap{"secret": "draft"}, BaseModel: entity.BaseModel{CreateTime: &earlier, UpdateTime: &later}},
+		{ID: "v2", UserCanvasID: "shared", Release: true, DSL: entity.JSONMap{"value": "published"}, BaseModel: entity.BaseModel{CreateTime: &later, UpdateTime: &earlier}},
+		{ID: "foreign-version", UserCanvasID: "private", Release: true, DSL: entity.JSONMap{"secret": "private"}},
+	} {
 		if err = db.Create(&v).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -214,11 +221,11 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 	})
 	cfg.Minio.Bucket = bucket
 	cfg.Minio.PrefixPath = ""
-	concrete, err := storage.NewMinioStorage(&cfg.Minio)
+	concrete, err := storage.NewMinioStorage(cfg.Minio)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &agentCaseStore{Storage: concrete, strict: concrete, journal: journal, bucket: bucket, keys: map[string]bool{}}
+	store := &agentCaseStore{Storage: concrete, journal: journal, bucket: bucket, keys: map[string]bool{}}
 	previousStore := storage.GetStorageFactory().GetStorage()
 	storage.GetStorageFactory().SetStorage(store)
 	t.Cleanup(func() { storage.GetStorageFactory().SetStorage(previousStore) })
@@ -234,12 +241,14 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 	engine.GET("/api/v1/agents/:agent_id/versions", h.ListAgentVersions)
 	engine.GET("/api/v1/agents/:agent_id/versions/:version_id", h.GetAgentVersion)
 	engine.POST("/api/v1/agents/:agent_id/upload", h.UploadAgentFile)
-	address := "127.0.0.1:18876"
+	address := "127.0.0.1:0"
 	journal.Event("reserve-http-listener", map[string]any{"address": address})
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		t.Fatal("reserve exact listener", err)
+		t.Fatal("reserve loopback listener", err)
 	}
+	address = listener.Addr().String()
+	journal.Event("bound-http-listener", map[string]any{"address": address})
 	httpServer := &httptest.Server{Listener: listener, Config: &http.Server{Handler: engine}}
 	httpServer.Start()
 	t.Cleanup(func() {

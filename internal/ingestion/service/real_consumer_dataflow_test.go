@@ -1,8 +1,9 @@
-//go:build integration && cgo && pdf_native
+//go:build (integration || e2e) && cgo && pdf_native
 
 package service
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"context"
@@ -21,6 +22,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	"multirag/agent/templates"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -32,6 +34,7 @@ import (
 	app "multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/modelhttp"
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
@@ -39,32 +42,32 @@ import (
 // TestIngestorJetStreamDocument uses exclusive, disposable SQL, JetStream,
 // MinIO and Elasticsearch services. The TEI HTTP endpoint is controlled.
 func TestIngestorJetStreamDocument(t *testing.T) {
+	// Compiler and embedding calls in this test must stay on its owned servers.
+	restoreHTTP := modelhttp.RouteFixtures()
+	defer restoreHTTP()
 	cfgFile, endpoint := os.Getenv("MULTIRAG_GO_INGESTOR_CONFIG"), os.Getenv("MULTIRAG_GO_INGESTOR_ES")
 	if cfgFile == "" || endpoint == "" {
-		if os.Getenv("REQUIRE_SERVICES") == "1" {
-			t.Fatal("owned ingestion fixtures required")
-		}
-		t.Skip("requires owned PostgreSQL, JetStream, Elasticsearch")
+		t.Fatal("owned PostgreSQL, JetStream, MinIO and Elasticsearch fixtures required")
 	}
 	t.Chdir(filepath.Join("..", "..", ".."))
-	if err := server.FromConfigFile(cfgFile); err != nil {
+	if err := server.Init(cfgFile); err != nil {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.Database.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") || !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
+	if cfg.NATS().Host != "127.0.0.1" || cfg.Database().Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database().Database, "multirag_batch_g_") || !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
 		t.Fatal("unowned fixture")
 	}
 	useResume := os.Getenv("MULTIRAG_GO_INGESTOR_REDIS") == "1"
 	if useResume {
-		if cfg.Redis.Host != "127.0.0.1" || cfg.Redis.Port < 1024 || cfg.Redis.Port == 6379 {
+		if cfg.Redis().Host != "127.0.0.1" || cfg.Redis().Port < 1024 || cfg.Redis().Port == 6379 {
 			t.Fatal("owned Redis required")
 		}
-		if err := redisengine.Init(&cfg.Redis); err != nil {
+		if err := redisengine.Init(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		defer redisengine.Close()
 	}
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,22 +89,22 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.AutoMigrate(&entity.CompilationTemplateGroup{}, &entity.KnowledgeCompileDoc{}, &entity.KnowledgeCompileJob{}, &entity.File{}, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.File2Document{}, &entity.PipelineOperationLog{}, &entity.UserCanvas{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	cfg.DocEngine = server.DocEngineConfig{Type: server.EngineElasticsearch, ES: &server.ElasticsearchConfig{Hosts: endpoint}}
-	if err := engine.Init(&cfg.DocEngine); err != nil {
+	engineConfig := serverconfig.DocEngineConfig{Type: serverconfig.EngineElasticsearch, ES: &serverconfig.ElasticsearchConfig{Hosts: endpoint}}
+	if err := engine.InitWithConfig(engineConfig); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	if err := engine.InitMessageQueueEngine("nats"); err != nil {
+	if err := engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()
 	defer queue.Close()
 	old := storage.GetStorageFactory().GetStorage()
-	minioCfg := cfg.StorageEngine.Minio
+	minioCfg := cfg.StorageEngine().Minio
 	if minioCfg == nil || !strings.HasPrefix(minioCfg.Host, "127.0.0.1:") || minioCfg.Bucket != "" || minioCfg.PrefixPath != "" {
 		t.Fatal("owned MinIO required")
 	}
-	store, err := storage.NewMinioStorage(minioCfg)
+	store, err := storage.NewMinioStorage(*minioCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,21 +160,21 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	t.Setenv("TEI_MODEL", model)
 	t.Setenv("TEI_BASE_URL", tei.URL)
 	journal := testsupport.NewCase(t)
-	if store.BucketExists(kb) {
+	if store.BucketExists(t.Context(), kb) {
 		t.Fatal("bucket collision")
 	}
 
-	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc, tableLoc}, "db": cfg.Database.Database, "es": endpoint})
+	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc, tableLoc}, "db": cfg.Database().Database, "es": endpoint})
 	defer func() {
-		if err := store.RemoveBucket(kb); err != nil || store.BucketExists(kb) {
+		if err := store.RemoveBucket(t.Context(), kb); err != nil || store.BucketExists(t.Context(), kb) {
 			t.Error("bucket cleanup", err)
 		}
-		journal.Event("cleanup-ingestion-bucket", map[string]any{"bucket": kb, "absent": !store.BucketExists(kb)})
+		journal.Event("cleanup-ingestion-bucket", map[string]any{"bucket": kb, "absent": !store.BucketExists(t.Context(), kb)})
 	}()
-	if err := store.Put(kb, pdfLoc, testpdf.Build(text)); err != nil {
+	if err := store.Put(t.Context(), kb, pdfLoc, testpdf.Build(text)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(kb, loc, []byte(text)); err != nil {
+	if err := store.Put(t.Context(), kb, loc, []byte(text)); err != nil {
 		t.Fatal(err)
 	}
 	const raw = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"]}},"path":["file","parse"]}`
@@ -491,7 +494,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 
 	// Same payload and override as the Python worker. Only matching visible
 	// columns enter text; row coordinates disambiguate identical index content.
-	if err := store.Put(kb, tableLoc, []byte("title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n")); err != nil {
+	if err := store.Put(t.Context(), kb, tableLoc, []byte("title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n")); err != nil {
 		t.Fatal(err)
 	}
 	tableID, tableFlow := utility.GenerateUUID(), utility.GenerateUUID()
@@ -632,49 +635,59 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	var calls atomic.Int32
 	modelHTTP := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Model    string
-			Messages []struct{ Role, Content string }
+			Model     string
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct{ Role, Content string }
 		}
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+key || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "gpt-4o-mini" || len(body.Messages) != 2 {
 			t.Error("compiler issued the wrong model request")
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !strings.Contains(body.Messages[1].Content, source) && !strings.Contains(body.Messages[1].Content, compileSummary) {
-			t.Error("compiler lost source text")
+		expected := source
+		if calls.Add(1) > 1 {
+			expected = compileSummary
 		}
-		calls.Add(1)
+		// The model's registered output budget is independent of the tree
+		// node target. Source text must stay out of the trusted instruction.
+		system, user := body.Messages[0], body.Messages[1]
+		if system.Role != "system" || system.Content != "Write a title on the first line, then summarize in the source language in at most 512 tokens." {
+			t.Errorf("unexpected tree instruction %q %q", system.Role, system.Content)
+		}
+		if body.MaxTokens != 1024 {
+			t.Errorf("tree request max_tokens = %d, want the registered limit 1024", body.MaxTokens)
+		}
+		prompt, paragraphs, ok := strings.Cut(user.Content, "\nParagraphs:\n")
+		if user.Role != "user" || !ok || !strings.Contains(prompt, "First line: a concise title only.") || strings.Contains(user.Content, "{cluster_content}") || strings.TrimSpace(paragraphs) != expected {
+			t.Errorf("wrong tree template or source in %q message %q, want source %q", user.Role, user.Content, expected)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{"id": "test", "model": "gpt-4o-mini", "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": compileSummary}, "finish_reason": "stop"}}, "usage": map[string]int{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string]any{"id": "test", "model": "gpt-4o-mini", "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": "\n  " + compileSummary + "  \n"}, "finish_reason": "stop"}}, "usage": map[string]int{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}); err != nil {
 			t.Error(err)
 		}
 	}))
-	raw, err := os.ReadFile("internal/ingestion/pipeline/template/ingestion_pipeline_knowledge_compiler.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var example struct{ DSL entity.JSONMap }
-	if err := json.Unmarshal(raw, &example); err != nil {
+	if err := json.Unmarshal(templates.Compiler, &example); err != nil {
 		t.Fatal(err)
 	}
 	components := example.DSL["components"].(map[string]any)
-	node := components["KnowledgeCompiler:KnownSwiftLions"].(map[string]any)
-	delete(components, "KnowledgeCompiler:KnownSwiftLions")
+	node := components["Compiler:KnownSwiftLions"].(map[string]any)
+	delete(components, "Compiler:KnownSwiftLions")
 	components["Compiler:Saved"] = node
-	node["obj"] = map[string]any{"component_name": "Compiler", "params": map[string]any{"compilation_template_group_ids": []string{group}}}
+	node["obj"] = map[string]any{"component_name": "Compiler", "params": map[string]any{"compilation_template_group_id": group}}
 	components["TokenChunker:SixApplesFall"].(map[string]any)["downstream"] = []string{"Compiler:Saved"}
 	delete(example.DSL, "graph")
 	location := "source-" + doc
 	journal := testsupport.NewCase(t)
 	journal.Event("reserve-compiler", map[string]any{"bucket": kb, "key": location, "tenant": owner, "dataset": kb, "doc": doc})
-	if err := store.Put(kb, location, []byte(source)); err != nil {
+	if err := store.Put(t.Context(), kb, location, []byte(source)); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []any{
 		&entity.TenantModelProvider{ID: provider, TenantID: owner, ProviderName: "OpenAI"},
 		&entity.TenantModelInstance{ID: instance, ProviderID: provider, InstanceName: "scoped", APIKey: key, Status: "active", Extra: fmt.Sprintf(`{"region":"default","base_url":"%s/v1/"}`, modelHTTP.URL)},
 		&entity.TenantModel{ID: model, ProviderID: provider, InstanceID: instance, ModelName: "gpt-4o-mini", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: `{"max_tokens":1024,"model_types":["chat"]}`},
-		&entity.CompilationTemplateGroup{ID: group, TenantID: owner, Name: "scoped", Scope: "private", Templates: entity.JSONSlice{map[string]any{"id": template, "name": "outline", "kind": "tree", "config": map[string]any{"kind": "tree", "llm_id": model, "raptor": map[string]any{"max_clusters": 3}}}}},
+		&entity.CompilationTemplateGroup{ID: group, TenantID: owner, Name: "scoped", Scope: "private", Templates: entity.JSONSlice{map[string]any{"id": template, "name": "outline", "kind": "tree", "config": map[string]any{"kind": "tree", "llm_id": model, "raptor": map[string]any{"clustering_threshold": 0.3, "clustering_ratio": 0.5}}}}},
 		&entity.UserCanvas{ID: canvas, UserID: owner, DSL: example.DSL, Permission: "me", CanvasCategory: "dataflow_canvas"},
 		&entity.Document{ID: doc, KbID: kb, Name: &name, Location: &location, Type: "doc", PipelineID: &canvas, Status: &status, ParserConfig: entity.JSONMap{}},
 	} {
@@ -691,7 +704,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	}
 	wait()
 	var task entity.IngestionTask
-	if err := db.Where("document_id=?", doc).Take(&task).Error; err != nil || task.Status != common.IngestionTaskCompleted || calls.Load() == 0 {
+	if err := db.Where("document_id=?", doc).Take(&task).Error; err != nil || task.Status != common.IngestionTaskCompleted || calls.Load() != 2 {
 		var logs []entity.IngestionTaskLog
 		if err := db.Where("task_id=?", task.ID).Find(&logs).Error; err != nil {
 			t.Error(err)
@@ -756,13 +769,19 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	for _, r := range products {
 		id := r["id"].(string)
 		hidden := readChunk(id, true)
-		if hidden["doc_id"] != doc || hidden["compile_kwd"] != "raptor" || readChunk(id, false) != nil {
+		if r["kc_title"] != compileTitle || hidden["title_kwd"] != compileTitle || hidden["content_with_weight"] != compileSummary {
+			t.Fatal("wrong document title or summary", r, hidden)
+		}
+		if hidden["doc_id"] != doc || hidden["compile_kwd"] != "tree" || readChunk(id, false) != nil {
 			t.Fatal("prematurely public document product", id)
 		}
 	}
 	for _, r := range rows {
 		item := readChunk(r["id"].(string), false)
-		if item["doc_id"] != kb || item["compile_kwd"] != "raptor" || item["q_2_vec"] == nil || item["content_with_weight"] != compileSummary || !reflect.DeepEqual(item["source_doc_ids"], []any{doc}) || !reflect.DeepEqual(item["compilation_template_ids"], []any{template}) {
+		if r["kc_title"] != compileTitle || item["title_kwd"] != compileTitle {
+			t.Fatal("missing published title", r, item)
+		}
+		if item["doc_id"] != kb || item["compile_kwd"] != "tree" || item["q_2_vec"] == nil || item["content_with_weight"] != compileSummary || !reflect.DeepEqual(item["source_doc_ids"], []any{doc}) || !reflect.DeepEqual(item["compilation_template_ids"], []any{template}) {
 			t.Fatal("missing indexed result", item)
 		}
 	}
@@ -770,7 +789,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		t.Helper()
 		page, err := index.Search(ctx, &types.SearchRequest{
 			IndexNames: []string{base}, KbIDs: []string{dataset}, SelectFields: []string{"*"}, Limit: 10,
-			Filter:     map[string]any{"compile_kwd": "raptor"},
+			Filter:     map[string]any{"compile_kwd": "tree"},
 			MatchExprs: []any{&types.MatchDenseExpr{VectorColumnName: "q_2_vec", EmbeddingData: []float64{0, 1}, EmbeddingDataType: "float", DistanceType: "cosine", TopN: 5}},
 		})
 		if err != nil || page == nil || len(page.Chunks) != len(expected) {
@@ -782,7 +801,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		}
 		for _, hit := range page.Chunks {
 			id, _ := hit["id"].(string)
-			if !ids[id] || hit["kb_id"] != kb || hit["doc_id"] != kb || hit["compile_kwd"] != "raptor" || !reflect.DeepEqual(hit["compilation_template_ids"], []any{template}) || !reflect.DeepEqual(hit["source_doc_ids"], []any{doc}) {
+			if !ids[id] || hit["kb_id"] != kb || hit["doc_id"] != kb || hit["compile_kwd"] != "tree" || !reflect.DeepEqual(hit["compilation_template_ids"], []any{template}) || !reflect.DeepEqual(hit["source_doc_ids"], []any{doc}) {
 				t.Fatal("unexpected compiled search hit", hit)
 			}
 			delete(ids, id)
@@ -803,7 +822,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		t.Fatal("duplicate delivery changed the compilation")
 	}
 	if redisengine.Get() != nil {
-		retire := docsvc.NewDocumentDeleteService(db, redisengine.Get().GetClient(), index, store, server.EngineElasticsearch)
+		retire := docsvc.NewDocumentDeleteService(db, redisengine.Get().GetClient(), index, store, serverconfig.EngineElasticsearch)
 		if n, err := retire.DeleteDocuments(ctx, kb, owner, []string{doc}, false); err != nil || n != 1 {
 			t.Fatal("delete compiled document", n, err, errors.Unwrap(err))
 		}
@@ -824,7 +843,8 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	t.Log("verified compiler, scoped HTTP models, duplicate delivery, hidden source products and visible dataset rows")
 }
 
-const compileSummary = "Compiled summary from the registered tenant model"
+const compileTitle = "Compiled summary"
+const compileSummary = compileTitle + "\nSummary from the registered tenant model"
 
 func queueCompletedTask(task entity.IngestionTask) error {
 	data, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: task.DatasetID, AttemptID: task.AttemptID})

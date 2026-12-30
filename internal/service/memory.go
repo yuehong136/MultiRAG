@@ -177,17 +177,15 @@ func (PromptAssembler) AssembleSystemPrompt(memoryTypes []string) string {
 // getTypesToExtract filters out "raw" type and returns valid memory types
 func getTypesToExtract(requestedTypes []string) []string {
 	types := make(map[string]bool)
+	result := make([]string, 0, len(requestedTypes))
 	for _, rt := range requestedTypes {
 		lowerRT := strings.ToLower(rt)
-		if lowerRT != "raw" {
+		if lowerRT != "raw" && !types[lowerRT] {
 			if _, ok := dao.MemoryTypeMap[lowerRT]; ok {
 				types[lowerRT] = true
+				result = append(result, lowerRT)
 			}
 		}
-	}
-	result := make([]string, 0, len(types))
-	for t := range types {
-		result = append(result, t)
 	}
 	return result
 }
@@ -599,13 +597,14 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 
 	if req.Permissions != nil {
 		perm := TenantPermission(strings.ToLower(strings.TrimSpace(*req.Permissions)))
-		if userID != ownerID && string(perm) != currentMemory.Permissions {
-			return nil, ErrMemoryAccessDenied
-		}
 		if !validPermissions[perm] {
 			return nil, fmt.Errorf("unknown permission '%s'", *req.Permissions)
 		}
-		updateDict["permissions"] = string(perm)
+		if userID == ownerID {
+			updateDict["permissions"] = string(perm)
+		} else if string(perm) != strings.ToLower(strings.TrimSpace(currentMemory.Permissions)) {
+			return nil, ErrMemoryAccessDenied
+		}
 	}
 
 	if req.Name != nil {

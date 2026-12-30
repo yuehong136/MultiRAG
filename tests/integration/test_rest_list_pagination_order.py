@@ -86,7 +86,9 @@ def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: 
             for index, row in enumerate(rows)
         ],
     }
-    by_model[API4Conversation][0]["message"].append("中文😃 50%_off")
+    by_model[API4Conversation][0]["name"] += " 中文😃 50%_off!"
+    by_model[API4Conversation][1]["name"] += " 中文😃 50aboff"
+    by_model[API4Conversation][0]["message"].append({"content": "private-body", "feedback": "private-note", "attachment": "private-link"})
     by_model[API4Conversation][1]["message"].append(r"\u4E2D\u6587\ud83d\ude03 50aboff")
     for model, records in by_model.items():
         foreign = {**records[0], "id": peer["id"]}
@@ -179,13 +181,7 @@ def fetch(env: dict[str, Any], method: str, page: int, orderby: str, descending:
         if method == "searches":
             return SearchService.get_by_tenant_ids(db, [owner], owner, page, 100, orderby, descending, filters.get("keywords"), owner_ids_only=True)
         if method == "mcp":
-            # The active REST handler fetches all SQL rows and then slices them;
-            # also verify its native LIMIT path agrees with those same pages.
-            all_rows = MCPServerService.get_servers(db, owner, filters.get("ids"), 0, 0, orderby, descending, filters.get("keywords")) or []
-            native = MCPServerService.get_servers(db, owner, filters.get("ids"), page, 100, orderby, descending, filters.get("keywords")) or []
-            sliced = all_rows[(page - 1) * 100 : page * 100]
-            assert native == sliced
-            return sliced, len(all_rows)
+            return MCPServerService.get_servers(db, owner, filters.get("ids"), page, 100, orderby, descending, filters.get("keywords"))
         if method == "chat_sessions":
             return ConversationService.get_list(db, env["parent"], page, 100, orderby, descending, filters.get("id"), filters.get("name"), filters.get("user_id")), None
         if method == "agent_sessions":
@@ -201,17 +197,15 @@ def fetch(env: dict[str, Any], method: str, page: int, orderby: str, descending:
                 user_id=filters.get("user_id"),
                 include_dsl=filters.get("include_dsl", True),
                 keywords=filters.get("keywords", ""),
-                exp_user_id=filters.get("exp_user_id"),
             )
             return rows, total
         raise AssertionError(method)
 
 
 def expected_ids(env: dict[str, Any], method: str, orderby: str, descending: bool) -> list[str]:
-    if method == "mcp":
-        rows = sorted(env["by_model"][MCPServer][:205], key=lambda row: (row[orderby], row["id"]), reverse=descending)
-        # Preserve MCP's preexisting create_time DESC before requested order.
-        rows = sorted(rows, key=lambda row: row["create_time"], reverse=True)
+    if method in {"mcp", "agent_sessions"}:
+        model = MCPServer if method == "mcp" else API4Conversation
+        rows = sorted(env["by_model"][model][:205], key=lambda row: (row[orderby], row["id"]), reverse=descending)
     else:
         rows = sorted(env["rows"], key=lambda row: (row[orderby], row["id"]), reverse=descending)
     return [row["id"] for row in rows]
@@ -247,7 +241,7 @@ def test_pagination_keeps_original_filters(pagination_rows: dict[str, Any], meth
     if method == "chat_sessions":
         filters = {"name": "keep-alpha", "user_id": env["owner"]}
     if method == "agent_sessions":
-        filters.update(user_id=env["owner"], exp_user_id="exp-alpha", include_dsl=False)
+        filters.update(user_id=env["owner"], include_dsl=False)
     if method in {"datasets", "dataset_tenant"}:
         filters["parser_id"] = "naive"
     if method == "agents":
@@ -308,9 +302,22 @@ def test_lists_preserve_tenant_and_parent_namespaces(pagination_rows: dict[str, 
     env["journal"].event("assertions", owner_scopes_preserved=True, both_session_parent_filters_preserved=True)
 
 
-def test_agent_session_search_matches_native_and_escaped_unicode(pagination_rows: dict[str, Any]) -> None:
+def test_agent_session_search_matches_only_literal_title_or_id(pagination_rows: dict[str, Any]) -> None:
     env = pagination_rows
-    for keyword, expected in (("中文", 2), ("中文😃", 2), ("50%_OFF", 1), ("%", 1), ("_", 1), ("没有", 0)):
+    for keyword, expected in (
+        ("中文", 2),
+        ("中文😃", 2),
+        ("50%_OFF", 1),
+        ("%", 1),
+        ("_", 1),
+        ("!", 1),
+        ("private-body", 0),
+        ("PRIVATE-NOTE", 0),
+        ("private-link", 0),
+        (r"\u4E2D", 0),
+        ("没有", 0),
+        (env["rows"][0]["id"].upper(), 1),
+    ):
         matches, total = fetch(env, "agent_sessions", 1, "id", False, keywords=keyword)
         assert total == expected
         assert [row["id"] for row in matches] == [row["id"] for row in env["rows"][:expected]]

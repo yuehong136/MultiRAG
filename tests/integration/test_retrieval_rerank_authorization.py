@@ -35,7 +35,7 @@ def post(env: dict[str, Any], route: str, datasets: list[str], model_id: str | i
     body: dict[str, Any] = {"question": "q", "tenant_rerank_id": model_id}
     token = env["token"]
     if route == "embedded":
-        path, body["kb_id"], token = "/searchbots/retrieval_test", datasets, env["beta"]
+        path, body["kb_id"], token = "/searchbots/retrieval", datasets, env["beta"]
     else:
         path = {"sdk": "/retrieval", "collection": "/datasets/search", "single": f"/datasets/{datasets[0]}/search"}[route]
         body["dataset_ids"] = datasets
@@ -44,7 +44,12 @@ def post(env: dict[str, Any], route: str, datasets: list[str], model_id: str | i
     payload = {**body, **(extras or {})}
     record_http_input(env["journal"], "POST", url, payload, headers)
     response = requests.post(url, headers=headers, json=payload, timeout=30)
-    assert response.status_code == (401 if not authenticated else 422 if isinstance(model_id, int) else 200), response.text
+    if route == "embedded" and not authenticated:
+        assert response.status_code == 200
+        assert response.json() == {"code": 102, "message": "Authorization is not valid!"}
+        assert response.headers["Cache-Control"] == "no-store"
+    else:
+        assert response.status_code == (401 if not authenticated else 422 if isinstance(model_id, int) else 200), response.text
     return response
 
 
@@ -438,3 +443,23 @@ def test_mixed_retrieval_auth_sql_and_retired_operations(bootstrapped_engine: sa
         journal.event("sql-cleanup-readback", database=engine.url.database, owned_rows_absent=True)
         report["cleanup"] = True
         save()
+
+
+def test_shared_retrieval_page_and_size(rerank_api: dict[str, Any]) -> None:
+    env = rerank_api
+    before = snapshot(env["engine"])
+    base = env["base"] + "/api/v1/searchbots/retrieval"
+    headers = {"Authorization": "Bearer " + env["beta"]}
+    data = {"question": "q", "kb_id": [env["ids"]["own"]], "tenant_rerank_id": env["model_ids"]["caller"]}
+    for fields in ({"page": False}, {"page": "1"}, {"page": 1.5}, {"page": 0}, {"page_size": 10}, {"size": 101}, {"size": -1}, {"size": 0}, {"size": True}, {"page": 2**62, "size": 2}):
+        response = requests.post(base, headers=headers, json={**data, **fields}, timeout=30)
+        assert response.status_code == 422, (fields, response.text)
+    for name in ("decoded", "providers", "fetch", "translation", "metadata", "schedule"):
+        env[name].assert_not_called()
+    for fields, expected in [({}, (1, 30)), ({"page": None, "size": None}, (1, 30)), ({"page": 2, "size": 100}, (2, 100))]:
+        env["fetch"].reset_mock()
+        response = requests.post(base, headers=headers, json={**data, **fields}, timeout=30)
+        assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+        env["fetch"].assert_awaited_once()
+        assert env["fetch"].await_args.args[5:7] == expected
+    assert not env["writes"] and snapshot(env["engine"]) == before

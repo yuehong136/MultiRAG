@@ -37,7 +37,7 @@ def test_update_release_rejects_ambiguous_values(value: Any) -> None:
     ],
 )
 def test_update_preserves_metadata_and_saves_release_only(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], release: bool, snapshot: bool) -> None:
-    canvas = UserCanvas(id="agent-1", user_id="owner", title="original", canvas_category="agent_canvas", dsl={}, release=True)
+    canvas = UserCanvas(id="agent-1", user_id="owner", title="original", canvas_category="agent_canvas", dsl={}, release=True, update_time=1234)
     calls: list[dict[str, Any]] = []
     title_claims: list[Any] = []
     with Session() as db:
@@ -48,7 +48,11 @@ def test_update_preserves_metadata_and_saves_release_only(monkeypatch: pytest.Mo
         monkeypatch.setattr(agent_api.UserCanvasVersionService, "save_or_replace_latest", lambda db, **kwargs: calls.append(kwargs) or (None, True))
         monkeypatch.setattr(agent_api.CanvasReplicaService, "replace_for_set", lambda **kwargs: True)
         result = agent_api.update_agent("agent-1", agent_api.UpdateAgentRequest(**payload), db, SimpleNamespace(id="owner", nickname="owner"))
-    assert json.loads(result.body) == {"retcode": 0, "retmsg": "success", "data": True}
+    assert json.loads(result.body) == {"retcode": 0, "retmsg": "success", "data": {"update_time": canvas.update_time}}
+    if snapshot or "title" in payload:
+        assert canvas.update_time > 1234
+    else:
+        assert canvas.update_time == 1234
     assert canvas.release is release
     assert bool(calls) is snapshot
     assert bool(title_claims) is ("title" in payload)
@@ -68,3 +72,14 @@ def test_update_rejects_failed_version_result(monkeypatch: pytest.MonkeyPatch) -
         result = agent_api.update_agent("agent-1", agent_api.UpdateAgentRequest(release=True), db, SimpleNamespace(id="owner"))
     assert json.loads(result.body)["retcode"] != 0
     assert canvas.release is False and replicas == []
+
+
+def test_update_returns_flushed_timestamp_before_commit_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    canvas = UserCanvas(id="agent-1", user_id="owner", title="original", canvas_category="agent_canvas", dsl={}, update_time=1)
+    with Session() as db:
+        monkeypatch.setattr(db, "scalar", lambda stmt: canvas)
+        monkeypatch.setattr(db, "flush", lambda: setattr(canvas, "update_time", 200))
+        monkeypatch.setattr(db, "commit", lambda: setattr(canvas, "update_time", 300))
+        result = agent_api.update_agent("agent-1", agent_api.UpdateAgentRequest(description="change"), db, SimpleNamespace(id="owner"))
+    assert json.loads(result.body)["data"] == {"update_time": 200}
+    assert canvas.update_time == 300

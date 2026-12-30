@@ -1,13 +1,14 @@
 import asyncio
 import contextvars
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from unittest.mock import Mock
 
 import pytest
 
 from common.log_ctx import bind_log_context, get_log_context
-from common.misc_utils import thread_pool_exec
+from common.misc_utils import once, pip_install_torch, thread_pool_exec
 
 
 async def test_thread_pool_exec_isolates_workers() -> None:
@@ -88,3 +89,47 @@ async def test_sync_agent_tool_receives_log_context() -> None:
     assert text == "hello"
     assert fields == {"request_id": "request", "tenant_id": "tenant", "doc_id": "doc"}
     assert worker != threading.get_ident()
+
+
+def test_once_retries_serially_after_a_failure_and_shares_first_success() -> None:
+    barrier = threading.Barrier(8)
+    attempts: list[int] = []
+
+    @once
+    def construct(*, value: int) -> list[int]:
+        attempts.append(value)
+        if len(attempts) == 1:
+            raise RuntimeError("not ready")
+        return [value]
+
+    def call(value: int) -> list[int] | None:
+        barrier.wait(timeout=10)
+        try:
+            return construct(value=value)
+        except RuntimeError as exc:
+            assert str(exc) == "not ready"
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(call, range(8)))
+    assert len(attempts) == 2
+    assert results[attempts[0]] is None
+    cached = construct(value=100)
+    assert cached == [attempts[1]]
+    assert all(result is cached for i, result in enumerate(results) if i != attempts[0])
+    assert len(attempts) == 2
+
+
+def test_once_installer_caches_none_only_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Wrap the real operation independently of the process-wide initialization.
+    install = once(pip_install_torch.__wrapped__)
+    monkeypatch.setenv("DEVICE", "gpu")
+    command = Mock(side_effect=[OSError("interrupted"), OSError("retry"), 0])
+    monkeypatch.setattr("common.misc_utils.subprocess.check_call", command)
+    for message in ("interrupted", "retry"):
+        with pytest.raises(OSError, match=message):
+            install()
+    assert install() is None
+    assert install() is None
+    assert command.call_count == 3
+    assert command.call_args.args[0][1:4] == ["-m", "pip", "install"]

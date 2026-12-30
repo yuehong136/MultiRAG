@@ -10,6 +10,7 @@ import requests
 from pypdf.errors import PdfReadError
 from reportlab.pdfgen import canvas
 
+from common import model_http
 from core.flow.chunker.token_chunker import TokenChunker, TokenChunkerParam
 from core.flow.parser import parser as flow
 from core.flow.parser.parser import Parser, ParserParam
@@ -171,8 +172,8 @@ def test_mineru_json_task_protocol(monkeypatch: pytest.MonkeyPatch, scenario: st
             ),
         ]
     )
-    monkeypatch.setattr(requests, "post", post)
-    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(model_http, "post", post)
+    monkeypatch.setattr(model_http, "get", get)
     parser = MinerUParser(mineru_api=server)
 
     def parse() -> Any:
@@ -191,6 +192,12 @@ def test_mineru_json_task_protocol(monkeypatch: pytest.MonkeyPatch, scenario: st
             parse()
         if scenario == "missing-id":
             get.assert_not_called()
+    post.assert_called_once()
+    assert post.call_args.kwargs["url"] == f"{server}/file_parse"
+    assert post.call_args.kwargs["allow_private"] is True
+    for call in get.call_args_list:
+        assert call.kwargs["allow_private"] is True
+        assert call.kwargs["allow_redirects"] is False
 
 
 def test_docling_api_key_stays_on_configured_server(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,11 +206,13 @@ def test_docling_api_key_stays_on_configured_server(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("DOCLING_SERVER_URL", "https://operator.invalid")
     monkeypatch.setenv("DOCLING_API_KEY", "key")
     post = Mock(side_effect=[task_response({"results": [{"text": "body"}]}) for _ in range(2)])
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     parser = DoclingParser()
     for url in ["https://operator.invalid", "https://other.invalid"]:
         parser._parse_pdf_remote("sample.pdf", binary=b"pdf", docling_server_url=url)
     first, second = post.call_args_list
+    assert first.kwargs["allow_private"] is True
+    assert second.kwargs["allow_private"] is False
     assert first.kwargs["headers"] == {"Authorization": "Bearer key"}
     assert first.kwargs["allow_redirects"] is False
     assert "headers" not in second.kwargs
@@ -212,13 +221,17 @@ def test_docling_api_key_stays_on_configured_server(monkeypatch: pytest.MonkeyPa
 def test_paddleocr_local_bearer_algorithm_and_markdown(monkeypatch: pytest.MonkeyPatch) -> None:
     from core.llm.ocr_model import PaddleOCROcrModel
 
+    monkeypatch.delenv("PADDLEOCR_BASE_URL", raising=False)
+    monkeypatch.delenv("PADDLEOCR_API_URL", raising=False)
     endpoint = "http://ocr.invalid/layout-parsing"
     config = {"paddleocr_api_url": endpoint, "paddleocr_access_token": "fixture", "paddleocr_auth_scheme": "Bearer"}
     post = Mock(return_value=task_response({"errorCode": 0, "result": {"layoutParsingResults": [{"markdown": {"text": "# Title"}}]}}))
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     model = PaddleOCROcrModel(config, "fixture")
     sections, _ = model.parse_pdf("input.pdf", binary=pdf_fixture(), parse_method="pipeline", algorithm="PP-StructureV3")
     assert sections[0][0] == "# Title"
+    assert post.call_args.args[0] == endpoint
+    assert post.call_args.kwargs["allow_private"] is False
     assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer fixture"
     assert post.call_args.kwargs["json"]["algorithm"] == "PP-StructureV3"
     assert post.call_args.kwargs["allow_redirects"] is False

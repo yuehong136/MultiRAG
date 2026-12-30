@@ -42,10 +42,12 @@ func Start(ctx context.Context, db *gorm.DB, queue engine.CompilationQueue, stor
 		}
 	}
 	w := consumer{scheduler: scheduler{db: db, ttl: 2 * time.Minute}, writer: writer{store: store, engineType: engine.GetEngineType()}, resolve: kc.ResolveDeps}
+	releasePool := holdCompilerPool()
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer releasePool()
 		w.run(run, queue, 3*time.Second)
 	}()
 	return func() { cancel(); <-done }, nil
@@ -55,17 +57,23 @@ func (w consumer) run(ctx context.Context, queue engine.CompilationQueue, poll t
 	var next time.Time
 	for ctx.Err() == nil {
 		if !time.Now().Before(next) {
-			keys, err := w.pending(ctx)
-			if err != nil && ctx.Err() == nil {
-				common.Warn("Unable to scan pending compilations")
-			}
-			for _, key := range keys {
+			for range 32 {
 				if ctx.Err() != nil {
 					return
 				}
-				if err := w.process(ctx, key, nil); err != nil && ctx.Err() == nil {
+				c, err := w.acquire(ctx, scope{})
+				if err != nil && ctx.Err() == nil {
+					common.Warn("Unable to claim pending compilation")
+				}
+				if c == nil {
+					break
+				}
+				if err := w.execute(ctx, c, nil); err != nil && ctx.Err() == nil {
 					common.Warn("Dataset compilation deferred after failed publication")
 				}
+			}
+			if err := ReconcilePendingNavigation(ctx, w.db, 32); err != nil && ctx.Err() == nil {
+				common.Warn("Navigation refresh pending")
 			}
 			next = time.Now().Add(poll)
 		}

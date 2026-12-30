@@ -1,10 +1,12 @@
 """Document creation modes share the REST route while keeping legacy consumers usable."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from api.apps.services import document_api_service
@@ -13,6 +15,7 @@ from api.db.db_models import Knowledgebase
 from api.db.services.document_service import DocumentService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
+from api.utils.browser_fetch import BrowserFetchBusy
 from api.utils.document_parser_mode import media_parser
 from common.constants import RetCode
 
@@ -57,6 +60,25 @@ def test_web_mode_accepts_form_and_maps_service_result(client, monkeypatch):
     assert response.json()["code"] == 0
     assert response.json()["data"]["id"] == "doc-web"
     assert calls == [("kb1", "tenant-unit", "page", "https://example.com")]
+
+
+@pytest.mark.parametrize("error", [BrowserFetchBusy(), RuntimeError("private-url-token")])
+def test_web_mode_reports_browser_failure_without_upload(client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch, error: Exception, caplog: pytest.LogCaptureFixture) -> None:
+    kb = Knowledgebase(id="kb1", tenant_id="owner")
+    with_connection = Mock(return_value=nullcontext(db))
+    monkeypatch.setattr(document_api_service, "db_connection", with_connection)
+    monkeypatch.setattr(KnowledgebaseService, "get_by_id", Mock(return_value=kb))
+    monkeypatch.setattr(document_api_service, "check_kb_team_permission", Mock(return_value=True))
+    monkeypatch.setattr(document_api_service, "is_valid_url", Mock(return_value=True))
+    monkeypatch.setattr(document_api_service, "html2pdf", Mock(side_effect=error))
+    upload = Mock()
+    monkeypatch.setattr(FileService, "upload_document", upload)
+    body = client.post(f"{_PATH}?type=web", data={"name": "page", "url": "https://example.test"}).json()
+    assert body["code"] == RetCode.SERVER_ERROR
+    assert body["message"] == (str(error) if isinstance(error, BrowserFetchBusy) else "Web document creation failed.")
+    assert "private-url-token" not in caplog.text
+    with_connection.assert_called_once_with()
+    upload.assert_not_called()
 
 
 @pytest.mark.parametrize("data", [{"url": "https://example.com"}, {"name": "page"}])
@@ -180,7 +202,7 @@ def test_empty_mode_rejects_duplicate_without_creating_file(db, monkeypatch):
     monkeypatch.setattr(DocumentService, "query", classmethod(lambda cls, s, **kwargs: [object()]))
     monkeypatch.setattr(FileService, "get_kb_folder", classmethod(lambda cls, *args: pytest.fail("duplicate must not create a file")))
 
-    with pytest.raises(document_api_service.DocumentCreationError, match="Duplicated document name"):
+    with pytest.raises(document_api_service.DocumentCreationError, match="duplicated document name"):
         document_api_service.create_empty_document(db, "kb1", "member", "blank.txt")
 
 

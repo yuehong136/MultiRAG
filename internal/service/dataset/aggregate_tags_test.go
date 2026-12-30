@@ -32,7 +32,7 @@ func datasetScratch(t *testing.T) *scratch.Services {
 	old := dao.DB
 	dao.DB = f.DB
 	t.Cleanup(func() { dao.DB = old })
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.DB.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}); err != nil {
@@ -81,7 +81,7 @@ func (e *aggregateTagsMockEngine) Search(ctx context.Context, req *types.SearchR
 
 func tagTestStore(t *testing.T, f *scratch.Services) *aggregateTagsMockEngine {
 	t.Helper()
-	es, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	es, err := elasticsearch.NewEngine(f.Config.Elasticsearch)
 	if err != nil {
 		t.Fatal(err)
 	}

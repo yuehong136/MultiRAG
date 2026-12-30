@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"strings"
 
+	"multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/ingestion/component/schema"
 )
 
-// TreeMetrics summarizes the structural shape of a raptor product tree.
+// TreeMetrics summarizes the structural shape of a tree product tree.
 type TreeMetrics struct {
+	covered      map[string]struct{}
 	ProductCount int
 	RootCount    int
 	LeafClusters int // number of level-0 summary nodes (bottom clusters)
@@ -18,22 +20,22 @@ type TreeMetrics struct {
 	SchemaOK     bool // every product carries the schema fields
 }
 
-// AnalyzeRaptorProducts validates tree integrity and computes structural
-// metrics from a flat chunk list (the compiled raptor output, expressed as
+// AnalyzeTreeProducts validates tree integrity and computes structural
+// metrics from a flat chunk list (the compiled tree output, expressed as
 // schema.ChunkDoc values). Used by the 缺口 C golden gate.
-func AnalyzeRaptorProducts(chunks []schema.ChunkDoc) TreeMetrics {
+func AnalyzeTreeProducts(chunks []schema.ChunkDoc) TreeMetrics {
 	ids := make(map[string]bool, len(chunks))
 	for _, c := range chunks {
 		if id, ok := c.GetExtraString("id"); ok {
 			ids[id] = true
 		}
 	}
-	m := TreeMetrics{ProductCount: len(chunks), AllParented: true, VectorOK: true, SchemaOK: true}
+	m := TreeMetrics{covered: make(map[string]struct{}), ProductCount: len(chunks), AllParented: true, VectorOK: true, SchemaOK: true}
 	maxLevel := -1
 	for _, c := range chunks {
 		kind, _ := c.GetExtraString("kc_kind")
-		level := 0
-		if lf, ok := extraFloat(c, "kc_level"); ok {
+		level := -1
+		if lf, ok := extraFloat(c, "kc_level"); ok && float64(int(lf)) == lf {
 			level = int(lf)
 		}
 		switch kind {
@@ -42,6 +44,11 @@ func AnalyzeRaptorProducts(chunks []schema.ChunkDoc) TreeMetrics {
 		case "summary":
 			if level == 0 {
 				m.LeafClusters++
+				if sources, ok := c.GetExtraStringSlice("source_chunk_ids"); ok {
+					for _, id := range sources {
+						m.covered[id] = struct{}{}
+					}
+				}
 			}
 			if level > maxLevel {
 				maxLevel = level
@@ -69,21 +76,25 @@ func AnalyzeRaptorProducts(chunks []schema.ChunkDoc) TreeMetrics {
 	return m
 }
 
-// CoverageFraction reports how completely the input chunks are represented by
-// the raptor tree. Every source chunk is assigned to exactly one level-0
-// cluster in buildTree, and each such cluster becomes a leaf summary node, so a
-// well-formed tree covers 100% of chunks. nChunks is the input chunk count.
-func (m TreeMetrics) CoverageFraction(nChunks int) float64 {
-	if nChunks <= 0 {
+// CoverageFraction counts distinct input IDs actually referenced by leaves.
+// Parent integrity is checked separately by the structural gate.
+func (m TreeMetrics) CoverageFraction(input []common.Chunk) float64 {
+	wanted := make(map[string]struct{}, len(input))
+	for _, chunk := range input {
+		if chunk.ID != "" {
+			wanted[chunk.ID] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
 		return 0
 	}
-	// Every chunk maps to a level-0 cluster; the number of covered chunks
-	// equals the total chunk count when at least one leaf cluster exists and
-	// the tree is well-formed (all parented, single root).
-	if m.LeafClusters > 0 && m.RootCount == 1 && m.AllParented {
-		return 1.0
+	count := 0
+	for id := range wanted {
+		if _, ok := m.covered[id]; ok {
+			count++
+		}
 	}
-	return 0.0
+	return float64(count) / float64(len(wanted))
 }
 
 // extraFloat reads a numeric Extra value by key.

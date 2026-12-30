@@ -18,6 +18,8 @@ package task
 
 import (
 	"time"
+
+	"multirag/internal/ingestion/task/indexdoc"
 )
 
 // GoldenPipelineResult is the structured output used by the local golden tools.
@@ -35,13 +37,13 @@ func ProcessPipelineOutputForGolden(
 	kbID string,
 	docName string,
 ) (GoldenPipelineResult, error) {
-	normalized := NormalizeChunks(pipelineOutput)
+	normalized := indexdoc.NormalizeChunks(pipelineOutput)
 	if normalized == nil {
 		normalized = []map[string]any{}
 	}
 
-	processed := deepCopyChunks(normalized)
-	metadata, err := ProcessChunksForPipeline(processed, docID, kbID, docName, time.Now())
+	processed := indexdoc.DeepCopyChunks(normalized)
+	metadata, err := indexdoc.ProcessChunksForPipeline(processed, docID, kbID, docName, time.Now())
 	if err != nil {
 		return GoldenPipelineResult{}, err
 	}

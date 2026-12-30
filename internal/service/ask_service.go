@@ -70,15 +70,11 @@ func ValidateAskRequest(req *AskRequest) error {
 }
 
 // summarySettings shares saved generation option validation with related
-// questions, but uses the lower summary temperature and no reasoning.
+// questions, but keeps reasoning disabled for the visible summary.
 func summarySettings(config entity.JSONMap) (map[string]any, error) {
 	settings, err := relatedQuestionsConfig(config)
 	if err != nil {
 		return nil, err
-	}
-	delete(settings, "thinking")
-	if _, configured := config["llm_setting"]; !configured || len(settings) == 0 {
-		settings["temperature"] = 0.1
 	}
 	settings["thinking"] = false
 	return settings, nil

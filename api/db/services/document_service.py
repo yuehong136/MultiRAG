@@ -49,12 +49,24 @@ class OrphanFilePayload:
 
 
 @dataclass(frozen=True)
+class FileUnlink:
+    """The exact authorized source and, for its last link, the verified local copy."""
+
+    actor_id: str
+    link_id: str
+    source: dict[str, Any]
+    document_location: str | None
+    local_key: str | None = None
+
+
+@dataclass(frozen=True)
 class DocumentDeletePrecondition:
     kb_id: str
     source_type: str
     update_time: int | None
     update_date: datetime | None
     content_hash: str | None
+    unlink: FileUnlink | None = None
 
 
 @dataclass(frozen=True)
@@ -319,9 +331,9 @@ class DocumentService(CommonService):
 
         MAX_FILE_NUM_PER_USER = int(os.environ.get("MAX_FILE_NUM_PER_USER", 0))
         if 0 < MAX_FILE_NUM_PER_USER <= DocumentService.get_doc_count(db, tenant_id):
-            raise RuntimeError("Exceed the maximum file number of a free user!")
+            raise RuntimeError("exceed the maximum file number of a free user")
         if len(filename.encode("utf-8")) > FILE_NAME_LEN_LIMIT:
-            raise RuntimeError("Exceed the maximum length of file name!")
+            raise RuntimeError("exceed the maximum length of file name")
         return True
 
     @classmethod
@@ -2140,7 +2152,7 @@ class DocumentService(CommonService):
                         Knowledgebase.name,
                         Knowledgebase.tenant_id,
                         select(CompilationRow.id)
-                        .where(CompilationRow.kb_id == Knowledgebase.id, CompilationRow.tenant_id == Knowledgebase.tenant_id, CompilationRow.domain == "artifact")
+                        .where(CompilationRow.kb_id == Knowledgebase.id, CompilationRow.tenant_id == Knowledgebase.tenant_id, CompilationRow.domain == "wiki")
                         .exists()
                         .label("has_wiki"),
                     )
@@ -2194,6 +2206,32 @@ class DocumentService(CommonService):
                     .all()
                 }
 
+            unlink = precondition.unlink if precondition else None
+            if unlink is not None:
+                from api.db.services.file2document_service import File2DocumentService
+
+                # Recheck the exact mapping and authorization after Doc -> KB -> File
+                # locks. A concurrent remap cannot turn this into a different deletion.
+                file_id = unlink.source["id"]
+                if len(f2d_rows) != 1 or f2d_rows[0]["id"] != unlink.link_id or candidate_file_ids != (file_id,) or doc_row["location"] != unlink.document_location:
+                    raise PermissionError("File link changed during removal.")
+                file = File2DocumentService._lock_file(db, file_id, tuple(unlink.source[field] for field in File2DocumentService._file_fields))
+                kb = db.get(Knowledgebase, doc_row["kb_id"], populate_existing=True)
+                if kb is None:
+                    raise LookupError("Source dataset is unavailable.")
+                File2DocumentService._authorize_actor(db, kb, actor_id=unlink.actor_id, file=file)
+                if file.source_type == FileSource.KNOWLEDGEBASE:
+                    last = not remaining_file_refs.get(file_id)
+                    if file.type != FileType.VIRTUAL.value and last != bool(unlink.local_key):
+                        raise RuntimeError("The number of source references changed during removal.")
+                    if last:
+                        folder = db.scalar(select(File.id).where(File.id == file.parent_id, File.tenant_id == file.tenant_id, File.type == FileType.FOLDER.value).with_for_update(read=True))
+                        if not folder:
+                            raise PermissionError("Source folder is unavailable.")
+                        file.source_type = FileSource.LOCAL
+                        file.location = unlink.local_key or ""
+                        db.flush([file])
+
             task_ids = tuple(db.scalars(sa_delete(Task).where(Task.doc_id == doc_id).returning(Task.id)).all())
             db.execute(sa_delete(File2Document).where(File2Document.document_id == doc_id))
 
@@ -2201,7 +2239,7 @@ class DocumentService(CommonService):
                 file_row = file_rows.get(file_id)
                 if not file_row or file_row["source_type"] != FileSource.KNOWLEDGEBASE:
                     continue
-                if not remaining_file_refs.get(file_id, 0):
+                if unlink is None and not remaining_file_refs.get(file_id, 0):
                     file_still_linked = select(File2Document.id).where(File2Document.file_id == file_id).exists()
                     deleted_file = db.execute(
                         sa_delete(File).where(
@@ -2238,7 +2276,7 @@ class DocumentService(CommonService):
             from api.db.services.compilation_service import detach_compilation
 
             retired = detach_compilation(db, kb_row["tenant_id"], doc_row["kb_id"], doc_id, has_wiki=bool(kb_row.get("has_wiki")))
-            wiki_cleanup = wiki_sources.stage(db, kb_row["tenant_id"], doc_row["kb_id"], [item["payload"] for item in retired if item["domain"] == "artifact"])
+            wiki_cleanup = wiki_sources.stage(db, kb_row["tenant_id"], doc_row["kb_id"], [item["payload"] for item in retired if item["domain"] == "wiki"])
             structures = [row["payload"] for row in retired if row["domain"] == dataset_structure_service.DOMAIN]
             structure_cleanup = dataset_structure_service.stage_retired(db, kb_row["tenant_id"], doc_row["kb_id"], structures)
             return DeleteDocumentSnapshot(
@@ -2251,7 +2289,7 @@ class DocumentService(CommonService):
                 candidate_file_ids=candidate_file_ids,
                 orphan_file_payloads=tuple(orphan_file_payloads),
                 task_ids=task_ids,
-                compiled=tuple(item["payload"] for item in retired if item["domain"] not in {"artifact", dataset_structure_service.DOMAIN}),
+                compiled=tuple(item["payload"] for item in retired if item["domain"] not in {"wiki", dataset_structure_service.DOMAIN}),
                 wiki_cleanup=wiki_cleanup,
                 structure_cleanup=structure_cleanup,
             )

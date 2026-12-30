@@ -19,7 +19,7 @@ from api.identity.principal import Principal
 
 def test_get_agent_dsl_with_release_prefers_latest_published_version(monkeypatch) -> None:
     fake_db = Session()
-    fake_canvas = UserCanvas(id="agent-1", user_id="tenant-1", dsl={"draft": True})
+    fake_canvas = UserCanvas(id="agent-1", user_id="tenant-1", canvas_category=CanvasCategory.Agent, dsl={"draft": True})
     fake_release = SimpleNamespace(dsl={"published": True})
 
     monkeypatch.setattr(
@@ -47,7 +47,7 @@ def test_get_agent_dsl_with_release_prefers_latest_published_version(monkeypatch
 
 def test_get_agent_dsl_with_release_rejects_missing_published_version(monkeypatch) -> None:
     fake_db = Session()
-    fake_canvas = UserCanvas(id="agent-1", user_id="tenant-1", dsl={"draft": True})
+    fake_canvas = UserCanvas(id="agent-1", user_id="tenant-1", canvas_category=CanvasCategory.Agent, dsl={"draft": True})
 
     monkeypatch.setattr(
         canvas_service_module.UserCanvasService,

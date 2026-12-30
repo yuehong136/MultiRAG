@@ -90,7 +90,7 @@ func testSingleSlotProvisioning(t *testing.T) {
 	t.Setenv("INFINITY_POOL_MAX_SIZE", "1")
 	cfg, path := infinityScratchConfig(t)
 	cfg.DocMetaMappingFileName = "doc_meta_infinity_mapping.json"
-	e, err := NewEngine(&cfg)
+	e, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +134,9 @@ func testSingleSlotProvisioning(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []map[string]any{{"id": "doc", "kb_id": kb, "meta_fields": map[string]any{"source": "single"}}}
+	if err := e.CreateMetadataStore(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.InsertMetadata(ctx, data, tenant); err != nil {
 		t.Fatal(err)
 	}

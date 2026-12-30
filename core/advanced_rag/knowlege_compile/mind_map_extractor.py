@@ -15,7 +15,6 @@
 #
 
 import asyncio
-import logging
 import re
 from collections.abc import Mapping
 from contextlib import aclosing, nullcontext
@@ -26,6 +25,7 @@ from typing import Any
 import markdown_to_json
 
 from common.token_utils import num_tokens_from_string
+from core.advanced_rag.knowlege_compile._common import COMPILE_MAX_IN_FLIGHT, bounded_map
 from core.graphrag.general.extractor import Extractor
 from core.graphrag.general.mind_map_prompt import MIND_MAP_EXTRACTION_PROMPT
 from core.graphrag.llm_protocol import GraphRAGCompletionLLM
@@ -106,31 +106,30 @@ class MindMapExtractor(Extractor):
         if prompt_variables is None:
             prompt_variables = {}
 
-        res = []
         token_count = max(self._llm.max_length * 0.8, self._llm.max_length - 512)
         texts = []
         cnt = 0
-        tasks = []
+        batches: list[str] = []
         for i in range(len(sections)):
             section_cnt = num_tokens_from_string(sections[i])
             if cnt + section_cnt >= token_count and texts:
-                tasks.append(asyncio.create_task(self._process_document("\n".join(texts), prompt_variables, res)))
+                batches.append("\n".join(texts))
                 texts = []
                 cnt = 0
 
             texts.append(sections[i])
             cnt += section_cnt
         if texts:
-            tasks.append(asyncio.create_task(self._process_document("\n".join(texts), prompt_variables, res)))
-        try:
-            async with asyncio.timeout(10 * 60):
-                await asyncio.gather(*tasks)
-        except (Exception, asyncio.CancelledError) as error:
-            logging.debug("Mind map generation stopped (%s)", type(error).__name__)
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+            batches.append("\n".join(texts))
+
+        async def process(text: str) -> list[dict[str, Any]]:
+            result: list[dict[str, Any]] = []
+            await self._process_document(text, prompt_variables, result)
+            return result
+
+        async with asyncio.timeout(10 * 60):
+            parts = await bounded_map(batches, COMPILE_MAX_IN_FLIGHT, process)
+        res = [tree for part in parts for tree in part]
         if not res:
             return MindMapResult(output={"id": "root", "children": []})
         merge_json = reduce(self._merge, res)

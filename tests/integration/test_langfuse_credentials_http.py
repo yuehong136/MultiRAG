@@ -2,6 +2,7 @@
 
 import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
@@ -63,7 +64,10 @@ def test_langfuse_credentials_http(rest_documents: dict[str, Any], monkeypatch: 
         assert not calls and not stored()
         assert send("POST", json=keys)["data"] == {"tenant_id": env["owners"][0], "host": host}
         assert send("GET", credential=env["jwt"][1])["data"] == {"configured": False}
-        assert send("DELETE", credential=env["keys"][1])["code"] != 0
+        assert call(env, "DELETE", path, credential=None).status_code == 401
+        other = send("DELETE", credential=env["keys"][1], params={"tenant_id": env["owners"][0]})
+        assert other["retcode"] == 0 and other["data"] is False
+        assert stored() == [(env["owners"][0], first)]
         assert send("PUT", json={**keys, "secret_key": second})["code"] != 0
         assert stored() == [(env["owners"][0], first)]
         expected_secret = second
@@ -75,8 +79,27 @@ def test_langfuse_credentials_http(rest_documents: dict[str, Any], monkeypatch: 
             result = send("GET")
             assert result["code"] == 500 and result["data"] == {"configured": True}
         assert set(calls) == {"/api/public/projects"}
+        # Raise inside the real DELETE to verify rollback and error redaction.
+        table = TenantLangfuse.__table__.fullname
+        with env["engine"].begin() as writer:
+            writer.execute(sa.text("CREATE FUNCTION deny_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'denied'; END $$"))
+            writer.execute(sa.text(f"CREATE TRIGGER deny_delete BEFORE DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION deny_delete()"))
+        denied = send("DELETE")
+        assert denied["code"] == 500 and denied.get("data") is not False and "denied" not in str(denied)
+        assert stored() == [(env["owners"][0], second)]
+        with env["engine"].begin() as writer:
+            writer.execute(sa.text(f"DROP TRIGGER deny_delete ON {table}"))
+            writer.execute(sa.text("DROP FUNCTION deny_delete()"))
         assert send("DELETE")["data"] is True
+        assert send("DELETE")["data"] is False
         assert not stored()
+        mode = "ok"
+        assert send("POST", json={**keys, "secret_key": second})["retcode"] == 0
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            deletes = list(pool.map(send, ["DELETE", "DELETE"]))
+        assert all(reply["retcode"] == 0 and type(reply["data"]) is bool for reply in deletes)
+        assert sorted(reply["data"] for reply in deletes) == [False, True]
+        assert not stored() and send("GET")["data"] == {"configured": False}
     finally:
         server.shutdown()
         server.server_close()

@@ -14,8 +14,6 @@
 #  limitations under the License.
 #
 import json
-import math
-import pathlib
 import re
 import string
 from collections import Counter
@@ -36,15 +34,14 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from api.constants import DATASET_NAME_LIMIT, FILE_NAME_LEN_LIMIT
-from api.db import FileType
+from api.constants import DATASET_NAME_LIMIT
 from api.db.model_contract import parse_model_id
 from api.utils.builtin_pipelines import builtin_parser_error, is_builtin_parser
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, RestPageSize
 from common import settings
-from common.constants import RetCode
 from common.graphrag_config import GraphRAGExecutionConfig
 from common.metadata_config import MetadataConfig, MetadataField, validate_parser_metadata
+from common.raptor_config import RETIRED_RAPTOR_FIELDS, ParserRaptorSettings
 
 
 class DocumentIngestRequest(BaseModel):
@@ -377,42 +374,17 @@ class Base(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class RaptorConfig(Base):
-    use_raptor: Annotated[bool, Field(default=False)]
-    prompt: Annotated[
-        str,
-        StringConstraints(strip_whitespace=True, min_length=1),
-        Field(
-            default="Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize."
-        ),
-    ]
-    max_token: Annotated[int, Field(default=256, ge=1, le=2048)]
-    threshold: Annotated[float, Field(default=0.1, ge=0.0, le=1.0)]
-    max_cluster: Annotated[int, Field(default=64, ge=1, le=1024)]
-    random_seed: Annotated[int, Field(default=0, ge=0)]
-    scope: Annotated[Literal["file", "dataset"], Field(default="file")]
-    clustering_method: Annotated[Literal["gmm", "ahc"], Field(default="gmm")]
-    tree_builder: Annotated[Literal["raptor", "psi"], Field(default="raptor")]
-    auto_disable_for_structured_data: Annotated[bool, Field(default=True)]
-    ext: Annotated[dict[str, Any], Field(default_factory=dict)]
-
-    @field_validator("ext")
-    @classmethod
-    def validate_raptor_ext(cls, value: dict[str, Any]) -> dict[str, Any]:
-        for key, choices in {"tree_builder": {"raptor", "psi"}, "clustering_method": {"gmm", "ahc"}}.items():
-            if key in value and (not isinstance(value[key], str) or value[key] not in choices):
-                raise ValueError(f"Invalid RAPTOR {key}")
-        for key in ("psi_exact_max_leaves", "psi_bucket_size"):
-            if key in value and (type(value[key]) is not int or not 2 <= value[key] <= 4096):
-                raise ValueError(f"RAPTOR {key} must be an integer from 2 to 4096")
-        return value
+class RaptorConfig(ParserRaptorSettings):
+    """RAPTOR fields exposed in the dataset schema."""
 
 
-def validate_dataset_raptor_scope(config: Any) -> None:
-    """Check an explicit scope without defaulting or filtering a partial config."""
-    raptor = config.get("raptor") if isinstance(config, dict) else None
-    if isinstance(raptor, dict):
-        RaptorConfig.model_validate({key: value for key, value in raptor.items() if key in RaptorConfig.model_fields})
+def reject_parser_extensions(config: dict[str, Any]) -> None:
+    """Reject retired envelopes before accepting canvas-specific or partial fields."""
+    if "ext" in config:
+        raise ValueError("parser_config.ext is not supported")
+    raptor = config.get("raptor")
+    if isinstance(raptor, dict) and (removed := RETIRED_RAPTOR_FIELDS.intersection(raptor)):
+        raise ValueError(f"parser_config.raptor.{min(removed)} is not supported")
 
 
 class GraphragConfig(GraphRAGExecutionConfig, Base):
@@ -443,7 +415,7 @@ class ParserConfig(Base):
     auto_keywords: Annotated[int, Field(default=0, ge=0, le=32)]
     auto_questions: Annotated[int, Field(default=0, ge=0, le=10)]
     chunk_token_num: Annotated[int, Field(default=512, ge=1, le=2048)]
-    delimiter: Annotated[str, Field(default=r"\n", min_length=1)]
+    delimiter: Annotated[str, Field(default="\n", min_length=1)]
     graphrag: Annotated[GraphragConfig, Field(default_factory=lambda: GraphragConfig(use_graphrag=False))]
     html4excel: Annotated[bool, Field(default=False)]
     layout_recognize: Annotated[str, Field(default="DeepDOC")]
@@ -457,7 +429,6 @@ class ParserConfig(Base):
     filename_embd_weight: Annotated[float | None, Field(default=0.1, ge=0.0, le=1.0)]
     task_page_size: Annotated[int | None, Field(default=None, ge=1)]
     pages: Annotated[list[list[int]] | None, Field(default=None)]
-    ext: Annotated[dict[str, Any], Field(default_factory=dict)]
     table_column_mode: Literal["auto", "manual"] | None = None
     table_column_roles: dict[str, Literal["indexing", "metadata", "both"]] | None = None
     table_column_names: list[str] | None = None
@@ -501,24 +472,14 @@ def validate_partial_parser_config(config: dict[str, Any] | None) -> None:
         return
     if len(json.dumps(config, ensure_ascii=False)) > 65535:
         raise ValueError("Parser config exceeds size limit (max 65,535 characters)")
-    extension = config.get("ext") or {}
-    if not isinstance(extension, dict):
-        raise ValueError("Parser config ext must be a JSON object")
-    # The service flattens this legacy extension before merging with storage.
-    # Validate the same effective values rather than only their outer siblings.
-    effective = {**config, **extension}
-    patch = {key: value for key, value in effective.items() if key in ParserConfig.model_fields}
+    reject_parser_extensions(config)
+    patch = {key: value for key, value in config.items() if key in ParserConfig.model_fields}
     for key, model in (("raptor", RaptorConfig), ("graphrag", GraphragConfig), ("parent_child", ParentChildConfig)):
         if isinstance(patch.get(key), dict):
             patch[key] = {name: value for name, value in patch[key].items() if name in model.model_fields}
     ParserConfig.model_validate(patch)
-    validate_parser_metadata(effective)
-    normalize_table_parser_config(effective)
-    for key in ("table_column_mode", "table_column_roles", "table_column_names"):
-        if key in extension:
-            extension[key] = effective[key]
-        elif key in config:
-            config[key] = effective[key]
+    validate_parser_metadata(config)
+    normalize_table_parser_config(config)
 
 
 def validate_upload_parser_config(value: Any) -> dict[str, Any]:
@@ -537,55 +498,6 @@ def validate_upload_parser_config(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
-class UpdateDocumentReq(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    name: Annotated[str | None, Field(default=None)]
-    chunk_method: Annotated[str | None, Field(default=None, max_length=65535)]
-    enabled: Annotated[bool | int | None, Field(default=None)]
-    chunk_count: Annotated[int | None, Field(default=None, ge=0)]
-    token_count: Annotated[int | None, Field(default=None, ge=0)]
-    progress: Annotated[float | None, Field(default=None, ge=0.0, le=1.0)]
-    parser_config: Annotated[ParserConfig | None, Field(default=None)]
-    meta_fields: Annotated[dict[str, Any] | None, Field(default=None)]
-
-    @field_validator("chunk_method", mode="after")
-    @classmethod
-    def validate_document_chunk_method(cls, chunk_method: str | None) -> str | None:
-        if chunk_method is None:
-            return None
-        if not chunk_method:
-            raise PydanticCustomError("format_invalid", "`chunk_method` (empty string) is not valid")
-        if not is_builtin_parser(chunk_method):
-            raise PydanticCustomError("format_invalid", "`chunk_method` {chunk_method} doesn't exist", {"chunk_method": chunk_method})
-        return chunk_method
-
-    @field_validator("enabled", mode="after")
-    @classmethod
-    def validate_document_enabled(cls, enabled: bool | int | None) -> bool | int | None:
-        if enabled is None:
-            return None
-        converted = int(enabled)
-        if converted not in (0, 1):
-            raise PydanticCustomError("format_invalid", "`enabled` value invalid, only accept 0 or 1 but is {enabled}", {"enabled": enabled})
-        return enabled
-
-    @field_validator("meta_fields", mode="before")
-    @classmethod
-    def validate_document_meta_fields(cls, meta_fields: Any) -> Any:
-        if meta_fields is None:
-            return None
-        if not isinstance(meta_fields, dict):
-            raise PydanticCustomError("format_invalid", "Only dictionary type supported")
-        for value in meta_fields.values():
-            if isinstance(value, list):
-                if not all(isinstance(item, (str, int, float)) for item in value):
-                    raise PydanticCustomError("format_invalid", "The type is not supported in list: {v}", {"v": value})
-            elif not isinstance(value, (str, int, float)):
-                raise PydanticCustomError("format_invalid", "The type is not supported: {v}", {"v": value})
-        return meta_fields
-
-
 class CreateDatasetReq(Base):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=DATASET_NAME_LIMIT), Field(...)]
     avatar: Annotated[str | None, Field(default=None, max_length=65535)]
@@ -597,7 +509,7 @@ class CreateDatasetReq(Base):
     chunk_method: Annotated[str | None, Field(default=None, serialization_alias="parser_id")]
     parser_config: Annotated[ParserConfig | None, Field(default=None)]
     auto_metadata_config: Annotated[AutoMetadataConfig | None, Field(default=None)]
-    ext: Annotated[dict[str, Any], Field(default_factory=dict)]
+    language: str | None = Field(default=None, max_length=32, exclude_if=lambda value: value is None)
 
     @field_validator("pipeline_id", mode="before")
     @classmethod
@@ -696,6 +608,8 @@ class CreateDatasetReq(Base):
         """
         if v == {}:
             return None
+        if isinstance(v, dict):
+            reject_parser_extensions(v)
         return v
 
     @field_validator("parser_config", mode="after")
@@ -757,8 +671,6 @@ class CreateDatasetReq(Base):
         Raises:
             PydanticCustomError with code 'dependency_error' on violation.
         """
-        # Legacy ext may override the typed parser_config in the service.
-        validate_dataset_raptor_scope(self.ext.get("parser_config"))
         # Omitted chunk_method (not in fields) logic
         if self.chunk_method is None and "chunk_method" not in self.model_fields_set:
             # All three absent → default naive
@@ -921,51 +833,35 @@ class BaseListReq(BaseModel):
         return validate_uuid1_hex(v)
 
 
+def dataset_list_ids(values: list[str]) -> list[str]:
+    """Normalize repeated and comma-separated IDs before testing uniqueness."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for group in values:
+        for token in group.split(","):
+            value = token.strip()
+            if not re.fullmatch(r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})", value):
+                raise ValueError("Invalid UUID format")
+            normalized = UUID(value)
+            if not normalized.int:
+                raise ValueError("Invalid UUID format")
+            if normalized.hex in seen:
+                raise ValueError("Duplicate dataset ids")
+            seen.add(normalized.hex)
+            ids.append(normalized.hex)
+    if not ids:
+        raise ValueError("Dataset ids cannot be empty")
+    return ids
+
+
 class ListDatasetReq(BaseListReq):
+    ids: list[str] | None = None
     include_parsing_status: Annotated[bool, Field(default=False)]
 
-
-def validate_immutable_fields(update_doc_req: UpdateDocumentReq, doc):
-    """Validate that immutable document fields have not been changed."""
-    fields_set = update_doc_req.model_fields_set
-
-    if "chunk_count" in fields_set and update_doc_req.chunk_count is not None and update_doc_req.chunk_count != int(getattr(doc, "chunk_num", -1)):
-        return "Can't change `chunk_count`.", RetCode.DATA_ERROR
-
-    if "token_count" in fields_set and update_doc_req.token_count is not None and update_doc_req.token_count != int(getattr(doc, "token_num", -1)):
-        return "Can't change `token_count`.", RetCode.DATA_ERROR
-
-    if "progress" in fields_set and update_doc_req.progress is not None:
-        progress_from_db = float(getattr(doc, "progress", -1.0))
-        if not math.isclose(update_doc_req.progress, progress_from_db):
-            return "Can't change `progress`.", RetCode.DATA_ERROR
-
-    return None, None
-
-
-def validate_document_name(req_doc_name: str, doc, docs_from_name):
-    """Validate document name update."""
-    if not isinstance(req_doc_name, str):
-        return f"AttributeError('{type(req_doc_name).__name__}' object has no attribute 'encode')", RetCode.EXCEPTION_ERROR
-    if len(req_doc_name.encode("utf-8")) > FILE_NAME_LEN_LIMIT:
-        return f"File name must be {FILE_NAME_LEN_LIMIT} bytes or less.", RetCode.ARGUMENT_ERROR
-    if pathlib.Path(req_doc_name.lower()).suffix != pathlib.Path(doc.name.lower()).suffix:
-        return "The extension of file can't be changed", RetCode.ARGUMENT_ERROR
-
-    for doc_from_name in docs_from_name:
-        if doc_from_name.name == req_doc_name:
-            return "Duplicated document name in the same dataset.", RetCode.DATA_ERROR
-    return None, None
-
-
-def validate_chunk_method(doc, chunk_method: str | None = None):
-    """Validate document state for chunk method updates."""
-    if chunk_method is not None and len(chunk_method) == 0:
-        return "`chunk_method` (empty string) is not valid", RetCode.DATA_ERROR
-
-    doc_type = getattr(doc, "type", None)
-    doc_name = getattr(doc, "name", "") or ""
-    if doc_type in (FileType.VISUAL, FileType.VISUAL.value) or re.search(r"\.(ppt|pptx|pages)$", doc_name):
-        return "Not supported yet!", RetCode.DATA_ERROR
-
-    return None, None
+    @model_validator(mode="after")
+    def validate_selection(self) -> "ListDatasetReq":
+        if self.ids is not None:
+            if self.id is not None:
+                raise ValueError("Provide either id or ids")
+            self.ids = dataset_list_ids(self.ids)
+        return self

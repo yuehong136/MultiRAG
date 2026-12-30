@@ -24,7 +24,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.image_usage_service import ImageUsageContext, prefetch_image_prices, record_image_usage
 from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, TenantLLMService, start_langfuse_observation
 from common.asyncio_utils import finish_owned_work
-from common.token_utils import ChatStreamFailure, ChatTokens, agent_run_usage, num_tokens_from_string
+from common.token_utils import ChatStreamFailure, ChatTokens, agent_run_usage, num_tokens_from_string, truncate_embedding_input
 from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage
 from core.llm.model_policies import without_tool_options
 
@@ -201,6 +201,23 @@ class _TraceObservation:
                 logging.warning("Langfuse model observation end failed")
 
 
+def bound_chat_output(gen_conf: dict[str, Any] | None, model_config: dict[str, Any], remaining: int | None = None) -> dict[str, Any]:
+    """Clamp a request without forwarding the context size as a generation default."""
+    if remaining is not None and remaining <= 0:
+        raise ValueError("Chat input exceeds the model context length")
+    config = dict(gen_conf or {})
+    limit = model_config.get("max_output")
+    if type(limit) is not int or limit <= 0:
+        limit = None
+    requested = config.get("max_tokens")
+    if requested is None and limit is None:
+        return config
+    if requested is not None and (type(requested) is not int or requested < 0):
+        raise ValueError("max_tokens must be a non-negative integer")
+    config["max_tokens"] = min(value for value in (requested, limit, remaining) if value is not None)
+    return config
+
+
 class LLMBundle(LLM4Tenant):
     # The home-page Agent uses CanvasMock without entering a Canvas run.
     agent_component: bool = False
@@ -239,6 +256,28 @@ class LLMBundle(LLM4Tenant):
         bundle._register_construction(prepared.tenant_id, kwargs)
         bundle._initialize_prepared(prepared, lang, **kwargs)
         return bundle
+
+    def clone(self) -> "LLMBundle":
+        """Build a fresh provider from this turn's resolution without copying clients, tools or a session."""
+        with self._using_provider():
+            options: dict[str, Any] = {
+                "trace_context": dict(self.trace_context),
+                "langfuse_session_id": self.langfuse_session_id,
+                "langfuse_user_id": self.langfuse_user_id,
+                "langfuse_trace_tenant_id": self.langfuse_trace_tenant_id,
+                "verbose_tool_use": self.verbose_tool_use,
+            }
+            for attribute, option in (("max_retries", "max_retries"), ("base_delay", "retry_interval"), ("max_rounds", "max_rounds")):
+                value = getattr(self.mdl, attribute, None)
+                if value is not None:
+                    options[option] = value
+            return LLMBundle.from_prepared(self._prepared, lang=self.lang, **options)
+
+    @asynccontextmanager
+    async def isolated(self) -> AsyncIterator["LLMBundle"]:
+        """Own the clone even when the caller cancels during construction."""
+        async with llm_bundle_scope():
+            yield await finish_owned_work(asyncio.to_thread(self.clone))
 
     def _start_langfuse_observation(self, **kwargs: Any) -> _TraceObservation:
         try:
@@ -313,6 +352,7 @@ class LLMBundle(LLM4Tenant):
 
         try:
             safe_texts: list[str] = []
+            budget = max(1, self.max_length * 95 // 100)
             for index, text in enumerate(texts):
                 # Keep one embedding per input even when parsing produced a blank chunk.
                 if text is None or not text.strip():
@@ -324,12 +364,7 @@ class LLMBundle(LLM4Tenant):
                     )
                     safe_texts.append("None")
                     continue
-                token_size = num_tokens_from_string(text)
-                if token_size > self.max_length * 0.95:
-                    target_len = int(self.max_length * 0.95)
-                    safe_texts.append(text[:target_len])
-                else:
-                    safe_texts.append(text)
+                safe_texts.append(truncate_embedding_input(text, budget, model=self.llm_name, index=index))
 
             # 避免在外部模型调用期间持有 idle-in-transaction
             self._release_db_before_long_io()
@@ -750,9 +785,10 @@ class LLMBundle(LLM4Tenant):
 
     def _chat_request(self, gen_conf: dict[str, Any] | None, kwargs: dict[str, Any]) -> tuple[bool, dict[str, Any], dict[str, Any]]:
         """Tool use is a per-request choice. Never unbind a shared provider for a helper call."""
+        generation = bound_chat_output(gen_conf, getattr(self, "model_config", {}))
         if not kwargs.pop("allow_tools", True):
-            return False, without_tool_options(gen_conf or {}), without_tool_options(kwargs)
-        return self.is_tools and getattr(self.mdl, "is_tools", False), gen_conf or {}, kwargs
+            return False, without_tool_options(generation), without_tool_options(kwargs)
+        return self.is_tools and getattr(self.mdl, "is_tools", False), generation, kwargs
 
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> str:
         with self._using_provider():

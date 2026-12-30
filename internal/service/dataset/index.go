@@ -144,9 +144,12 @@ const graphRaptorQueueDocID = "graph_raptor_x"
 var indexTypeToTaskType = map[string]string{"graph": "graphrag", "raptor": "raptor", "mindmap": "mindmap"}
 
 func (s *DatasetService) RunIndex(ctx context.Context, userID, datasetID, indexType string) (map[string]any, common.ErrorCode, error) {
+	if indexType == "wiki" {
+		return s.runWiki(ctx, userID, datasetID)
+	}
 	kind, ok := indexTypeToTaskType[indexType]
 	if !ok {
-		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
+		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap wiki]", indexType)
 	}
 	code := common.CodeServerError
 	var taskID string
@@ -216,8 +219,8 @@ func (s *DatasetService) RunIndex(ctx context.Context, userID, datasetID, indexT
 			return err
 		}
 		// The Redis consumer waits on the dataset lock and checks the committed task.
-		if !redis.QueueProduct("te.0.common", payload) {
-			return errors.New("Redis queue unavailable")
+		if err := redis.QueueDatasetTasks(ctx, []string{"te.0.common"}, []map[string]any{payload}); err != nil {
+			return fmt.Errorf("Redis queue unavailable: %w", err)
 		}
 		taskID = task.ID
 		return nil
@@ -235,8 +238,11 @@ func (s *DatasetService) RunIndex(ctx context.Context, userID, datasetID, indexT
 }
 
 func (s *DatasetService) TraceIndex(ctx context.Context, datasetID, userID, indexType string) (*entity.Task, common.ErrorCode, error) {
+	if indexType == "wiki" {
+		return s.traceWiki(ctx, userID, datasetID)
+	}
 	if _, ok := indexTypeToTaskType[indexType]; !ok {
-		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
+		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap wiki]", indexType)
 	}
 	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -288,7 +294,7 @@ func clearGraphPhaseMarkers(ctx context.Context, redisClient *redisengine.Client
 // Keep the task and binding in SQL on external failure so cleanup is retryable.
 func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, indexType string, wipe bool, expectedTaskID string, store engine.DocEngine) (common.ErrorCode, error) {
 	kind, ok := indexTypeToTaskType[indexType]
-	if !ok {
+	if !ok && indexType != "wiki" {
 		return common.CodeArgumentError, fmt.Errorf("Invalid index type '%s'", indexType)
 	}
 	if strings.TrimSpace(userID) == "" || datasetID == "" {
@@ -299,6 +305,9 @@ func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, ind
 			return common.CodeDataError, errors.New("Invalid UUID format")
 		}
 		datasetID = strings.ReplaceAll(parsed.String(), "-", "")
+	}
+	if indexType == "wiki" {
+		return s.deleteWiki(ctx, userID, datasetID, wipe, expectedTaskID, store)
 	}
 	authorized, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -341,7 +350,7 @@ func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, ind
 					code = common.CodeDataError
 					return errors.New("Index task does not belong to this dataset and type")
 				}
-				if err := redisClient.GetClient().Set(ctx, taskID+"-cancel", "x", 0).Err(); err != nil {
+				if err := redisClient.GetClient().Set(ctx, taskID+"-cancel", "x", time.Hour).Err(); err != nil {
 					return err
 				}
 				if err := tx.Unscoped().Where("id=? AND doc_id=? AND task_type=?", taskID, task.DocID, kind).Delete(&entity.Task{}).Error; err != nil {

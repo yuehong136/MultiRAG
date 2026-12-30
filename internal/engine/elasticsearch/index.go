@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func (e *elasticsearchEngine) CreateChunkStore(ctx context.Context, base, dataset string, vectorSize int, parserID string) error {
+func (e *Engine) CreateChunkStore(ctx context.Context, base, dataset string, vectorSize int, parserID string) error {
 	if strings.TrimSpace(dataset) == "" || vectorSize <= 0 {
 		return fmt.Errorf("dataset scope and positive vector dimension are required")
 	}
@@ -71,7 +71,7 @@ func (e *elasticsearchEngine) CreateChunkStore(ctx context.Context, base, datase
 	}
 	return e.createIndex(ctx, base, "es_mapping.json", vectorSize)
 }
-func (e *elasticsearchEngine) ChunkStoreExists(ctx context.Context, base, dataset string) (bool, error) {
+func (e *Engine) ChunkStoreExists(ctx context.Context, base, dataset string) (bool, error) {
 	if strings.TrimSpace(dataset) == "" {
 		return false, fmt.Errorf("dataset scope is required")
 	}
@@ -79,11 +79,11 @@ func (e *elasticsearchEngine) ChunkStoreExists(ctx context.Context, base, datase
 }
 
 // DropChunkStore removes only this dataset from the shared tenant index.
-func (e *elasticsearchEngine) DropChunkStore(ctx context.Context, base, dataset string) error {
+func (e *Engine) DropChunkStore(ctx context.Context, base, dataset string) error {
 	_, err := e.DeleteChunks(ctx, map[string]interface{}{}, base, dataset)
 	return err
 }
-func (e *elasticsearchEngine) InsertChunks(ctx context.Context, documents []map[string]interface{}, base, dataset string) ([]string, error) {
+func (e *Engine) InsertChunks(ctx context.Context, documents []map[string]interface{}, base, dataset string) ([]string, error) {
 	if strings.TrimSpace(dataset) == "" {
 		return nil, fmt.Errorf("dataset scope is required")
 	}
@@ -96,9 +96,57 @@ func (e *elasticsearchEngine) InsertChunks(ctx context.Context, documents []map[
 	return e.bulkInsert(ctx, base, documents, dataset)
 }
 
+// InsertChunksNoRefresh is the ingestion-only bulk path. The caller must
+// refresh this tenant's index before publishing or compensating the write.
+func (e *Engine) InsertChunksNoRefresh(ctx context.Context, documents []map[string]any, base, dataset string) ([]string, error) {
+	if strings.TrimSpace(dataset) == "" || strings.HasPrefix(base, "memory_") {
+		return nil, fmt.Errorf("document dataset scope is required")
+	}
+	return e.writeBulk(ctx, base, documents, dataset, "")
+}
+
+// RefreshChunks covers all touched shards, including those absent from the last
+// batch. An unallocated replica can be counted in total without being active.
+func (e *Engine) RefreshChunks(ctx context.Context, base string) error {
+	if base == "_all" || strings.HasPrefix(base, "memory_") {
+		return fmt.Errorf("an exact document index is required")
+	}
+	if err := validateIndex(base); err != nil {
+		return err
+	}
+	res, err := (&esapi.IndicesRefreshRequest{Index: []string{base}}).Do(ctx, e.client)
+	if err != nil {
+		return err
+	}
+	if res.IsError() {
+		res.Body.Close()
+		return fmt.Errorf("chunk refresh failed: HTTP %d", res.StatusCode)
+	}
+	var result struct {
+		Error  json.RawMessage `json:"error"`
+		Shards struct {
+			Total      int               `json:"total"`
+			Successful int               `json:"successful"`
+			Failed     *int              `json:"failed"`
+			Failures   []json.RawMessage `json:"failures"`
+		} `json:"_shards"`
+	}
+	if err := responseJSON(res, &result); err != nil {
+		return err
+	}
+	if len(result.Error) > 0 && string(result.Error) != "null" {
+		return fmt.Errorf("chunk refresh was rejected")
+	}
+	shards := result.Shards
+	if shards.Failed == nil || *shards.Failed != 0 || len(shards.Failures) != 0 || shards.Successful <= 0 || shards.Total < shards.Successful {
+		return fmt.Errorf("chunk refresh did not confirm all active shards")
+	}
+	return nil
+}
+
 // RestoreChunkHistory puts a deleted hit back under its original physical ID.
 // Older writers used a different physical ID for the same public chunk ID.
-func (e *elasticsearchEngine) RestoreChunkHistory(ctx context.Context, rows []map[string]any, base, dataset string) error {
+func (e *Engine) RestoreChunkHistory(ctx context.Context, rows []map[string]any, base, dataset string) error {
 	docs := make([]map[string]any, 0, len(rows))
 	identities := make(map[string]string, len(rows))
 	for _, row := range rows {
@@ -120,7 +168,7 @@ func (e *elasticsearchEngine) RestoreChunkHistory(ctx context.Context, rows []ma
 	return err
 }
 
-func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
+func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
 	if strings.HasPrefix(base, "memory_") {
 		return e.updateSingleMemoryMessage(ctx, base, dataset, condition, newValue)
 	}
@@ -131,9 +179,16 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 	if len(newValue) == 0 {
 		return fmt.Errorf("empty chunk update")
 	}
-	if doc, ok := condition["doc_id"].(string); ok && doc != "" && len(condition) == 1 && len(newValue) == 1 {
+	if doc, ok := condition["doc_id"].(string); ok && doc != "" && len(condition) == 1 {
 		if status, ok := newValue["available_int"].(int); ok {
-			return e.updateDocumentAvailability(ctx, base, query, status)
+			for field := range newValue {
+				switch field {
+				case "available_int", "docnm_kwd", "title_tks", "title_sm_tks":
+				default:
+					return fmt.Errorf("invalid availability update field %q", field)
+				}
+			}
+			return e.updateDocumentAvailability(ctx, base, sourceChunks(query), status, newValue)
 		}
 	}
 	// Rename a tag in one scoped update. Treating "add" as a normal field
@@ -201,7 +256,7 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 	}
 	return err
 }
-func (e *elasticsearchEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, base, dataset string) (int64, error) {
+func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interface{}, base, dataset string) (int64, error) {
 	query, err := scopeQuery(condition, dataset)
 	if err != nil {
 		return 0, err
@@ -213,8 +268,21 @@ func (e *elasticsearchEngine) DeleteChunks(ctx context.Context, condition map[st
 	return e.byQuery(ctx, base, query, nil, false)
 }
 
+// A document-level enable or repair must not turn derived rows into
+// retrievable source chunks. Plain chunks may store an explicit empty kind.
+func sourceChunks(query map[string]any) map[string]any {
+	return map[string]any{"bool": map[string]any{
+		"filter": []any{query},
+		"should": []any{
+			map[string]any{"term": map[string]any{"compile_kwd": ""}},
+			map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "compile_kwd"}}}}},
+		},
+		"minimum_should_match": 1,
+	}}
+}
+
 // DocumentChunkCount includes disabled rows so same-state retries repair drift.
-func (e *elasticsearchEngine) DocumentChunkCount(ctx context.Context, base, dataset, id string) (int64, error) {
+func (e *Engine) DocumentChunkCount(ctx context.Context, base, dataset, id string) (int64, error) {
 	exists, err := e.ChunkStoreExists(ctx, base, dataset)
 	if err != nil || !exists {
 		return 0, err
@@ -223,7 +291,7 @@ func (e *elasticsearchEngine) DocumentChunkCount(ctx context.Context, base, data
 	if err != nil {
 		return 0, err
 	}
-	page, err := e.searchPage(ctx, []string{base}, map[string]any{"query": query, "track_total_hits": true, "size": 0}, false)
+	page, err := e.searchPage(ctx, []string{base}, map[string]any{"query": sourceChunks(query), "track_total_hits": true, "size": 0}, false)
 	if err != nil {
 		return 0, err
 	}
@@ -232,7 +300,7 @@ func (e *elasticsearchEngine) DocumentChunkCount(ctx context.Context, base, data
 
 // A legacy parent may have no mom_id itself. Read every scoped relationship
 // before enabling any rows, keeping referenced parents hidden.
-func (e *elasticsearchEngine) updateDocumentAvailability(ctx context.Context, base string, query map[string]any, status int) error {
+func (e *Engine) updateDocumentAvailability(ctx context.Context, base string, query map[string]any, status int, fields map[string]any) error {
 	if status != 0 && status != 1 {
 		return fmt.Errorf("invalid availability")
 	}
@@ -263,7 +331,7 @@ func (e *elasticsearchEngine) updateDocumentAvailability(ctx context.Context, ba
 	if count == 0 || count != total {
 		return fmt.Errorf("incomplete document availability snapshot")
 	}
-	script := map[string]any{"lang": "painless", "source": "ctx._source.available_int = params.parents.containsKey(ctx._source.id) ? 0 : params.status", "params": map[string]any{"parents": parents, "status": status}}
+	script := map[string]any{"lang": "painless", "source": "ctx._source.putAll(params.fields); ctx._source.available_int = params.parents.containsKey(ctx._source.id) ? 0 : params.status", "params": map[string]any{"parents": parents, "status": status, "fields": fields}}
 	updated, err := e.byQuery(ctx, base, query, script, true)
 	if err == nil && updated != count {
 		return fmt.Errorf("incomplete document availability update")

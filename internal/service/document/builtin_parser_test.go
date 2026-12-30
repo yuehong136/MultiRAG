@@ -10,6 +10,7 @@ import (
 	"multirag/internal/ingestion/component/chunker"
 	coresvc "multirag/internal/service"
 	"multirag/internal/testsupport/ingestiondb"
+	"multirag/internal/tokenizer"
 )
 
 func TestBuiltinParserContract(t *testing.T) {
@@ -70,10 +71,10 @@ func TestBuiltinDocumentDSLDoesNotLeakOverrides(t *testing.T) {
 }
 
 func TestBuiltinParserContractRejectsConflictsAndHonorsMedia(t *testing.T) {
-	basic, other, flow := "naive", "book", "flow"
-	for _, ext := range []map[string]any{{"chunk_method": basic, "parser_id": other}, {"parser_id": "unknown"}, {"chunk_method": nil}} {
-		if _, err := coresvc.NormalizeDatasetUpdateExt(coresvc.UpdateDatasetRequest{ParserID: &basic, Ext: ext}); err == nil {
-			t.Fatalf("accepted %v", ext)
+	basic, flow := "naive", "flow"
+	for _, selection := range []coresvc.UpdateDatasetRequest{{ParserID: new("unknown")}, {ParserID: new("tag")}} {
+		if _, _, err := coresvc.DatasetUpdateParserID(selection); err == nil {
+			t.Fatal("unknown parser")
 		}
 	}
 	if _, _, err := coresvc.SelectDatasetParser(nil, &basic, &flow); err == nil {
@@ -177,7 +178,7 @@ func TestBuiltinDocumentChildDelimiters(t *testing.T) {
 		config entity.JSONMap
 		parts  []string
 	}{
-		{entity.JSONMap{"enable_children": true, "children_delimiter": "。*`@@`"}, []string{"第一条。", "第二条*", "第三条@@", "第四条."}},
+		{entity.JSONMap{"enable_children": true, "children_delimiter": "。*`@@`"}, []string{"第一条。", "第二条*", "第三条", "第四条."}},
 		{entity.JSONMap{"parent_child": map[string]any{"use_parent_child": true, "children_delimiter": "。"}}, []string{"第一条。", "第二条*第三条@@第四条."}},
 		{entity.JSONMap{"enable_children": false, "children_delimiter": "。"}, []string{text}},
 		{entity.JSONMap{node: map[string]any{"children_delimiters": []any{"@@"}}}, []string{"第一条。第二条*第三条@@", "第四条."}},
@@ -234,14 +235,50 @@ func TestBuiltinDocumentChildNewlineAndTemplateIsolation(t *testing.T) {
 					t.Fatal(err)
 				}
 				rows := out["chunks"].([]map[string]any)
-				if enabled {
+				if enabled && delimiter == "\n" {
 					if len(rows) != 2 || strings.TrimSpace(rows[0]["text"].(string)) != "第一条" || rows[1]["text"] != "第二条" || rows[0]["mom"] != text || rows[1]["mom"] != text {
 						t.Fatal(rows)
 					}
-				} else if len(rows) != 1 || rows[0]["text"] != text || rows[0]["mom"] != nil {
+				} else if len(rows) != 1 || rows[0]["text"] != text || (!enabled && rows[0]["mom"] != nil) || (enabled && rows[0]["mom"] != text) {
 					t.Fatal(rows)
 				}
 			}
 		})
+	}
+}
+
+func TestBuiltinDocumentPrimaryDelimiterAndTokenBudget(t *testing.T) {
+	const node = "TokenChunker:SixApplesFall"
+	for _, delimiter := range []string{"\r\n。", "`END`"} {
+		dsl, err := BuiltinDocumentDSL(&entity.Document{ParserID: "naive", ParserConfig: entity.JSONMap{"delimiter": delimiter, "chunk_token_num": 9}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := dsl["components"].(map[string]any)[node].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+		c, err := chunker.NewTokenChunker(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left := strings.Repeat("text 中", 12)
+		body := left + "ENDtail"
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "input.txt", "output_format": "text", "text": body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := out["chunks"].([]map[string]any)
+		if delimiter == "`END`" {
+			if len(rows) != 2 || rows[0]["text"] != left || rows[1]["text"] != "tail" {
+				t.Fatalf("explicit records: %v", rows)
+			}
+		} else {
+			if len(rows) < 3 {
+				t.Fatalf("missing hard limit: %v", rows)
+			}
+			for _, row := range rows {
+				if tokenizer.NumTokensFromString(row["text"].(string)) > 9 {
+					t.Errorf("over budget: %v", row)
+				}
+			}
+		}
 	}
 }

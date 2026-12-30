@@ -323,9 +323,18 @@ func (dao *UserCanvasDAO) ListTags(ctx context.Context, db *gorm.DB, userID, cat
 	return counts, nil
 }
 
-// UpdateFields applies the validated patch inside the transaction holding the owner and canvas locks.
-func (dao *UserCanvasDAO) UpdateFields(ctx context.Context, tx *gorm.DB, userID, canvasID string, fields map[string]any) (int64, error) {
-	tx = tx.WithContext(ctx)
-	result := tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", canvasID, userID).Updates(fields)
-	return result.RowsAffected, result.Error
+// UpdateFields returns this write's timestamp before the owner lock is
+// released. A subsequent lookup could observe another editor's save.
+func (dao *UserCanvasDAO) UpdateFields(ctx context.Context, tx *gorm.DB, userID, canvasID string, fields map[string]any) (*int64, error) {
+	var saved entity.UserCanvas
+	result := tx.WithContext(ctx).Model(&saved).
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "update_time"}}}).
+		Where("id = ? AND user_id = ?", canvasID, userID).Updates(fields)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return saved.UpdateTime, nil
 }

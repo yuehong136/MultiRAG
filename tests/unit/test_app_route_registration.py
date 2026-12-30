@@ -31,7 +31,7 @@ def test_api_named_checkout_keeps_canonical_module_name(tmp_path: Path, monkeypa
     ("method", "path", "module"),
     [
         ("POST", "/api/v1/chats/{chat_id}/completions", "bot"),
-        ("POST", "/api/v1/searchbots/retrieval_test", "bot"),
+        ("POST", "/api/v1/searchbots/retrieval", "bot"),
         ("POST", "/api/v1/dify/retrieval", "dify_retrieval"),
         ("GET", "/api/v1/dify/retrieval/health", "dify_retrieval"),
         ("POST", "/api/v1/retrieval", "chunk"),
@@ -52,3 +52,12 @@ def test_migrated_routes_have_one_rest_owner(client: object, method: str, path: 
         for ctx in iter_route_contexts(client.app.routes)
         if hasattr(ctx.original_route, "endpoint")
     )
+
+
+@pytest.mark.parametrize("suffix", ["retrieval_test", "retrieval-test"])
+def test_searchbots_retired_retrieval_routes_are_absent(client: object, suffix: str) -> None:
+    from fastapi.routing import iter_route_contexts
+
+    path = f"/api/v1/searchbots/{suffix}"
+    assert all(ctx.path != path for ctx in iter_route_contexts(client.app.routes))
+    assert client.post(path, json={"question": "query", "kb_id": "dataset"}).status_code == 404

@@ -37,6 +37,7 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/ingestion/knowledge_compile"
 	"multirag/internal/ingestion/pipeline"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
@@ -48,6 +49,7 @@ type UpdateDatasetDocumentRequest struct {
 	Name         *string        `json:"name"`
 	ParseType    *int           `json:"parse_type"`
 	ParserID     *string        `json:"parser_id"`
+	ChunkMethod  *string        `json:"chunk_method"`
 	ChunkCount   *int64         `json:"chunk_count"`
 	TokenCount   *int64         `json:"token_count"`
 	PipelineID   *string        `json:"pipeline_id"`
@@ -93,18 +95,22 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, tx 
 		return common.CodeDataError, errors.New("Invalid request payload")
 	}
 	if present["chunk_count"] && req.ChunkCount != nil && *req.ChunkCount != doc.ChunkNum {
-		return common.CodeDataError, errors.New("Can't change `chunk_count`.")
+		return common.CodeDataError, errors.New("can't change `chunk_count`")
 	}
 	if present["token_count"] && req.TokenCount != nil && *req.TokenCount != doc.TokenNum {
-		return common.CodeDataError, errors.New("Can't change `token_count`.")
+		return common.CodeDataError, errors.New("can't change `token_count`")
 	}
 	if present["progress"] && req.Progress != nil && *req.Progress > 1 {
-		return common.CodeDataError, fmt.Errorf("Field: <progress> - Message: <Input should be less than or equal to 1> - Value: <%v>", *req.Progress)
+		value := strconv.FormatFloat(*req.Progress, 'g', -1, 64)
+		if !strings.ContainsAny(value, ".e") {
+			value += ".0"
+		}
+		return common.CodeDataError, fmt.Errorf("Field: <progress> - Message: <Input should be less than or equal to 1> - Value: <%s>", value)
 	}
 	// Match math.isclose with relative tolerance only. An explicit zero
 	// cannot replace even a very small nonzero progress value.
 	if present["progress"] && req.Progress != nil && math.Abs(*req.Progress-doc.Progress) > 1e-9*math.Max(math.Abs(*req.Progress), math.Abs(doc.Progress)) {
-		return common.CodeDataError, errors.New("Can't change `progress`.")
+		return common.CodeDataError, errors.New("can't change `progress`")
 	}
 
 	if present["enabled"] {
@@ -114,7 +120,15 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, tx 
 	}
 
 	if present["chunk_method"] {
-		return common.CodeDataError, errors.New("Use parser_id for builtin parsers")
+		if present["parse_type"] || present["parser_id"] || present["pipeline_id"] {
+			return common.CodeDataError, errors.New("chunk_method cannot be combined with another parser selection")
+		}
+		if req.ChunkMethod == nil || strings.TrimSpace(*req.ChunkMethod) == "" {
+			return common.CodeDataError, errors.New("chunk_method is required for a builtin parser")
+		}
+		// The public shortcut uses the same registry, file-family checks and
+		// reset path as an explicit builtin selection.
+		req.ParseType, req.ParserID = new(1), req.ChunkMethod
 	}
 	if req.ParseType == nil && (present["parse_type"] || present["parser_id"] || present["pipeline_id"]) {
 		return common.CodeDataError, errors.New("parse_type is required when selecting a parser")
@@ -156,9 +170,12 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, tx 
 			return common.CodeDataError, fmt.Errorf("This document requires the %s builtin parser", required)
 		}
 	}
-	if present["name"] && req.Name != nil {
-		if err := s.validateDocumentName(ctx, tx, doc, *req.Name); err != nil {
-			return common.CodeDataError, err
+	if present["name"] {
+		if req.Name == nil {
+			return common.CodeDataError, errors.New("Field: <name> - Message: <Input should be a valid string> - Value: <None>")
+		}
+		if code, err := s.validateDocumentName(ctx, tx, doc, *req.Name); err != nil {
+			return code, err
 		}
 	}
 
@@ -171,12 +188,12 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, tx 
 	return common.CodeSuccess, nil
 }
 
-func (s *DocumentService) validateDocumentName(ctx context.Context, tx *gorm.DB, doc *entity.Document, newName string) error {
+func (s *DocumentService) validateDocumentName(ctx context.Context, tx *gorm.DB, doc *entity.Document, newName string) (common.ErrorCode, error) {
 	if strings.TrimSpace(newName) == "" {
-		return errors.New("File name can't be empty.")
+		return common.CodeDataError, errors.New("File name can't be empty.")
 	}
-	if len([]byte(newName)) > 255 {
-		return errors.New("File name must be 255 bytes or less.")
+	if len(newName) > 255 {
+		return common.CodeArgumentError, errors.New("File name must be 255 bytes or less.")
 	}
 
 	oldName := ""
@@ -185,20 +202,20 @@ func (s *DocumentService) validateDocumentName(ctx context.Context, tx *gorm.DB,
 	}
 
 	if strings.ToLower(filepath.Ext(newName)) != strings.ToLower(filepath.Ext(oldName)) {
-		return errors.New("The extension of file can't be changed")
+		return common.CodeArgumentError, errors.New("the extension of file can't be changed")
 	}
 
 	docs, err := s.documentDAO.GetByNameAndKBID(ctx, tx, newName, doc.KbID)
 	if err != nil {
-		return err
+		return common.CodeServerError, err
 	}
 	for _, d := range docs {
 		if d.ID != doc.ID && d.Name != nil && *d.Name == newName {
-			return errors.New("Duplicated document name in the same dataset.")
+			return common.CodeDataError, errDuplicateDocumentName
 		}
 	}
 
-	return nil
+	return common.CodeSuccess, nil
 }
 
 func validateMetaFields(meta map[string]any) error {
@@ -208,19 +225,19 @@ func validateMetaFields(meta map[string]any) error {
 
 	for _, v := range meta {
 		switch typed := v.(type) {
-		case string, json.Number, float64, int, int64, float32:
+		case string, bool, json.Number, float64, int, int64, float32:
 			continue
 		case []any:
 			for _, item := range typed {
 				switch item.(type) {
-				case string, json.Number, float64, int, int64, float32:
+				case string, bool, json.Number, float64, int, int64, float32:
 					continue
 				default:
-					return fmt.Errorf("The type is not supported in list: %v", typed)
+					return errors.New("Field: <meta_fields> - Message: <Expected a list of JSON scalars>")
 				}
 			}
 		default:
-			return fmt.Errorf("The type is not supported: %v", v)
+			return errors.New("Field: <meta_fields> - Message: <Expected JSON scalars or lists of scalars>")
 		}
 	}
 
@@ -293,7 +310,13 @@ func (s *DocumentService) toUpdateDatasetDocumentResponse(doc *entity.Document, 
 // UpdateDatasetDocument locks the owning dataset before checking names and
 // composes every SQL change against the same, locked document version.
 func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, datasetID, documentID string, req *UpdateDatasetDocumentRequest, present map[string]bool) (*UpdateDatasetDocumentResponse, common.ErrorCode, error) {
+	if req == nil {
+		return nil, common.CodeDataError, errors.New("Invalid request payload")
+	}
+	selection := *req
+	req = &selection
 	var response *UpdateDatasetDocumentResponse
+	var event *knowledgecompile.Event
 	code := common.CodeServerError
 	if err := ctx.Err(); err != nil {
 		return nil, code, err
@@ -396,7 +419,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 				updates["parser_config"] = common.DeepMergeMaps(doc.ParserConfig, config)
 			}
 		}
-		statusChanged := present["enabled"] && req.Enabled != nil && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
+		syncStatus := present["enabled"] && req.Enabled != nil
+		statusChanged := syncStatus && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
 		if statusChanged {
 			updates["status"] = strconv.Itoa(*req.Enabled)
 		}
@@ -423,14 +447,22 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if reset {
+			event, err = knowledgecompile.Withdraw(tx, kb.TenantID, kb.ID, []string{doc.ID})
+		} else if statusChanged {
+			event, err = knowledgecompile.RefreshDocument(tx, kb.TenantID, kb.ID, doc.ID)
+		}
+		if err != nil {
+			return err
+		}
 		meta := oldMeta
 		if present["meta_fields"] {
-			if err = s.replaceDocumentMetadata(owned, &kb, doc.ID, req.MetaFields); err == nil {
+			if err = s.replaceDocumentMetadata(owned, &kb, doc.ID, common.SplitCombinedMetadataValues(req.MetaFields)); err == nil {
 				meta, err = s.readPatchMetadata(owned, &kb, doc.ID)
 			}
 		}
-		if err == nil && (reset || renamed || statusChanged) {
-			err = s.updateDatasetDocumentChunks(owned, tx, &kb, doc, req, reset, renamed, statusChanged)
+		if err == nil && (reset || renamed || syncStatus) {
+			err = s.updateDatasetDocumentChunks(owned, tx, &kb, doc, req, reset, renamed, syncStatus)
 		}
 		if err != nil {
 			if present["meta_fields"] {
@@ -449,6 +481,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		}
 		return nil, code, err
 	}
+	knowledgecompile.Notify(owned, event)
 	return response, common.CodeSuccess, nil
 }
 
@@ -486,16 +519,16 @@ func (s *DocumentService) patchDocumentMetadata(ctx context.Context, kb *entity.
 			changed[key] = value
 		}
 	}
-	if len(removed) > 0 {
-		sort.Strings(removed)
-		if err := s.docEngine.DeleteMetadataKeys(ctx, id, kb.ID, removed, kb.TenantID); err != nil {
+	if len(changed) == 0 && len(removed) == 0 {
+		return nil
+	}
+	sort.Strings(removed)
+	if len(changed) > 0 {
+		if err := coresvc.NewMetadataService(s.docEngine).EnsureMetadataStore(ctx, kb.TenantID); err != nil {
 			return err
 		}
 	}
-	if len(changed) == 0 {
-		return nil
-	}
-	return s.docEngine.UpdateMetadata(ctx, id, kb.ID, changed, kb.TenantID)
+	return s.docEngine.PatchMetadata(ctx, id, kb.ID, changed, removed, kb.TenantID)
 }
 
 func (s *DocumentService) replaceDocumentMetadata(ctx context.Context, kb *entity.Knowledgebase, docID string, meta map[string]any) error {
@@ -507,14 +540,13 @@ func (s *DocumentService) replaceDocumentMetadata(ctx context.Context, kb *entit
 		_, err = s.docEngine.DeleteMetadata(ctx, map[string]any{"id": docID, "kb_id": kb.ID}, kb.TenantID)
 		return err
 	}
-	failures, err := s.docEngine.InsertMetadata(ctx, []map[string]any{{"id": docID, "kb_id": kb.ID, "meta_fields": meta}}, kb.TenantID)
-	if err != nil {
+	if _, err := coresvc.DecodeDocumentMetadata(meta); err != nil {
 		return err
 	}
-	if len(failures) > 0 {
-		return errors.New("Document metadata replacement failed.")
+	if err := coresvc.NewMetadataService(s.docEngine).EnsureMetadataStore(ctx, kb.TenantID); err != nil {
+		return err
 	}
-	return nil
+	return s.docEngine.UpdateMetadata(ctx, docID, kb.ID, meta, kb.TenantID)
 }
 
 func (s *DocumentService) updateDocumentNameOnly(tx *gorm.DB, doc *entity.Document, tenantID, newName string) error {
@@ -535,6 +567,9 @@ var errDocumentPipelineConfig = errors.New("Invalid document pipeline parameters
 // Only a different, nonempty canvas can inherit stale per-node overrides.
 // The old canvas might have been deleted. Inspect only the authorized target.
 func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, req *UpdateDatasetDocumentRequest) (entity.JSONMap, error) {
+	if err := common.ValidateParserRaptor(req.ParserConfig); err != nil {
+		return nil, errDocumentPipelineConfig
+	}
 	if req.ParseType != nil && *req.ParseType == 1 {
 		return nil, nil
 	}
@@ -822,12 +857,11 @@ func (s *DocumentService) deleteChunkImages(ctx context.Context, tx *gorm.DB, cl
 	if err != nil {
 		return err
 	}
-	remover, ok := cleanup.objects.(ContextRemover)
-	if len(available) > 0 && !ok {
+	if len(available) > 0 && cleanup.objects == nil {
 		return errors.New("Chunk image storage unavailable.")
 	}
 	for _, obj := range available {
-		err := remover.RemoveContext(ctx, obj.bucket, obj.key, kb.TenantID)
+		err := cleanup.objects.Remove(ctx, obj.bucket, obj.key, kb.TenantID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrBucketNotFound) {
 			return err
 		}

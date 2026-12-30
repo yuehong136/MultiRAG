@@ -17,6 +17,38 @@ type UserCanvasVersionDAO struct{}
 
 func NewUserCanvasVersionDAO() *UserCanvasVersionDAO { return &UserCanvasVersionDAO{} }
 
+// GetLatestReleased reads only the last publication timestamp, without the DSL.
+func (d *UserCanvasVersionDAO) GetLatestReleased(ctx context.Context, db *gorm.DB, canvasID string) (*int64, error) {
+	var result struct{ LastPublishTime *int64 }
+	err := db.WithContext(ctx).Model(&entity.UserCanvasVersion{}).
+		Select("MAX(update_time) AS last_publish_time").
+		Where("user_canvas_id = ? AND release = ?", canvasID, true).Scan(&result).Error
+	return result.LastPublishTime, err
+}
+
+// GetLatestReleaseTimes returns the creation time of each canvas's latest
+// released version. A draft can be promoted long after it was first saved.
+func (d *UserCanvasVersionDAO) GetLatestReleaseTimes(ctx context.Context, db *gorm.DB, canvasIDs []string) (map[string]int64, error) {
+	times := make(map[string]int64, len(canvasIDs))
+	if len(canvasIDs) == 0 {
+		return times, nil
+	}
+	var rows []struct {
+		UserCanvasID string
+		ReleaseTime  int64
+	}
+	if err := db.WithContext(ctx).Model(&entity.UserCanvasVersion{}).
+		Select("user_canvas_id, MAX(create_time) AS release_time").
+		Where("user_canvas_id IN ? AND release = ? AND create_time IS NOT NULL", canvasIDs, true).
+		Group("user_canvas_id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		times[row.UserCanvasID] = row.ReleaseTime
+	}
+	return times, nil
+}
+
 // AgentVersionSummary retains the published flag and description used by current consumers.
 type AgentVersionSummary struct {
 	ID           string  `json:"id"`
@@ -31,7 +63,7 @@ func (d *UserCanvasVersionDAO) ListByCanvasID(ctx context.Context, db *gorm.DB, 
 	rows := []*AgentVersionSummary{}
 	err := db.WithContext(ctx).Model(&entity.UserCanvasVersion{}).
 		Select("id,user_canvas_id,title,description,release,create_time,update_time,create_date,update_date").
-		Where("user_canvas_id = ?", canvasID).Order("update_time DESC").Order("id DESC").Find(&rows).Error
+		Where("user_canvas_id = ?", canvasID).Order("create_time DESC").Order("id DESC").Find(&rows).Error
 	return rows, err
 }
 
@@ -99,6 +131,7 @@ type SaveOrReplaceLatestVersionOptions struct {
 	Title, Description  *string
 	DSL                 entity.JSONMap
 	Release             bool
+	ReusePublished      bool // Identical PUT retries must not create another publication.
 	KeepUnpublished     int
 	SameDSL             func(entity.JSONMap) (bool, error)
 }
@@ -117,7 +150,7 @@ func (d *UserCanvasVersionDAO) SaveOrReplaceLatestTx(ctx context.Context, tx *go
 		return nil, err
 	}
 	replace := false
-	if err == nil && !latest.Release && len(latest.DSL) > 0 {
+	if err == nil && (!latest.Release || (opts.Release && opts.ReusePublished)) && len(latest.DSL) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(latest.DSL))
 		dec.UseNumber()
 		var stored entity.JSONMap
@@ -132,6 +165,10 @@ func (d *UserCanvasVersionDAO) SaveOrReplaceLatestTx(ctx context.Context, tx *go
 		} else {
 			replace = reflect.DeepEqual(stored, opts.DSL)
 		}
+	}
+	if replace && latest.Release {
+		latest.UserCanvasVersion.DSL = opts.DSL
+		return &latest.UserCanvasVersion, nil
 	}
 	// PostgreSQL can commit several serialized updates in the same millisecond.
 	now := time.Now()

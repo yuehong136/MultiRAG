@@ -111,6 +111,77 @@ main -t
     ]
 
 
+@pytest.mark.parametrize(
+    ("mode", "tags"),
+    [
+        ("--test-integration", "custom,integration"),
+        ("--test-manual", "custom,manual"),
+        ("--test-e2e", "custom,e2e,pdf_native"),
+        ("--test-all", "custom,integration,e2e,pdf_native"),
+    ],
+)
+@pytest.mark.parametrize("separator", ["", "--"])
+def test_go_test_tiers_preserve_flags_and_exit_code(tmp_path: Path, mode: str, tags: str, separator: str) -> None:
+    build = Path(__file__).resolve().parents[2] / "build.sh"
+    command = f"""
+source {shlex.quote(str(build))}
+setup_pdf_static() {{ echo "pdf-setup"; }}
+go() {{
+    printf '<%s>' "$CGO_ENABLED" "$GOPROXY" "$@"
+    return 7
+}}
+main {mode} {separator} -run 'Example/with spaces' -race ./internal/storage
+"""
+    env = {**os.environ, "CI": "", "MULTIRAG_GO_BUILD_TAGS": "custom", "GOPROXY": "off", "CGO_ENABLED": "0"}
+    result = subprocess.run(["bash", "-c", command], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 7
+    assert result.stdout.endswith(f"<1><off><test><-count=1><-tags><{tags}><-run><Example/with spaces><-race><./internal/storage>")
+    assert ("pdf-setup" in result.stdout) == ("pdf_native" in tags)
+
+
+def test_go_all_discovers_server_and_every_tree_without_manual_or_duplicate_native_tags(tmp_path: Path) -> None:
+    build = Path(__file__).resolve().parents[2] / "build.sh"
+    command = f"""
+source {shlex.quote(str(build))}
+setup_pdf_static() {{ echo "pdf-setup"; }}
+go() {{ echo "args=$*"; }}
+main --test-all
+"""
+    env = {**os.environ, "CI": "true", "MULTIRAG_GO_BUILD_TAGS": "pdf_native"}
+    result = subprocess.run(["bash", "-c", command], env=env, cwd=tmp_path, capture_output=True, text=True, check=True, timeout=5)
+    assert result.stdout.count("pdf-setup") == 1
+    assert [line for line in result.stdout.splitlines() if line.startswith("args=")] == [
+        "args=test -count=1 -tags pdf_native,integration,e2e ./cmd/multirag_server.go ./cmd/multirag_server_test.go ./cmd/server_shutdown_test.go",
+        "args=test -count=1 -tags pdf_native,integration,e2e ./internal/... ./tools/... ./tests/...",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flags", "tags", "ci"),
+    [
+        ("--test-manual", "", "true"),
+        ("--test", "manual", "true"),
+        ("--test -- -tags manual", "", "true"),
+        ("--test-all", "pdf_native manual", ""),
+        ("--test-all -- -tags manual", "", ""),
+        ("--test-integration -tags=manual", "", ""),
+        ("--test-e2e --tags=integration", "", ""),
+    ],
+)
+def test_go_test_tiers_reject_conflicting_tags_and_manual_ci(tmp_path: Path, flags: str, tags: str, ci: str) -> None:
+    build = Path(__file__).resolve().parents[2] / "build.sh"
+    command = f"""
+source {shlex.quote(str(build))}
+go() {{ echo "unexpected-go"; }}
+main {flags}
+"""
+    env = {**os.environ, "CI": ci, "MULTIRAG_GO_BUILD_TAGS": tags}
+    result = subprocess.run(["bash", "-c", command], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 2
+    assert "unexpected-go" not in result.stdout
+    assert "Manual tests are local only" in result.stderr or "MULTIRAG_GO_BUILD_TAGS" in result.stderr
+
+
 def test_combined_native_tags_prefer_static_archives(tmp_path: Path) -> None:
     build = Path(__file__).resolve().parents[2] / "build.sh"
     for name in ["include/office_oxide_c/office_oxide.h", "lib/liboffice_oxide.a", "lib/liboffice_oxide.so", "lib/libpdfium.a", "lib/libc++.a", "lib/libc++abi.a"]:

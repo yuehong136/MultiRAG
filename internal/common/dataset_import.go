@@ -37,6 +37,11 @@ func DecodeDatasetImport(reader io.Reader, metadata bool) (DatasetImport, error)
 		kb, _ := row["kb_id"].(string)
 		id, _ := row["id"].(string)
 		document, _ := row["doc_id"].(string)
+		if metadata {
+			if fields, ok := row["meta_fields"].(map[string]any); !ok || fields == nil {
+				return DatasetImport{}, errors.New("metadata must be an object")
+			}
+		}
 		pair := [2]string{kb, id}
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(kb) == "" || seen[pair] || !metadata && (kb != doc.KnowledgebaseID || strings.TrimSpace(document) == "") {
 			return DatasetImport{}, errors.New("missing or conflicting row identity")

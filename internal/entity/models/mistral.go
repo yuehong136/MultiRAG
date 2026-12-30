@@ -16,6 +16,7 @@ type MistralModel struct{ *openAIChatDriver }
 
 func NewMistralModel(urls map[string]string, suffix URLSuffix) *MistralModel {
 	d := newOpenAIChatDriver(urls, suffix, "mistral", hostedChatBody)
+	d.parser = OpenAIParserConfig
 	d.parseContent = mistralContent
 	d.waitForStreamEOF = true
 	return &MistralModel{d}

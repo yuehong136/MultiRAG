@@ -24,7 +24,8 @@
       },
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 393216
     },
     {
       "name": "deepseek-v4-pro",
@@ -38,7 +39,8 @@
       },
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 393216
     }
   ]
 }

@@ -16,7 +16,13 @@
 
 package types
 
-import "strconv"
+import (
+	"errors"
+	"strconv"
+)
+
+// ErrIndexNotFound distinguishes an absent store from a failed operation.
+var ErrIndexNotFound = errors.New("index does not exist")
 
 // SearchRequest unified search request for all engines
 type SearchRequest struct {

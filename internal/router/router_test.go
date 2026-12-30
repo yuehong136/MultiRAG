@@ -3,6 +3,7 @@
 package router
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 
 	"context"
@@ -77,7 +78,7 @@ func newDatasetHTTPTest(t *testing.T, stores ...engine.DocEngine) *datasetHTTPTe
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reader.Close() })
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	state := local.GetAdminStatus()
@@ -183,7 +184,7 @@ func initDatasetQueue(t *testing.T) *redisengine.Client {
 	if err != nil {
 		t.Fatal("isolated dataset Redis database required")
 	}
-	if err := redisengine.Init(&server.RedisConfig{Host: "127.0.0.1", Port: port, DB: db}); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: "127.0.0.1", Port: port, DB: db}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { redisengine.Close() })
@@ -259,7 +260,7 @@ type parseSources struct {
 	objects map[string][]byte
 }
 
-func (s parseSources) Get(bucket, key string, _ ...string) ([]byte, error) {
+func (s parseSources) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
 	blob, ok := s.objects[bucket+"/"+key]
 	if !ok {
 		return nil, storage.ErrNotFound
@@ -440,10 +441,10 @@ func newDatasetESFixture(t *testing.T) *datasetESFixture {
 	if err := os.WriteFile(conf, []byte("doc_engine:\n  type: elasticsearch\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(conf); err != nil {
+	if err := server.Init(conf); err != nil {
 		t.Fatal(err)
 	}
-	store, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: endpoint})
+	store, err := elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: endpoint})
 	if err != nil {
 		t.Fatal(err)
 	}

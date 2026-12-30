@@ -11,6 +11,7 @@ package mindmap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -38,18 +39,10 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 
 	// One LLM task per token-budget batch (mirrors __call__'s task fan-out).
 	batches := packSections(sections, deps.Tokenizer)
-	results := make([]omap, len(batches))
-	// One LLM task per token-budget batch (mirrors __call__'s task fan-out).
-	n := param.MaxWorkers
-	if n <= 0 {
-		n = 1
-	}
-	wp := utility.NewWorkerPool[func() error, struct{}](n, n,
-		func(_ context.Context, fn func() error) (struct{}, error) { return struct{}{}, fn() })
-	var futs []utility.WorkerPoolFuture[func() error, struct{}]
+	results := make([]utility.OMap, len(batches))
+	jobs := make([]func() error, len(batches))
 	for i, text := range batches {
-		i, text := i, text
-		f, err := wp.Submit(ctx, func() error {
+		jobs[i] = func() error {
 			resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 				LLMID:        llmID,
 				SystemPrompt: renderPrompt(text),
@@ -58,38 +51,32 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 			if err != nil {
 				return err
 			}
-			results[i] = todict(dictify(StripFences(resp.Content)))
+			results[i] = utility.Todict(utility.Dictify(utility.StripFences(resp.Content)))
 			return nil
-		})
-		if err != nil {
-			wp.StopWait()
-			return common.Outputs{}, err
 		}
-		futs = append(futs, f)
 	}
-	wp.StopWait()
-	for _, f := range futs {
-		res, err := f.Wait(ctx)
-		if err != nil {
-			return common.Outputs{}, err
+	if err := common.SubmitCompilerJobs(ctx, jobs); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return common.Outputs{}, cause
 		}
-		if res.Err != nil {
-			return common.Outputs{}, res.Err
-		}
+		return common.Outputs{}, err
 	}
 
 	// Merge batch dicts in batch order (mirrors reduce(self._merge, res)) and
 	// shape the final tree. Python returns a bare root when nothing parsed.
-	var merged omap
+	var merged utility.OMap
 	if len(results) > 0 {
 		merged = results[0]
 		for _, r := range results[1:] {
-			merged = mergeDicts(merged, r)
+			merged = utility.MergeDicts(merged, r)
 		}
 	}
-	root := shapeTree(merged)
+	root := utility.ShapeTree(merged)
 
-	products := treeToProducts(tenantID, docID, root)
+	products, err := treeToProducts(tenantID, docID, root)
+	if err != nil {
+		return common.Outputs{}, err
+	}
 
 	// Batched embedding of each node's content for downstream vector search.
 	if len(products) > 0 && deps.Embed != nil {
@@ -106,24 +93,13 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		}
 	}
 
-	// Stream the tree nodes through a ProductSink so the flush policy caps peak
-	// memory instead of holding the full node set.
-	sink := common.NewProductSink(ctx, param.Guardrails, inputs.Sink)
-	for _, p := range products {
-		if err := sink.Add(p); err != nil {
-			return common.Outputs{}, err
-		}
-	}
+	// Buffer every tree node in one slice; the component merges them into the
+	// upstream chunk stream (matching Python, which appends compiled units onto
+	// the chunk list).
 	out := common.Outputs{
-		Products:    sink.Products(),
-		VectorBytes: sink.Bytes(),
-		Items:       sink.TotalItems(),
-		Flushed:     sink.Flushed(),
+		Products: products,
 	}
 
-	if err := out.EnforceGuardrails(param.Guardrails, inputs.Sink, ctx); err != nil {
-		return common.Outputs{}, err
-	}
 	return out, nil
 }
 
@@ -131,7 +107,11 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 // becomes a "root" product whose content is the serialized {"id","children"}
 // tree (Python's MindMapResult.output shape); each inner node becomes a
 // "node" product linked via parent_id.
-func treeToProducts(tenantID, docID string, root *Node) []common.Product {
+func treeToProducts(tenantID, docID string, root *utility.Node) ([]common.Product, error) {
+	content, err := serializeNode(root)
+	if err != nil {
+		return nil, err
+	}
 	var out []common.Product
 	rootID := common.StableRowID(tenantID, docID, string(common.VariantMindmap), "root")
 	out = append(out, common.Product{
@@ -139,7 +119,7 @@ func treeToProducts(tenantID, docID string, root *Node) []common.Product {
 		DocID:    docID,
 		TenantID: tenantID,
 		Variant:  common.VariantMindmap,
-		Content:  serializeNode(root),
+		Content:  content,
 		Meta: map[string]any{
 			"kind":  "root",
 			"level": 0,
@@ -148,7 +128,7 @@ func treeToProducts(tenantID, docID string, root *Node) []common.Product {
 	})
 
 	type pending struct {
-		node     *Node
+		node     *utility.Node
 		parentID string
 		level    int
 	}
@@ -188,45 +168,28 @@ func treeToProducts(tenantID, docID string, root *Node) []common.Product {
 			queue = append(queue, pending{child, id, level})
 		}
 	}
-	return out
+	return out, nil
 }
 
-// serializeNode renders the tree in Python's MindMapResult.output shape:
-// {"id": ..., "children": [...]}.
-func serializeNode(node *Node) string {
-	var b strings.Builder
-	b.WriteString(`{"id":`)
-	b.WriteString(quoteJSON(node.ID))
-	b.WriteString(`,"children":[`)
-	for i, c := range node.Children {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		b.WriteString(serializeNode(c))
-	}
-	b.WriteString("]}")
-	return b.String()
+type jsonNode struct {
+	ID       string     `json:"id"`
+	Children []jsonNode `json:"children"`
 }
 
-func quoteJSON(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString("\\\"")
-		case '\\':
-			b.WriteString("\\\\")
-		case '\n':
-			b.WriteString("\\n")
-		case '\t':
-			b.WriteString("\\t")
-		default:
-			b.WriteRune(r)
-		}
+func toJSONNode(node *utility.Node) jsonNode {
+	result := jsonNode{ID: node.ID, Children: make([]jsonNode, len(node.Children))}
+	for i, child := range node.Children {
+		result.Children[i] = toJSONNode(child)
 	}
-	b.WriteByte('"')
-	return b.String()
+	return result
+}
+
+func serializeNode(node *utility.Node) (string, error) {
+	data, err := json.Marshal(toJSONNode(node))
+	if err != nil {
+		return "", fmt.Errorf("serialize mind map: %w", err)
+	}
+	return string(data), nil
 }
 
 func chunkTexts(chunks []common.Chunk) []string {

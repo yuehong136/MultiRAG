@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"multirag/internal/tokenizer"
 )
 
 func TestSiliconFlowEmbeddingsHTTP(t *testing.T) { testHostedEmbeddingsHTTP(t, "SiliconFlow") }
@@ -175,5 +178,57 @@ func TestSiliconFlowEmbeddingLaterBatchCancellation(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("later batch ignored cancellation")
+	}
+}
+
+func TestSiliconFlowEmbeddingTokenLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		maxTokens, want int
+	}{
+		{"BAAI/bge-large-zh-v1.5", 0, 256}, {"BAAI/bge-large-en-v1.5", 0, 256}, {"BAAI/bge-m3", 0, 4096}, {"Pro/BAAI/bge-m3", 0, 4096}, {"other/bge-m3", 0, 4100}, {"BAAI/bge-m3", 100, 95},
+	} {
+		t.Run(tc.name+"/max-"+strconv.Itoa(tc.maxTokens), func(t *testing.T) {
+			raw := strings.Repeat(" token", 4100)
+			multilingual := strings.Repeat("多语言输入🚀🙂", 1600)
+			inputs := []string{raw, multilingual, "  "}
+			original := append([]string(nil), inputs...)
+			requests := 0
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				var body struct {
+					Input []string
+					Model string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Input) != 3 {
+					t.Error("missing body", err)
+					http.Error(w, "invalid", 400)
+					return
+				}
+				if body.Model != tc.name || body.Input[0] != strings.Repeat(" token", tc.want) || body.Input[2] != " " {
+					t.Error("incorrect model, prefix or blank", body.Model, len(body.Input[0]), body.Input[2])
+				}
+				limit := tc.want
+				if tc.name == "other/bge-m3" {
+					limit = 8192 * 95 / 100
+				}
+				if got := tokenizer.NumTokensFromString(body.Input[1]); got > limit || got < limit-4 || !strings.HasPrefix(multilingual, body.Input[1]) {
+					t.Error("invalid utf8 prefix", got, limit)
+				}
+				fmt.Fprint(w, `{"data":[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[3,4]},{"index":2,"embedding":[5,6]}],"usage":{"total_tokens":7}}`)
+			}))
+			defer server.Close()
+			driver := NewSiliconFlowModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{Embedding: "embeddings"})
+			model := NewEmbeddingModel(driver, &tc.name, &APIConfig{APIKey: stringPtr("fixture")})
+			model.MaxTokens = tc.maxTokens
+			vectors, err := embeddingVectorsForTest(model.Embed(t.Context(), inputs))
+			if err != nil || !reflect.DeepEqual(inputs, original) || !reflect.DeepEqual(vectors, [][]float64{{1, 2}, {3, 4}, {5, 6}}) || requests != 1 {
+				t.Fatal(err, vectors, requests)
+			}
+			model.MaxTokens = 1
+			if _, err := model.Embed(t.Context(), []string{"🚀"}); err == nil || requests != 1 {
+				t.Fatal("character cannot fit", err, requests)
+			}
+		})
 	}
 }

@@ -91,179 +91,6 @@ func (c *MultiRAGClient) APIShowVersionCommand(cmd *Command) (ResponseIf, error)
 	return &result, nil
 }
 
-// ListConfigs lists the server configuration as key/value rows (user mode).
-func (c *MultiRAGClient) ListConfigs(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
-		return nil, fmt.Errorf("user authentication required")
-	}
-
-	// Get iterations from command params (for benchmark)
-	iterations := 1
-	if val, ok := cmd.Params["iterations"].(int); ok && val > 1 {
-		iterations = val
-	}
-
-	if iterations > 1 {
-		// Benchmark mode: multiple iterations
-		return c.HTTPClient.RequestWithIterations("GET", "/system/configs", "api", nil, nil, iterations)
-	}
-
-	// Single mode
-	resp, err := c.HTTPClient.Request("GET", "/system/configs", "api", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list configs: %w", err)
-	}
-
-	if err = checkResponse("list configs", resp, true); err != nil {
-		return nil, err
-	}
-
-	var response CommonDataResponse
-	if err = json.Unmarshal(resp.Body, &response); err != nil || response.Data == nil {
-		return nil, fmt.Errorf("invalid configs payload")
-	}
-
-	var result CommonResponse
-	result.Code = 0
-	result.Data, err = GetConfigs(&response.Data)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list configs: %w", err)
-	}
-	result.Duration = resp.Duration
-	return &result, nil
-}
-
-// GetConfigs flattens the server configuration payload into key/value rows.
-// The payload mirrors the Go Config struct, so JSON keys are the exported
-// field names (PascalCase) and ports decode as float64.
-func GetConfigs(config *map[string]interface{}) ([]map[string]interface{}, error) {
-	if config == nil {
-		return nil, fmt.Errorf("config is nil")
-	}
-	result := []map[string]interface{}{}
-
-	result = append(result, map[string]interface{}{
-		"key":   "redis_host",
-		"value": GetHost(config, "Redis", "Host", "Port"),
-	})
-
-	if docEngine, ok := (*config)["DocEngine"].(map[string]interface{}); ok {
-		engineType, _ := docEngine["Type"].(string)
-		result = append(result, map[string]interface{}{
-			"key":   "doc_engine",
-			"value": engineType,
-		})
-		switch engineType {
-		case "elasticsearch":
-			esCfg, _ := docEngine["ES"].(map[string]interface{})
-			esHost, _ := esCfg["Hosts"].(string)
-			result = append(result, map[string]interface{}{
-				"key":   "elasticsearch_host",
-				"value": esHost,
-			})
-		case "infinity":
-			infinityCfg, _ := docEngine["Infinity"].(map[string]interface{})
-			infinityHost, _ := infinityCfg["URI"].(string)
-			result = append(result, map[string]interface{}{
-				"key":   "infinity_host",
-				"value": infinityHost,
-			})
-		case "milvus":
-			milvusCfg, _ := docEngine["Milvus"].(map[string]interface{})
-			milvusHost, _ := milvusCfg["Hosts"].(string)
-			result = append(result, map[string]interface{}{
-				"key":   "milvus_host",
-				"value": milvusHost,
-			})
-		default:
-			return nil, fmt.Errorf("unknown doc engine: %s", engineType)
-		}
-	}
-
-	if logConfig, ok := (*config)["Log"].(map[string]interface{}); ok {
-		level, _ := logConfig["Level"].(string)
-		result = append(result, map[string]interface{}{
-			"key":   "log_level",
-			"value": level,
-		})
-	}
-
-	if databaseConfig, ok := (*config)["Database"].(map[string]interface{}); ok {
-		driver, _ := databaseConfig["Driver"].(string)
-		result = append(result, map[string]interface{}{
-			"key":   "database",
-			"value": driver,
-		})
-		result = append(result, map[string]interface{}{
-			"key":   "database_host",
-			"value": GetHost(config, "Database", "Host", "Port"),
-		})
-	}
-
-	if language, ok := (*config)["Language"].(string); ok {
-		result = append(result, map[string]interface{}{
-			"key":   "language",
-			"value": language,
-		})
-	}
-
-	result = append(result, map[string]interface{}{
-		"key":   "admin",
-		"value": GetHost(config, "Admin", "Host", "Port"),
-	})
-
-	if storageEngineConfig, ok := (*config)["StorageEngine"].(map[string]interface{}); ok {
-		engineType, _ := storageEngineConfig["Type"].(string)
-		result = append(result, map[string]interface{}{
-			"key":   "storage_engine",
-			"value": engineType,
-		})
-		switch engineType {
-		case "minio":
-			minioCfg, _ := storageEngineConfig["Minio"].(map[string]interface{})
-			minioHost, _ := minioCfg["Host"].(string)
-			result = append(result, map[string]interface{}{
-				"key":   "minio_host",
-				"value": minioHost,
-			})
-		case "s3":
-			s3Cfg, _ := storageEngineConfig["S3"].(map[string]interface{})
-			s3Host, _ := s3Cfg["EndpointURL"].(string)
-			result = append(result, map[string]interface{}{
-				"key":   "s3_host",
-				"value": s3Host,
-			})
-		case "oss":
-			ossCfg, _ := storageEngineConfig["OSS"].(map[string]interface{})
-			ossHost, _ := ossCfg["EndpointURL"].(string)
-			result = append(result, map[string]interface{}{
-				"key":   "oss_host",
-				"value": ossHost,
-			})
-		default:
-			return nil, fmt.Errorf("unknown storage engine: %s", engineType)
-		}
-	}
-
-	return result, nil
-}
-
-// GetHost builds a "host:port" string from a nested config section.
-// Returns an empty string when the section or its host/port fields are absent.
-func GetHost(config *map[string]interface{}, section, hostKey, portKey string) string {
-	if config == nil {
-		return ""
-	}
-	if sub, ok := (*config)[section].(map[string]interface{}); ok {
-		host, hostOk := sub[hostKey].(string)
-		port, portOk := sub[portKey].(float64)
-		if hostOk && portOk {
-			return fmt.Sprintf("%s:%.0f", host, port)
-		}
-	}
-	return ""
-}
-
 func (c *CLI) APISetLogLevelCommand(cmd *Command) (ResponseIf, error) {
 	return c.systemCommand(cmd, "PUT", "/config/log")
 }
@@ -302,25 +129,14 @@ func (c *MultiRAGClient) APIListDatasetsCommand(cmd *Command) (ResponseIf, error
 			return c.HTTPClient.RequestWithIterations("GET", "/datasets", "api", nil, nil, iterations)
 		}
 	}
-	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
+	rows, duration, err := c.listResources("dataset", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list datasets", resp, true); err != nil {
-		return nil, err
-	}
-	var result CommonResponse
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data == nil {
-		return nil, fmt.Errorf("invalid dataset list")
-	}
-	for _, row := range result.Data {
-		if row == nil {
-			return nil, fmt.Errorf("invalid dataset")
-		}
+	for _, row := range rows {
 		delete(row, "avatar")
 	}
-	result.Duration = resp.Duration
-	return &result, nil
+	return &CommonResponse{Data: rows, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListDatasetDocumentsCommand(cmd *Command) (ResponseIf, error) {
@@ -422,45 +238,6 @@ func (c *MultiRAGClient) APIRemoveTaskCommand(cmd *Command) (ResponseIf, error) 
 	}
 	result.Duration, result.Message = resp.Duration, ""
 	return &result, nil
-}
-
-func (c *MultiRAGClient) getDatasetID(datasetName string) (string, error) {
-	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
-	if err != nil {
-		return "", fmt.Errorf("failed to list datasets: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("failed to list datasets: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return "", fmt.Errorf("invalid JSON response: %w", err)
-	}
-
-	code, ok := resJSON["code"].(float64)
-	if !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return "", fmt.Errorf("failed to list datasets: %s", msg)
-	}
-
-	data, ok := resJSON["data"].([]interface{})
-	if !ok {
-		return "", fmt.Errorf("invalid response format")
-	}
-
-	for _, kb := range data {
-		if kbMap, ok := kb.(map[string]interface{}); ok {
-			if name, _ := kbMap["name"].(string); name == datasetName {
-				if id, _ := kbMap["id"].(string); id != "" {
-					return id, nil
-				}
-			}
-		}
-	}
-
-	return "", fmt.Errorf("dataset '%s' not found", datasetName)
 }
 
 // formatEmptyArray converts empty arrays to "[]" string
@@ -1135,7 +912,7 @@ func (c *MultiRAGClient) DevRmTagsCommand(cmd *Command) (ResponseIf, error) {
 	return c.removeDatasetTags(cmd)
 }
 
-// DevSetMetaCommand sets (merges) metadata for a document
+// DevSetMetaCommand replaces all metadata for a document.
 func (c *MultiRAGClient) DevSetMetaCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
@@ -1674,78 +1451,36 @@ func (c *MultiRAGClient) APIListAgentsCommand(cmd *Command) (ResponseIf, error) 
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.Request("GET", "/agents", "api", nil, nil)
+	rows, duration, err := c.listResources("agent", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list agents", resp, true); err != nil {
-		return nil, err
-	}
-	var result struct {
-		Data ListAgentsResponse `json:"data"`
-	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.Canvas == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.Canvas)) {
-		return nil, fmt.Errorf("invalid agents list or total")
-	}
-	for _, row := range result.Data.Canvas {
-		if row == nil {
-			return nil, fmt.Errorf("invalid agents entry")
-		}
-	}
-	result.Data.Duration = resp.Duration
-	return &result.Data, nil
+	total := int64(len(rows))
+	return &ListAgentsResponse{Canvas: rows, Total: &total, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListChatsCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.Request("GET", "/chats", "api", nil, nil)
+	rows, duration, err := c.listResources("chat", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list chats", resp, true); err != nil {
-		return nil, err
-	}
-	var result struct {
-		Data ListChatsResponse `json:"data"`
-	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.Chats == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.Chats)) {
-		return nil, fmt.Errorf("invalid chats list or total")
-	}
-	for _, row := range result.Data.Chats {
-		if row == nil {
-			return nil, fmt.Errorf("invalid chats entry")
-		}
-	}
-	result.Data.Duration = resp.Duration
-	return &result.Data, nil
+	total := int64(len(rows))
+	return &ListChatsResponse{Chats: rows, Total: &total, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListSearchesCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.Request("GET", "/searches", "api", nil, nil)
+	rows, duration, err := c.listResources("search", "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponse("list searches", resp, true); err != nil {
-		return nil, err
-	}
-	var result struct {
-		Data ListSearchesResponse `json:"data"`
-	}
-	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.SearchApps == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.SearchApps)) {
-		return nil, fmt.Errorf("invalid searches list or total")
-	}
-	for _, row := range result.Data.SearchApps {
-		if row == nil {
-			return nil, fmt.Errorf("invalid searches entry")
-		}
-	}
-	result.Data.Duration = resp.Duration
-	return &result.Data, nil
+	total := int64(len(rows))
+	return &ListSearchesResponse{SearchApps: rows, Total: &total, Duration: duration}, nil
 }
 
 func (c *MultiRAGClient) APIListModelInstanceTasksCommand(cmd *Command) (ResponseIf, error) {
@@ -1771,14 +1506,7 @@ func (c *MultiRAGClient) APIListMemoriesCommand(cmd *Command) (ResponseIf, error
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.RequestBounded("GET", "/memories", "api", nil, nil, 4<<20)
-	if err != nil {
-		return nil, fmt.Errorf("list memories request failed")
-	}
-	if err := checkResponse("list memories", resp, true); err != nil {
-		return nil, err
-	}
-	rows, count, err := resourceCollections["memory"].decodePage(resp.Body)
+	rows, duration, err := c.listResources("memory", "")
 	if err != nil {
 		return nil, err
 	}
@@ -1796,8 +1524,8 @@ func (c *MultiRAGClient) APIListMemoriesCommand(cmd *Command) (ResponseIf, error
 		}
 		rows[i] = item
 	}
-	total := int64(count)
-	return &ListMemoriesResponse{MemoryList: rows, TotalCount: &total, Duration: resp.Duration}, nil
+	total := int64(len(rows))
+	return &ListMemoriesResponse{MemoryList: rows, TotalCount: &total, Duration: duration}, nil
 }
 
 // ChatCompletions dispatches the parsed CHAT COMPLETIONS command to

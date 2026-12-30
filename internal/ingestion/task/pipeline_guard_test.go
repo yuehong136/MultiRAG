@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"multirag/internal/ingestion/pipeline"
 	"reflect"
 	"testing"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/pipeline"
+	"multirag/internal/ingestion/task/indexdoc"
 	"multirag/internal/storage"
 )
 
@@ -43,7 +44,7 @@ func TestRunDataflowImagesAndPositions(t *testing.T) {
 	factory.SetStorage(mem)
 	defer factory.SetStorage(old)
 	first, second := common.ChunkID("doc-1", "a"), common.ChunkID("doc-1", "b")
-	if err := mem.Put("kb-1", first, []byte("first")); err != nil {
+	if err := mem.Put(t.Context(), "kb-1", first, []byte("first")); err != nil {
 		t.Fatal(err)
 	}
 	// Grouped parser rows use absolute pages. Legacy flat rows start at zero.
@@ -64,21 +65,21 @@ func TestRunDataflowImagesAndPositions(t *testing.T) {
 		return nil, nil
 	})
 	run := func() error { return svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": rows}) }
-	if run() == nil || mem.ObjExist("kb-1", second) || !mem.ObjExist("kb-1", first) {
+	if run() == nil || mem.ObjExist(t.Context(), "kb-1", second) || !mem.ObjExist(t.Context(), "kb-1", first) {
 		t.Fatal("partial insert rollback")
 	}
 	failed = false
 	if err := run(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := mem.Get("kb-1", second); err != nil || string(got) != "second" {
+	if got, err := mem.Get(t.Context(), "kb-1", second); err != nil || string(got) != "second" {
 		t.Fatal(err)
 	}
 	rows[0]["image"] = "c2Vjb25k"
 	if err := run(); err == nil || calls != 2 {
 		t.Fatal("overwrote existing image", err)
 	}
-	if got, err := mem.Get("kb-1", first); err != nil || string(got) != "first" {
+	if got, err := mem.Get(t.Context(), "kb-1", first); err != nil || string(got) != "first" {
 		t.Fatal(err)
 	}
 }
@@ -127,8 +128,8 @@ func TestDataflowFillsOnlyMissingVectors(t *testing.T) {
 			existing = map[string]any{"text": "done", "q_3_vec": []float64{1, 0, 0}}
 		}
 		err := svc.processOutput(t.Context(), time.Now(), map[string]any{
-			EmbeddingTokenConsumptionKey: 7,
-			"chunks":                     []map[string]any{{"text": "first"}, existing, {"text": "last"}},
+			indexdoc.EmbeddingTokenConsumptionKey: 7,
+			"chunks":                              []map[string]any{{"text": "first"}, existing, {"text": "last"}},
 		})
 		if !reflect.DeepEqual(driver.capturedTexts, []string{"first", "last"}) {
 			t.Fatalf("encoder inputs %v", driver.capturedTexts)

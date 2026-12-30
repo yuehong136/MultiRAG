@@ -21,6 +21,7 @@ from api.db import db_models
 from api.db.db_models import Document, Knowledgebase, Task
 from api.db.services.document_image_lock import task_image_reservation_key
 from common.config_utils import CONFIGS
+from common.raptor_config import ParserRaptorSettings
 from core.svr import task_executor
 from core.utils.milvus_conn import MilvusConnection
 from core.utils.redis_conn import REDIS_CONN
@@ -245,6 +246,11 @@ async def test_worker_single_probe_real_dimension_and_failure_side_effects(worke
 async def test_raptor_checkpoint_keeps_sql_progress_nonterminal(worker_index: dict[str, Any]) -> None:
     env = worker_index
     await task_executor.init_kb({"tenant_id": env["tenant"], "kb_id": env["dataset"]}, "dimension-owned", 5)
+    sources = [
+        {"id": uuid4().hex, "doc_id": env["document"], "kb_id": env["dataset"], "content_with_weight": text, "chunk_order_int": i, "vector": [1.0] * 5, "q_5_vec": [1.0] * 5}
+        for i, text in enumerate(["first", "second"])
+    ]
+    signature = task_executor._raptor_signature(ParserRaptorSettings(), None, None, 5, {env["document"]: [(r["content_with_weight"], np.asarray(r["q_5_vec"]), r["id"]) for r in sources]})
     assert (
         env["store"].insert(
             [
@@ -257,8 +263,9 @@ async def test_raptor_checkpoint_keeps_sql_progress_nonterminal(worker_index: di
                     "vector": [0.0] * 5,
                     "q_5_vec": [0.0] * 5,
                     "raptor_kwd": "raptor",
-                    "extra": {"raptor_method": "raptor", "raptor_clustering_method": "gmm"},
-                }
+                    "extra": {"raptor_method": "raptor", "raptor_clustering_method": "watershed", "raptor_sources": signature, "raptor_summary_count": 1, "raptor_summary_index": 0},
+                },
+                *[{**row, "pk": row["id"]} for row in sources],
             ],
             env["collection"],
             env["dataset"],

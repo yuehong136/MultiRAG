@@ -58,7 +58,13 @@ func (s *MemoryService) withMemoryWrite(ctx context.Context, userID, memoryID st
 			if err != nil {
 				return err
 			}
-			if err := legacy.Clauses(clause.Locking{Strength: "SHARE"}).Where("m.id=?", memoryID).Take(&memory).Error; err != nil {
+			strength := "SHARE"
+			// An extraction must not race a status change or forget operation
+			// between its final source read and the last extracted write.
+			if messageID > 0 {
+				strength = "UPDATE"
+			}
+			if err := legacy.Clauses(clause.Locking{Strength: strength}).Where("m.id=?", memoryID).Take(&memory).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrMemoryUnavailable
 				}

@@ -230,10 +230,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 		shared.GET("/thumbnails", r.documentHandler.GetThumbnails)
 		shared.GET("/documents/images/*image_id", r.documentHandler.GetDocumentImage)
 		shared.POST("/searchbots/related_questions", r.searchbotHandler.Handle)
-		shared.POST("/searchbots/retrieval_test", r.searchbotHandler.RetrievalTest)
 		shared.POST("/searchbots/ask", r.searchbotHandler.Ask)
 		shared.POST("/searchbots/mindmap", r.searchbotHandler.MindMap)
 		beta := public.Group("", r.authHandler.BetaAuthMiddleware())
+		beta.POST("/searchbots/retrieval", r.searchbotHandler.RetrievalTest)
 		chatbots := beta.Group("/chatbots")
 		chatbots.POST("/:dialog_id/completions", r.botHandler.ChatbotCompletion)
 		chatbots.GET("/:dialog_id/info", r.botHandler.ChatbotInfo)
@@ -247,12 +247,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.POST("/auth/password/forgot/otp/verify", r.userHandler.ForgotVerifyOTP)
 		public.POST("/auth/password/reset", r.userHandler.ForgotResetPassword)
 		public.POST("/users", r.userHandler.Register)
-		r.registerLoginRoutes(public)
 		RegisterEENoAuthRouter(public, r)
 		public.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		public.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
 		public.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
-		engine.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
 	}
 	// Process-wide settings require a superuser session, which the user group rejects.
 	adminSystem := engine.Group("/api/v1/system", r.authHandler.SystemAdminMiddleware())
@@ -498,6 +496,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 				files.GET("/:id", r.fileHandler.Download)
 			}
 			handler.RegisterFileCommitRoutes(v1, r.fileCommitHandler)
+			handler.RegisterCompilationTemplateRoutes(v1)
+			handler.RegisterDatasetArtifactRoutes(v1)
 
 			// Chat routes (RESTful, aligned with Python /api/v1/chats)
 			chats := v1.Group("/chats")
@@ -528,7 +528,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// System routes (RESTful, aligned with Python /api/v1/system)
 			system := v1.Group("/system")
 			{
-				system.GET("/configs", r.systemHandler.GetConfigs)
 				system.GET("/status", r.systemHandler.GetStatus)
 				system.GET("/stats", r.statsHandler.GetStats)
 				for _, path := range []string{"/keys", "/tokens"} {
@@ -581,12 +580,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			channels.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
 		}
 
-		// Connector routes
-		connector := authorized.Group("/v1/connector")
-		{
-			connector.GET("/list", r.connectorHandler.ListConnectors)
-		}
-
 		// Search routes (legacy; list migrated to /api/v1/searches)
 		search := authorized.Group("/v1/search")
 		{
@@ -622,9 +615,4 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 	// Handle undefined routes
 	engine.NoRoute(handler.HandleNoRoute)
-}
-
-func (r *Router) registerLoginRoutes(public *gin.RouterGroup) {
-	public.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
-	public.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
 }

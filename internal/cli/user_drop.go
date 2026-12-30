@@ -1,65 +1,11 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 )
-
-type resourceCollection struct {
-	path      string
-	rows      string
-	nameField string
-}
-
-var resourceCollections = map[string]resourceCollection{
-	"agent":   {"/agents", "canvas", "title"},
-	"chat":    {"/chats", "chats", "name"},
-	"search":  {"/searches", "search_apps", "name"},
-	"memory":  {"/memories", "memory_list", "name"},
-	"dataset": {"/datasets", "", "name"},
-}
-
-func (collection resourceCollection) decodePage(body []byte) ([]map[string]any, int, error) {
-	var envelope struct {
-		Data          json.RawMessage `json:"data"`
-		Total         *int            `json:"total"`
-		TotalDatasets *int            `json:"total_datasets"`
-	}
-	if json.Unmarshal(body, &envelope) != nil {
-		return nil, 0, fmt.Errorf("invalid list response")
-	}
-	rows, total := envelope.Data, envelope.Total
-	if collection.rows == "" {
-		// Dataset counts are top-level. Reject conflicting compatibility fields.
-		if envelope.TotalDatasets != nil {
-			if total != nil && *total != *envelope.TotalDatasets {
-				return nil, 0, fmt.Errorf("conflicting dataset counts")
-			}
-			total = envelope.TotalDatasets
-		}
-	} else {
-		var data map[string]json.RawMessage
-		if json.Unmarshal(envelope.Data, &data) != nil {
-			return nil, 0, fmt.Errorf("invalid list data")
-		}
-		key := "total"
-		if collection.rows == "memory_list" {
-			key = "total_count"
-		}
-		if json.Unmarshal(data[key], &total) != nil {
-			return nil, 0, fmt.Errorf("invalid list count")
-		}
-		rows = data[collection.rows]
-	}
-	var records []map[string]any
-	if json.Unmarshal(rows, &records) != nil || records == nil || total == nil || *total < len(records) {
-		return nil, 0, fmt.Errorf("invalid list or count")
-	}
-	return records, *total, nil
-}
 
 // A keyword query can return partial matches. Require a unique exact match across
 // every page before issuing a destructive request, including on a short page.

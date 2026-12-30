@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -45,36 +46,89 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range [][3]string{
-		{"two", "t", `[{"id":"b","name":"same","kind":"tree"},{"id":"a","kind":"knowledge_graph","llm_id":"registered"}]`},
-		{"one", "t", `[{"id":"a","name":"same","kind":"knowledge_graph"},{"id":"c","kind":"artifacts"}]`},
+		{"two", "t", `[{"id":"b","name":"same","kind":"tree","config":{}},{"id":"a","kind":"knowledge_graph","config":{"llm_id":"registered"}}]`},
+		{"one", "t", `[{"id":"a","name":"same","kind":"knowledge_graph"},{"id":"c","kind":"wiki"}]`},
 		{"other", "x", `[{"id":"d","kind":"mind_map"}]`},
 		{"nested", "t", `[{"id":"g","kind":"session_graph","config":{"llm_id":"custom","kind":"knowledge_graph","entity":{"fields":[]}}},{"id":"r","kind":"tree","config":{"raptor":{"rechunk":true}}}]`},
-		{"other-tree", "t", `[{"id":"rr","kind":"tree","config":{"raptor":{"rechunk":true}}}]`},
-		{"other-wiki", "t", `[{"id":"artifact","kind":"artifacts","config":{}}]`},
+		{"other-tree", "t", `[{"id":"rr","kind":"tree","config":{"raptor":{"rechunk":true}}},{"id":"rr2","kind":"tree","config":{"raptor":{"rechunk":true}}}]`},
+		{"other-wiki", "t", `[{"id":"wiki","kind":"wiki","config":{}}]`},
+		{"legacy", "t", `[{"id":"bad","kind":"artifacts"}]`},
 		{"broken", "t", `[{"id":"z","kind":"list","config":[]}]`},
 		{"mismatch", "t", `[{"id":"q","kind":"list","config":{"kind":"tree"}}]`},
+		{"bad-order", "t", `[{"id":"z","kind":"tree","config":{"raptor":{"tree_order":4.5}}}]`},
 		{"empty", "t", "[]"},
 	} {
 		if err := db.Exec("INSERT INTO t_ai_compilation_template_groups VALUES (?,?,?)", v[0], v[1], []byte(v[2])).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"two", "one", "two"})
-	if err != nil || len(got) != 3 || got[0].Variant != kc.VariantRaptor || got[1].ID != "a" || got[1].ParserConfig["llm_id"] != "registered" || got[2].Variant != kc.VariantWiki {
+	got, err := kc.ResolveTemplates(t.Context(), db, "t", kc.Selector{GroupID: "two"})
+	if err != nil || len(got) != 2 || got[0].Variant != kc.VariantTree || got[1].ID != "a" || got[1].ParserConfig["llm_id"] != "registered" {
 		t.Fatalf("templates %+v: %v", got, err)
 	}
-	nested, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"nested"})
+	single, err := kc.ResolveTemplates(t.Context(), db, "t", kc.Selector{TemplateID: "g"})
+	if err != nil || len(single) != 1 || single[0].Kind != "session_graph" || single[0].Variant != kc.VariantStructure {
+		t.Fatal(single, err)
+	}
+	wiki, err := kc.ResolveTemplates(t.Context(), db, "t", kc.Selector{GroupID: "other-wiki"})
+	if err != nil || len(wiki) != 1 || wiki[0].Kind != "wiki" {
+		t.Fatal(wiki, err)
+	}
+	for _, id := range []string{"d", "a", "missing"} {
+		if _, err := kc.ResolveTemplates(t.Context(), db, "t", kc.Selector{TemplateID: id}); err == nil {
+			t.Fatalf("accepted foreign or ambiguous %v", id)
+		}
+	}
+	nested, err := kc.ResolveTemplates(t.Context(), db, "t", kc.Selector{GroupID: "nested"})
 	if err != nil || len(nested) != 2 || nested[0].ParserConfig["llm_id"] != "custom" || nested[0].ParserConfig["kind"] != "knowledge_graph" || nested[0].ParserConfig["entity"] == nil || nested[1].ParserConfig["raptor"].(map[string]any)["rechunk"] != true || nested[1].ParserConfig["kind"] != "tree" {
 		t.Fatal("saved group config", nested, err)
 	}
-	if _, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"nested", "other-tree"}); err == nil {
+	if _, err := kc.ResolveTemplates(t.Context(), db, "t", kc.Selector{GroupID: "other-tree"}); err == nil {
 		t.Fatal("two rechunkers accepted")
 	}
-	for _, id := range []string{"", "other", "missing", "empty", "broken", "mismatch", "other-wiki"} {
-		rows, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"one", id})
+	for _, id := range []string{"", "other", "missing", "empty", "broken", "mismatch", "one", "legacy", "bad-order"} {
+		rows, err := kc.ResolveTemplates(t.Context(), db, "t", kc.Selector{GroupID: id})
 		if len(rows) != 0 || err == nil {
 			t.Fatal("partial selection accepted", id)
 		}
+	}
+}
+
+func TestCompilerTemplateSemanticRechunkUsesSavedKind(t *testing.T) {
+	defer setupPipelineExecutorTestDB(t)()
+	db := dao.DB
+	if err := db.Exec("CREATE TABLE t_ai_compilation_template_groups (id TEXT PRIMARY KEY, tenant_id TEXT, templates BLOB)").Error; err != nil {
+		t.Fatal(err)
+	}
+	run := func(kind, config string, valid bool) {
+		t.Helper()
+		payload := fmt.Sprintf(`[{"id":"safe","kind":"knowledge_graph","config":{"rechunk":true}},{"id":"target","kind":"%s","config":%s}]`, kind, config)
+		if err := db.Exec("INSERT OR REPLACE INTO t_ai_compilation_template_groups VALUES (?,?,?)", "group", "tenant", []byte(payload)).Error; err != nil {
+			t.Fatal(err)
+		}
+		rows, err := kc.ResolveTemplates(t.Context(), db, "tenant", kc.Selector{GroupID: "group"})
+		if valid {
+			if err != nil || len(rows) != 2 || rows[1].ID != "target" {
+				t.Fatalf("valid template %s %s: %v, %+v", kind, config, err, rows)
+			}
+		} else if err == nil || len(rows) != 0 {
+			t.Fatalf("partial or invalid selection %s %s: %v, %+v", kind, config, err, rows)
+		}
+	}
+	for _, kind := range []string{"knowledge_graph", "mind_map", "page_index", "timeline", "hypergraph", "list", "set"} {
+		run(kind, `{"rechunk":true,"rechunk_rules":""}`, true)
+	}
+	for _, kind := range []string{"session_graph", "session_essence", "empty", "tree", "wiki"} {
+		run(kind, `{"rechunk":true}`, false)
+		run(kind, `{"rechunk":false}`, kind != "wiki")
+	}
+	for _, kind := range []string{"datasetnav", "dataset_nav"} {
+		run(kind, `{}`, false)
+	}
+	run("session_graph", `{"kind":"knowledge_graph","rechunk":true}`, false)
+	run("tree", `{"raptor":{"rechunk":true}}`, true)
+	for _, bad := range []string{`{"rechunk":null}`, `{"rechunk":1}`, `{"rechunk":"false"}`, `{"rechunk_rules":null}`, `{"rechunk_rules":[]}`} {
+		run("list", bad, false)
 	}
 }
 

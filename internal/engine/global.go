@@ -27,78 +27,126 @@ import (
 	"multirag/internal/engine/infinity"
 	"multirag/internal/engine/milvus"
 	"multirag/internal/engine/nats"
+	"multirag/internal/engine/serenedb"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/tokenizer"
 )
 
 var (
+	engineMu           sync.RWMutex
+	queueMu            sync.RWMutex
 	messageQueueEngine MessageQueue
 	globalEngine       DocEngine
 	engineType         EngineType
-	once               sync.Once
 )
 
-// Init initializes document engine
-func Init(cfg *server.DocEngineConfig) error {
-	var initErr error
-	once.Do(func() {
-		engineType = EngineType(cfg.Type)
-		tokenizer.RegisterEngineType(func() string { return string(GetEngineType()) })
-		var err error
-		switch engineType {
-		case EngineElasticsearch:
-			globalEngine, err = elasticsearch.NewEngine(cfg.ES)
-		case EngineInfinity:
-			globalEngine, err = infinity.NewEngine(cfg.Infinity)
-		case EngineMilvus:
-			globalEngine, err = milvus.NewEngine(cfg.Milvus)
-		default:
-			err = fmt.Errorf("unsupported doc engine type: %s", cfg.Type)
-		}
-
-		if err != nil {
-			initErr = fmt.Errorf("failed to create doc engine: %w", err)
-			return
-		}
-		common.Info("Doc engine initialized", zap.String("type", string(cfg.Type)))
-	})
-	return initErr
-}
-
-// GetEngineType returns the document engine type
-func GetEngineType() EngineType {
-	return engineType
-}
-
-// Get gets global document engine instance
-func Get() DocEngine {
-	return globalEngine
-}
-
-// Close closes document engine
-func Close() error {
-	if globalEngine != nil {
-		return globalEngine.Close()
+// Init selects the document backend from the current process snapshot.
+func Init() error {
+	cfg := server.GetConfig()
+	if cfg == nil {
+		return fmt.Errorf("document engine configuration is required")
 	}
+	return InitWithConfig(cfg.DocEngine())
+}
+
+// InitWithConfig opens an explicitly selected backend. A failed attempt must
+// not publish a tokenizer mode or prevent initialization from being retried.
+func InitWithConfig(cfg serverconfig.DocEngineConfig) error {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	if globalEngine != nil {
+		if engineType != EngineType(cfg.Type) {
+			return fmt.Errorf("another document engine is already active")
+		}
+		return nil
+	}
+	engine, err := openEngine(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to create doc engine: %w", err)
+	}
+	globalEngine, engineType = engine, EngineType(cfg.Type)
+	tokenizer.SetEngineType(string(cfg.Type))
+	common.Info("Doc engine initialized", zap.String("type", string(cfg.Type)))
 	return nil
 }
 
+func openEngine(cfg serverconfig.DocEngineConfig) (DocEngine, error) {
+	switch cfg.Type {
+	case serverconfig.EngineElasticsearch:
+		if cfg.ES == nil {
+			return nil, fmt.Errorf("missing Elasticsearch configuration")
+		}
+		return elasticsearch.NewEngine(*cfg.ES)
+	case serverconfig.EngineInfinity:
+		if cfg.Infinity == nil {
+			return nil, fmt.Errorf("missing Infinity configuration")
+		}
+		return infinity.NewEngine(*cfg.Infinity)
+	case serverconfig.EngineSereneDB:
+		if cfg.SereneDB == nil {
+			return nil, fmt.Errorf("missing SereneDB configuration")
+		}
+		return serenedb.NewEngine(*cfg.SereneDB)
+	case serverconfig.EngineMilvus:
+		if cfg.Milvus == nil {
+			return nil, fmt.Errorf("missing Milvus configuration")
+		}
+		return milvus.NewEngine(*cfg.Milvus)
+	default:
+		return nil, fmt.Errorf("unsupported doc engine type: %s", cfg.Type)
+	}
+}
+
+func GetEngineType() EngineType {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
+	return engineType
+}
+
+func Get() DocEngine {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
+	return globalEngine
+}
+
+func Close() error {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	if globalEngine == nil {
+		return nil
+	}
+	engine := globalEngine
+	globalEngine = nil
+	engineType = ""
+	tokenizer.SetEngineType("")
+	return engine.Close()
+}
+
 func GetMessageQueueEngine() MessageQueue {
+	queueMu.RLock()
+	defer queueMu.RUnlock()
 	return messageQueueEngine
 }
 
-func InitMessageQueueEngine(messageQueueType string) error {
-	if messageQueueType == "" {
-		return fmt.Errorf("message queue type is empty")
+func InitMessageQueueEngine() error {
+	cfg := server.GetConfig()
+	if cfg == nil {
+		return fmt.Errorf("message queue configuration is required")
 	}
-	if messageQueueType != "nats" {
-		return fmt.Errorf("unsupported message queue type: %s", messageQueueType)
+	if cfg.Ingestor().MQType != "nats" {
+		return fmt.Errorf("NATS message queue is not configured")
 	}
-	config := server.GetConfig().Nats
-	if config.Host == "" || config.Port < 1 || config.Port > 65535 {
+	n := cfg.NATS()
+	if !common.ValidServiceHost(n.Host) || n.Port < 1 || n.Port > 65535 {
 		return fmt.Errorf("invalid NATS host or port")
 	}
-	queue := nats.NewNatsEngine(config.Host, config.Port)
+	queueMu.Lock()
+	defer queueMu.Unlock()
+	if messageQueueEngine != nil && messageQueueEngine.CheckStatus() != "CLOSED" {
+		return fmt.Errorf("a message queue is already active")
+	}
+	queue := nats.NewNatsEngine(n.Host, n.Port)
 	if err := queue.Init(); err != nil {
 		return err
 	}

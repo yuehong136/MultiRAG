@@ -19,7 +19,7 @@ type VoyageModel struct {
 }
 
 func NewVoyageModel(urls map[string]string, suffix URLSuffix) *VoyageModel {
-	return &VoyageModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: providerModelTransport}}
+	return &VoyageModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 func (v *VoyageModel) Name() string { return "Voyage AI" }
 func (v *VoyageModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {

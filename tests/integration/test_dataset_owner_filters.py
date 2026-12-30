@@ -42,6 +42,8 @@ def test_owner_filters_are_independent_of_the_current_page(owner_catalog: dict[s
     assert {item["name"] for item in team["data"]} == {"Member notes", *(f"Team atlas {i:02d}" for i in range(24))}
     assert request(owner_ids=[other, "unavailable"]) == {"code": 0, "data": [], "total_datasets": 0}
     assert request(owner_ids=[actor, shared], keywords="atlas")["total_datasets"] == 24
+    assert request(owner_ids=[actor + "," + shared], keywords="atlas")["total_datasets"] == 24
+    assert request(owner_ids=[actor, shared], keywords="atlas", parser_id="non-matching")["total_datasets"] == 0
     assert request(owner_ids=[actor, shared])["total_datasets"] == 230
 
     with env["engine"].begin() as db:
@@ -70,3 +72,58 @@ def test_owner_filters_require_membership_and_credentials(management_api: dict[s
         db.execute(update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == admin).values(role="invite"))
     response = request_api(env, "GET", "/datasets", params=params, credential=env["jwt"][2])
     assert response.json() == {"code": 0, "data": {"filter": {"owner": []}, "total": 0}}
+
+
+def test_selected_dataset_ids_are_authorized_before_filters_and_paging(owner_catalog: dict[str, Any]) -> None:
+    from uuid import UUID, uuid4
+
+    from sqlalchemy import select
+
+    env = owner_catalog
+    actor, shared, _ = env["users"]
+
+    def snapshot() -> dict[str, str]:
+        with env["engine"].connect() as reader:
+            return dict(reader.execute(select(Knowledgebase.name, Knowledgebase.id).where(Knowledgebase.tenant_id.in_(env["users"]))).all())
+
+    before = snapshot()
+    selected = [before[f"Personal index {i:03d}"] for i in range(101)]
+    team = before["Team atlas 00"]
+    member = before["Member notes"]
+    ids = [team, member, *selected]
+
+    def response(**params: Any) -> dict[str, Any]:
+        result = request_api(env, "GET", "/datasets", credential=env["keys"][0], params=params)
+        assert result.status_code == 200
+        return result.json()
+
+    windows = []
+    for page in (1, 2, 3):
+        result = response(ids=[f"{str(UUID(team)).upper()},{member}", *selected], page=page, page_size=100, orderby="update_time")
+        assert result["code"] == 0 and result["total_datasets"] == 103
+        windows.append([row["id"] for row in result["data"]])
+    assert list(map(len, windows)) == [100, 3, 0]
+    assert windows[0] + windows[1] == [*reversed(selected), member, team]
+    filtered = response(ids=ids, owner_ids=[actor, shared], keywords="atlas", parser_id="naive")
+    assert filtered["total_datasets"] == 1 and [r["id"] for r in filtered["data"]] == [team]
+    assert response(ids=ids, owner_ids=[actor], parser_id="qa")["total_datasets"] == 0
+    assert response(ids=[team, member], name="Member notes")["data"][0]["id"] == member
+    assert request_api(env, "GET", "/datasets", params={"ids": ids}).status_code == 401
+    for params in [
+        {"id": team, "ids": [member]},
+        {"type": "filter", "ids": [team]},
+        {"ids": [""]},
+        {"ids": [" "]},
+        {"ids": ["bad"]},
+        {"ids": [str(UUID(int=0))]},
+        {"ids": [team, str(UUID(team)).upper()]},
+        {"ids": [team + ",", member]},
+        {"ids": [team, "bad"]},
+    ]:
+        bad = response(**params)
+        assert bad["code"] != 0 and not bad.get("data")
+    for denied in (before["Withdrawn atlas"], before["Restricted atlas"], uuid4().hex):
+        bad = response(ids=[*ids, denied], page_size=1, owner_ids=[actor], keywords="Personal")
+        assert bad["code"] == 102 and not bad.get("data")
+        assert denied not in str(bad)
+    assert snapshot() == before

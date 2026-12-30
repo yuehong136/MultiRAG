@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 
-def test_zhipu_factories_use_registered_drivers(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_zhipu_factories_use_registered_drivers(monkeypatch: pytest.MonkeyPatch) -> None:
     from core.llm import ChatModel, CvModel, EmbeddingModel, SupportedLiteLLMProvider
     from core.llm.chat_model.chat_factory import ChatFactory
     from core.llm.cv_model.cv_factory import CVModelFactory
@@ -20,7 +20,14 @@ def test_zhipu_factories_use_registered_drivers(monkeypatch: pytest.MonkeyPatch)
     vision = CVModelFactory.get_model_instance("fixture", "glm-4v")
     assert type(vision) is CvModel[provider]
     assert vision.client["base_url"].rstrip("/") == chat.base_url
-    assert vision.async_client == vision.client
+    sync = vision.client.pop("http_client")
+    asynchronous = vision.async_client.pop("http_client")
+    try:
+        assert not sync.follow_redirects and not asynchronous.follow_redirects
+        assert vision.async_client == vision.client
+    finally:
+        sync.close()
+        await asynchronous.aclose()
     embedding = EmbeddingModel[provider]("fixture", "embedding-3")
     assert embedding.base_url == f"{chat.base_url}/embeddings"
     assert embedding.headers["authorization"] == "Bearer fixture"

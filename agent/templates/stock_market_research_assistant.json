@@ -55,6 +55,7 @@
                             "tools": [
                                 {
                                     "component_name": "TavilySearch",
+                                    "id": "TavilySearch:TinyRiceTell",
                                     "name": "TavilySearch",
                                     "params": {
                                         "api_key": "",
@@ -177,14 +178,14 @@
                                         "tools": [
                                             {
                                                 "component_name": "Retrieval",
+                                                "id": "Retrieval:BrightHoursRise",
                                                 "name": "Retrieval",
                                                 "params": {
                                                     "cross_languages": [],
                                                     "description": "A knowledge base of research reports on stock analysis by senior experts",
                                                     "empty_response": "",
-                                                    "kb_ids": [
-                                                        "60c53ed89acc11f0bc1e7a2a6d0b2755"
-                                                    ],
+                                                    "dataset_ids": [],
+                                                    "retrieval_from": "dataset",
                                                     "keywords_similarity_weight": 0.7,
                                                     "outputs": {
                                                         "formalized_content": {
@@ -649,6 +650,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:TinyRiceTell",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",
@@ -706,7 +708,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_0"
+                            "name": "Stock lookup tools"
                         },
                         "dragging": false,
                         "id": "Tool:AngryRabbitsPlay",
@@ -1001,14 +1003,14 @@
                                 "tools": [
                                     {
                                         "component_name": "Retrieval",
+                                        "id": "Retrieval:BrightHoursRise",
                                         "name": "Retrieval",
                                         "params": {
                                             "cross_languages": [],
                                             "description": "A knowledge base of research reports on stock analysis by senior experts",
                                             "empty_response": "",
-                                            "kb_ids": [
-                                                "60c53ed89acc11f0bc1e7a2a6d0b2755"
-                                            ],
+                                            "dataset_ids": [],
+                                            "retrieval_from": "dataset",
                                             "keywords_similarity_weight": 0.7,
                                             "outputs": {
                                                 "formalized_content": {
@@ -1054,7 +1056,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_1"
+                            "name": "Report search tools"
                         },
                         "dragging": false,
                         "id": "Tool:FullIconsStop",
@@ -1119,7 +1121,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_2"
+                            "name": "Extraction tools"
                         },
                         "id": "Tool:ClearKiwisRoll",
                         "measured": {

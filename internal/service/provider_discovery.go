@@ -124,7 +124,7 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 		}
 		// The live inventory can omit the tool declaration. Combine capabilities
 		// without mutating the shared catalog or registering unselected entries.
-		types, limit, tools := item.ModelTypes, *item.MaxTokens, false
+		types, limit, tools, output := item.ModelTypes, *item.MaxTokens, false, item.MaxOutput
 		if preset, ok := presets[item.Name]; ok {
 			types = slices.Clone(types)
 			for _, kind := range preset.Types {
@@ -133,14 +133,25 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 				}
 			}
 			limit = max(limit, *preset.MaxTokens)
+			if output == nil {
+				output = preset.maxOutput
+			}
 			tools = preset.Extra.Tools != nil && *preset.Extra.Tools
 			delete(presets, item.Name)
 		}
-		rows = append(rows, discoveryModelRow(item.Name, types, limit, tools, "remote"))
+		row := discoveryModelRow(item.Name, types, limit, tools, "remote")
+		if output != nil {
+			row["max_output"] = *output
+		}
+		rows = append(rows, row)
 	}
 	for _, preset := range presets {
 		tools := preset.Extra.Tools != nil && *preset.Extra.Tools
-		rows = append(rows, discoveryModelRow(preset.Name, preset.Types, *preset.MaxTokens, tools, "static"))
+		row := discoveryModelRow(preset.Name, preset.Types, *preset.MaxTokens, tools, "static")
+		if preset.maxOutput != nil {
+			row["max_output"] = *preset.maxOutput
+		}
+		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b map[string]any) int {
 		return strings.Compare(a["model_name"].(string), b["model_name"].(string))

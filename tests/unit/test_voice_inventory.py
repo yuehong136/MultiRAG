@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 import requests
 
 from api.db.services import model_provider_service
 from api.db.services.tenant_llm_service import TenantLLMService
-from common import settings
+from common import model_http, settings
 from common.app_config import get_factory_llm_infos
 from core.llm import ModelMeta, Seq2txtModel, fun_asr_flash
 from core.llm.model_meta import Base, DiscoveryError
@@ -29,7 +30,8 @@ def test_tongyi_and_local_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
     vl = rows["qwen3-vl-plus"]
     assert vl.model_types == ["image2text", "chat"]
     assert vl.max_tokens == 256000 and vl.is_tools
-    assert rows["qwen-tts-flash"].model_types == ["tts"]
+    assert "qwen-tts-flash" not in rows
+    assert rows["qwen3-tts-flash"].model_types == ["tts"]
     assert model_provider_service.supported_capabilities("FunASR") == {"speech2text"}
     presets = [model for model, _ in model_provider_service.catalog_entries("FunASR")]
     assert [row.model_name for row in presets] == [
@@ -155,7 +157,7 @@ def test_funasr_anonymous_and_authenticated_requests(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated-provider")
     request_count = 0
 
-    def serve(request: httpx.Request) -> httpx.Response:
+    def serve(request: httpx2.Request) -> httpx2.Response:
         nonlocal request_count
         request_count += 1
         assert request.url.path == "/gateway/v1/audio/transcriptions"
@@ -163,9 +165,9 @@ def test_funasr_anonymous_and_authenticated_requests(monkeypatch: pytest.MonkeyP
         assert b'name="model"\r\n\r\nvoice-v2\r\n' in request.content
         assert b'name="timestamps"\r\n\r\nfalse\r\n' in request.content
         assert b'name="offset"\r\n\r\n0\r\n' in request.content
-        return httpx.Response(200, json=next(replies))
+        return httpx2.Response(200, json=next(replies))
 
-    monkeypatch.setattr("core.llm.sequence2txt.DefaultHttpxClient", lambda **options: httpx.Client(transport=httpx.MockTransport(serve), **options))
+    monkeypatch.setattr(model_http.SDKTransport, "handle_request", httpx2.MockTransport(serve).handle_request)
     path = tmp_path / "voice.wav"
     ResourceJournal("FunASR transcription").event("reserve-file", path=str(path))
     path.write_bytes(b"RIFFvoice")

@@ -72,3 +72,82 @@ func TestSeedCanvasTemplatesRetiresOnlyKnownBuiltins(t *testing.T) {
 		t.Fatalf("partial changes %v %v", current, err)
 	}
 }
+
+func TestCanvasBuiltinsDoNotBindModels(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "agent", "templates", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("Missing built-in templates: %v", err)
+	}
+	slots, retrievals, tools := 0, 0, 0
+	var toolIDs map[string]int
+	var inspect func(any, string)
+	inspect = func(value any, file string) {
+		switch v := value.(type) {
+		case map[string]any:
+			if list, ok := v["tools"].([]any); ok {
+				for _, entry := range list {
+					tool, ok := entry.(map[string]any)
+					if !ok || tool["component_name"] == "Agent" {
+						continue
+					}
+					id, _ := tool["id"].(string)
+					if id == "" {
+						t.Errorf("%s contains a tool without an ID", file)
+					}
+					tools++
+					toolIDs[id]++
+				}
+			}
+			if v["component_name"] == "Retrieval" || v["label"] == "Retrieval" {
+				retrievals++
+				params, ok := v["params"].(map[string]any)
+				if !ok {
+					params, _ = v["form"].(map[string]any)
+				}
+				_, legacy := params["kb_ids"]
+				if legacy || params["retrieval_from"] != "dataset" || !reflect.DeepEqual(params["dataset_ids"], []any{}) {
+					t.Errorf("%s must prompt for a dataset on each retrieval node and tool", file)
+				}
+			}
+			for key, item := range v {
+				if key == "llm_id" {
+					slots++
+					if item != "" {
+						t.Errorf("%s has a bound model in the catalog", file)
+					}
+				}
+				inspect(item, file)
+			}
+		case []any:
+			for _, item := range v {
+				inspect(item, file)
+			}
+		}
+	}
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := parseCanvasTemplateFile(content)
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		toolIDs = make(map[string]int)
+		inspect(map[string]any(row.DSL), file)
+		for id, count := range toolIDs {
+			if count != 2 {
+				t.Errorf("%s: tool %q occurs %d times, want once in the graph and once in the component", file, id, count)
+			}
+		}
+	}
+	if tools < 42 {
+		t.Fatalf("Only %d tool entries across the graph and runtime", tools)
+	}
+	if retrievals < 22 {
+		t.Fatalf("Only %d built-in retrieval slots across the graph and runtime", retrievals)
+	}
+	if slots < 52 {
+		t.Fatalf("Only %d built-in model slots found", slots)
+	}
+}

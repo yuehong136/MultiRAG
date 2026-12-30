@@ -14,7 +14,11 @@ HUAWEI_URLS = {
     "cn-southwest-2": "https://api.modelarts-maas.com",
     "ap-southeast-1": "https://api-ap-southeast-1.modelarts-maas.com",
 }
-STEPFUN_URLS = {"default": "https://api.stepfun.ai/v1", "china": "https://api.stepfun.com/v1"}
+STEPFUN_URLS = {
+    "default": "https://api.stepfun.ai/v1",
+    "china": "https://api.stepfun.com/v1",
+    "plan": "https://api.stepfun.com/step_plan/v1",
+}
 TONGYI_URLS = {"cn": "https://dashscope.aliyuncs.com/compatible-mode/v1", "intl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"}
 
 
@@ -141,11 +145,23 @@ def provider_transport(provider: str, key: str, base_url: str, region: str, *, s
         if stored and base_url and region not in STEPFUN_URLS:
             return key, base_url, region
         regional_provider(provider, region)
-        if region and base_url:
-            host = urlsplit(base_url).hostname
-            if any(host == urlsplit(url).hostname and region != code for code, url in STEPFUN_URLS.items()):
-                raise ValueError("StepFun base URL conflicts with region")
-        return key, base_url or STEPFUN_URLS[region or "china"], region
+        endpoint = STEPFUN_URLS[region or "china"]
+        if base_url:
+            target = urlsplit(base_url)
+            if (target.hostname or "").rstrip(".") in {urlsplit(url).hostname for url in STEPFUN_URLS.values()}:
+                # The subscription and China share a host but use separate credentials.
+                official = urlsplit(endpoint)
+                if (
+                    target.scheme != official.scheme
+                    or target.hostname != official.hostname
+                    or target.port not in (None, 443)
+                    or target.username is not None
+                    or target.path.rstrip("/") != official.path
+                    or "?" in base_url
+                    or "#" in base_url
+                ):
+                    raise ValueError("StepFun base URL conflicts with region")
+        return key, base_url or endpoint, region
     if provider == "Tencent Hunyuan":
         regional_provider(provider, region)
         endpoint = HUNYUAN_URLS[region or "default"]
@@ -194,7 +210,7 @@ def normalize_model_transport(config: dict[str, Any]) -> dict[str, Any]:
     config = dict(config)
     if config.get("llm_factory") == "VLLM":
         config["api_key"] = _normalize_provider_api_key("VLLM", config.get("api_key") or "")
-    if config.get("llm_factory") in {"Tongyi-Qianwen", "HuaweiCloud", "Tencent Hunyuan"}:
+    if config.get("llm_factory") in {"Tongyi-Qianwen", "HuaweiCloud", "Tencent Hunyuan", "StepFun"}:
         key, base, region = provider_transport(config["llm_factory"], config.get("api_key") or "", config.get("api_base") or "", config.get("region") or "", stored=True)
         config.update(api_key=key, api_base=base, region=region)
     if config.get("llm_factory") == "OpenRouter":

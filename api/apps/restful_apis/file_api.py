@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sys
+from collections.abc import AsyncGenerator
 from io import BytesIO
 from typing import Any
 from urllib.parse import quote
@@ -26,6 +28,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
+from starlette.datastructures import UploadFile as MultipartFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.responses import StreamingResponse
 
 from api.apps.deps import get_storage
@@ -39,7 +44,8 @@ from api.skills import core_files
 from api.skills.package import MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_SIZE
 from api.skills.schemas import SkillError
 from api.utils.api_utils import async_current_tenant_id, async_runtime_upload_owner, construct_json_result, get_error_argument_result, get_error_data_result, get_result, server_error_response
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.browser_fetch import BrowserFetchError
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.web_utils import CONTENT_TYPE_MAP, apply_safe_file_response_headers
 from common.constants import RetCode
 from common.misc_utils import thread_pool_exec
@@ -99,41 +105,83 @@ def _respond(success: bool, result: Any):
 # ==================== API Endpoints ====================
 
 
+class _UploadTooLarge(MultiPartException):
+    pass
+
+
+class _UploadParser(MultiPartParser):
+    complete = False
+
+    def on_end(self) -> None:
+        self.complete = True
+
+
+async def _upload_form(request: Request, limit: int) -> FormData:
+    lengths = request.headers.getlist("content-length")
+    if lengths:
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            raise MultiPartException("Invalid Content-Length.")
+        if len(lengths[0].lstrip("0")) > 19 or int(lengths[0].lstrip("0") or "0") > limit:
+            raise _UploadTooLarge("Request exceeds deployment upload limit.")
+
+    async def limited() -> AsyncGenerator[bytes, None]:
+        remaining = limit
+        async for chunk in request.stream():
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise _UploadTooLarge("Request exceeds deployment upload limit.")
+            yield chunk
+        # Raise inside parse() so Starlette closes even a partially spooled file.
+        if not parser.complete:
+            raise MultiPartException("Missing multipart closing boundary.")
+
+    parser = _UploadParser(request.headers, limited())
+    return await parser.parse()
+
+
 @router.post("/files", summary="上传文件或创建文件夹")
 async def create_or_upload(
     request: Request,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
-):
+) -> Response:
     """按 Content-Type 分发：multipart/form-data 上传文件，否则创建文件夹。"""
     content_type = request.headers.get("content-type") or ""
     try:
-        if "multipart/form-data" in content_type:
-            form = await request.form()
-            pf_id = form.get("parent_id")
-            file_objs = form.getlist("file")
-            if not file_objs:
-                return get_error_argument_result("No file part!")
+        if content_type.partition(";")[0].strip().lower() == "multipart/form-data":
+            limit = file_api_service.deployment_upload_max_bytes()
+            form = await _upload_form(request, limit)
+            try:
+                pf_id = form.get("parent_id")
+                if pf_id is not None and not isinstance(pf_id, str):
+                    return get_error_argument_result("Invalid parent folder.")
+                file_objs = form.getlist("file")
+                if not file_objs:
+                    return get_error_argument_result("No file part!")
 
-            core = await core_files.resolve(db, tenant_id, str(pf_id) if pf_id else None)
-            await db.rollback()
-            if core is not None and len(file_objs) > MAX_FILES:
-                raise SkillError(413, "PACKAGE_TOO_LARGE", "Too many upload files")
-            total_size = 0
-            file_contents = []
-            for file_obj in file_objs:
-                if getattr(file_obj, "filename", "") == "":
-                    return get_error_argument_result("No file selected!")
-                blob = await file_obj.read(MAX_FILE_SIZE + 1) if core is not None else await file_obj.read()
-                total_size += len(blob)
-                if core is not None and (len(blob) > MAX_FILE_SIZE or total_size > MAX_TOTAL_SIZE):
-                    raise SkillError(413, "PACKAGE_TOO_LARGE", "Upload exceeds limits")
-                file_contents.append((blob, file_obj.filename))
-
+                core = await core_files.resolve(db, tenant_id, pf_id or None)
+                await db.rollback()
+                if core is not None and len(file_objs) > MAX_FILES:
+                    raise SkillError(413, "PACKAGE_TOO_LARGE", "Too many upload files")
+                total_size = 0
+                file_contents = []
+                for file_obj in file_objs:
+                    if not isinstance(file_obj, MultipartFile) or not file_obj.filename:
+                        return get_error_argument_result("No file selected!")
+                    remaining = limit - total_size
+                    if core is not None:
+                        remaining = min(remaining, MAX_FILE_SIZE, MAX_TOTAL_SIZE - total_size)
+                    blob = await file_obj.read(min(remaining + 1, sys.maxsize))
+                    if len(blob) > remaining:
+                        if core is not None:
+                            raise SkillError(413, "PACKAGE_TOO_LARGE", "Upload exceeds limits")
+                        raise _UploadTooLarge("Request exceeds deployment upload limit.")
+                    total_size += len(blob)
+                    file_contents.append((blob, file_obj.filename))
+            finally:
+                await form.close()
             if core is not None:
                 return get_result(data=await core.upload(tenant_id, str(pf_id), file_contents))
-            await db.rollback()
-            # DB 与存储写逐文件交错：整块在工作线程 + 自开短会话执行
             success, result = await file_api_service.upload_file_async(tenant_id, pf_id, file_contents)
             return _respond(success, result)
 
@@ -148,6 +196,10 @@ async def create_or_upload(
             return get_result(data=await core.create_folder(tenant_id, req.parent_id or "", req.name))
         success, result = await db.run_sync(lambda s: file_api_service.create_folder(s, tenant_id, req.name, req.parent_id, req.type))  # TODO(async-phase4)
         return _respond(success, result)
+    except _UploadTooLarge:
+        return JSONResponse(status_code=413, content={"code": RetCode.ARGUMENT_ERROR, "message": "Request exceeds deployment upload limit.", "data": None})
+    except MultiPartException:
+        return get_error_argument_result("Invalid multipart request.")
     except SkillError as exc:
         return failure(exc.status, exc.code, exc.message)
     except Exception as e:
@@ -155,12 +207,12 @@ async def create_or_upload(
         return get_error_data_result(retmsg="Internal server error")
 
 
-@router.get("/files", summary="列出文件夹下的文件", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/files", summary="列出文件夹下的文件", dependencies=[Depends(parse_pagination)])
 async def list_files(
     parent_id: str | None = Query(None, description="父文件夹ID"),
     keywords: str = Query("", description="搜索关键字"),
-    page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(15, ge=1, le=REST_API_MAX_PAGE_SIZE, description="每页数量"),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     db: AsyncSession = Depends(get_async_db),
@@ -208,6 +260,8 @@ async def upload_info(
         return get_result(data=await FileService.upload_infos(db, owner_id, files, url))
     except UploadInfoArgumentError as exc:
         return get_error_argument_result(str(exc))
+    except BrowserFetchError as exc:
+        return get_result(retcode=RetCode.SERVER_ERROR, retmsg=str(exc))
     except UploadInfoCleanupError as exc:
         return get_result(retcode=RetCode.EXCEPTION_ERROR, retmsg=str(exc))
     except Exception:

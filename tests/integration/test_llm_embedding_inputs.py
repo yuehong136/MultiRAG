@@ -27,6 +27,8 @@ from core.llm.embedding import OpenAIEmbed
 from tests.support.registered_model import model_owner, register_model
 from tests.support.resource_journal import ResourceJournal
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 
 @dataclass
 class _Provider:
@@ -296,3 +298,20 @@ async def test_worker_dispatch_uses_registered_binding_and_fails_closed_before_i
     assert _read_usage(engine, model_id, sibling_id) == provider.tokens
     initialize.assert_awaited_once()
     pipeline.assert_awaited_once()
+
+
+def test_registered_model_sends_a_complete_utf8_prefix_at_the_token_limit(embedding_env: tuple[Engine, str, str, str, _Provider]) -> None:
+    from common.token_utils import encoder
+
+    engine, owner, model_id, sibling_id, provider = embedding_env
+    text = "多语言输入🚀🙂" * 1400
+    with Session(engine) as db, ExitStack() as clients:
+        bundle = LLMBundle(db, owner, get_model_config_by_id(db, model_id, tenant_id=owner))
+        clients.callback(bundle.mdl.client.close)
+        vectors, tokens = bundle.encode([text, "next"])
+        assert tokens == _read_usage(engine, model_id, sibling_id) == 7
+        assert len(provider.requests) == 1
+        first, second = provider.requests[0]["input"]
+        limit = int(bundle.max_length * 0.95)
+        assert text.startswith(first) and limit - 4 <= len(encoder.encode(first)) <= limit
+        assert second == "next" and vectors.shape == (2, 2)

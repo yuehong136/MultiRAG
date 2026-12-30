@@ -2,16 +2,16 @@ package infinity
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"reflect"
-	"strings"
 	"testing"
 
 	"multirag/internal/engine/types"
 )
 
 func TestInfinityRetrievalRejectsInvalidScopeBeforeSDKAccess(t *testing.T) {
-	store := &infinityEngine{}
+	store := &Engine{}
 	for _, request := range []*types.SearchRequest{
 		{IndexNames: []string{"multirag_owned"}, KbIDs: []string{"owned"}, Filter: map[string]interface{}{"doc_id": []string{}}},
 		{IndexNames: []string{"multirag_owned"}, KbIDs: []string{"owned"}, Filter: map[string]interface{}{"available_int": math.NaN()}},
@@ -19,7 +19,7 @@ func TestInfinityRetrievalRejectsInvalidScopeBeforeSDKAccess(t *testing.T) {
 		{IndexNames: []string{"multirag_owned"}, KbIDs: []string{"owned"}, Kind: types.SearchKindKnowledgeGraph, Filter: map[string]interface{}{"knowledge_graph_kwd": []string{"entity"}, "available_int": 0}},
 	} {
 		result, err := store.Search(t.Context(), request)
-		if err == nil || result != nil || strings.Contains(err.Error(), "client not initialized") {
+		if err == nil || result != nil || errors.Is(err, errClientNotInitialized) {
 			t.Fatal("invalid retrieval reached SDK boundary", result, err)
 		}
 	}

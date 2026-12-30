@@ -204,6 +204,9 @@ func (n *NVIDIAModel) ListModels(ctx context.Context, api *APIConfig) ([]ListMod
 				preset := cloneCatalogModel(info)
 				entry.ModelTypes = preset.ModelTypes
 				entry.MaxTokens = &preset.MaxTokens
+				if preset.MaxOutput != nil {
+					entry.MaxOutput = preset.MaxOutput
+				}
 				entry.Tools, entry.Thinking = preset.Tools, preset.Thinking
 				entry.MaxDimension, entry.Dimensions = preset.MaxDimension, preset.Dimensions
 			}

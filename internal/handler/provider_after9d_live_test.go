@@ -46,13 +46,13 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal("candidate CLI binary required")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("load private config failed")
 	}
-	if server.GetConfig().Database.Database != "multirag_after9d_a_20261024" {
+	if server.GetConfig().Database().Database != "multirag_after9d_a_20261024" {
 		t.Fatal("unowned database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -60,7 +60,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 	}
 	pool, _ := dao.DB.DB()
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer readback.Close()
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned A-line acceptance")
@@ -144,12 +144,12 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 	}
 	providers := []providerCase{
 		{"NovitaAI", "deepseek/deepseek-v4-pro", "baai/bge-m3", true, 2},
-		{"Jina", "jina-vlm", "", false, 2},
+		{"Jina", "jina-vlm", "", true, 2},
 		{"Anthropic", "claude-sonnet-4-5-20250929", "", false, 2},
 		{"CometAPI", "gpt-4o", "text-embedding-3-small", true, 2},
 		{"SILICONFLOW", "qwen/qwen3-8b", "Qwen/Qwen3-Embedding-0.6B", true, 2},
 		{"DeepInfra", "deepseek-ai/DeepSeek-V3.2", "Qwen/Qwen3-Embedding-4B", true, 32},
-		{"XunFei Spark", "spark-x", "", true, 2},
+		{"XunFei Spark", "spark-x2.5-1.7b", "", true, 2},
 	}
 	for _, provider := range providers {
 		if code, err := svc.AddModelProvider(t.Context(), provider.name, "a-owner"); err != nil || code != common.CodeSuccess {
@@ -246,9 +246,6 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				definition := dao.GetModelProviderManager().FindProvider(provider.name)
 				expectedPath, expectedName := "/instance/"+definition.URLSuffix.Chat, provider.chat
-				if provider.name == "XunFei Spark" && body["model"] == "lite" {
-					expectedPath, expectedName = "/instance/v1/chat/completions", "lite"
-				}
 				if r.URL.Path != expectedPath || body["model"] != expectedName {
 					t.Error("configured chat endpoint/name lost", r.URL.Path, body)
 				}
@@ -376,10 +373,35 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 					}
 				}
 				runCLI("a-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, provider.name, instance), true, provider.chat)
-				if provider.name == "DeepInfra" || provider.name == "XunFei Spark" {
-					runCLI("a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), true, "")
+				if provider.name == "XunFei Spark" {
+					requests := calls.Load()
+					// CHECK explicitly requests connection_only. A local Spark list
+					// proves neither remote connectivity nor a valid credential.
+					runCLI("a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), false, "business code 500")
+					path := "/api/v1/providers/" + url.PathEscape(provider.name)
+					_, unsupported, raw := call("GET", path+"/instances/"+instance+"/connection?connection_only=true", "a-owner", nil)
+					if unsupported["code"] != float64(common.CodeServerError) || !strings.Contains(raw, "connection check is unsupported") || calls.Load() != requests {
+						t.Fatal("read-only Spark check must return unsupported without inference")
+					}
+					var endpoint string
+					if err := readback.QueryRow(`SELECT i.extra::jsonb->>'base_url' FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2`, provider.name, instance).Scan(&endpoint); err != nil {
+						t.Fatal(err)
+					}
+					key := provider.name + "-" + instance
+					selection := map[string]any{"api_key": key, "base_url": endpoint, "model_ids": []string{provider.chat}}
+					status, result, raw := call("POST", path+"/connection", "a-owner", selection)
+					report, _ := result["data"].(map[string]any)
+					if status != http.StatusOK || result["code"] != float64(0) || report["model_name"] != provider.chat || report["verified"] != true || report["attempted"] != true || strings.Contains(raw, key) || calls.Load() != requests+1 || snapshot() != before {
+						t.Fatal("explicit Spark verification did not check the selected model once", status, result["code"])
+					}
+					selection["api_key"] = map[string]string{"spark_api_password": key}
+					_, invalid, raw := call("POST", path+"/connection", "a-owner", selection)
+					if invalid["code"] != float64(common.CodeArgumentError) || strings.Contains(raw, key) || calls.Load() != requests+1 || snapshot() != before {
+						t.Fatal("object credential accepted, leaked or reached a provider")
+					}
 				}
 				if provider.name == "DeepInfra" {
+					runCLI("a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), true, "")
 					file := filepath.Join(t.TempDir(), "audio.wav")
 					if err := os.WriteFile(file, []byte("owned audio bytes"), 0600); err != nil {
 						t.Fatal(err)

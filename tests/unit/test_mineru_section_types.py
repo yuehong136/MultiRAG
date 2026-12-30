@@ -96,11 +96,11 @@ def test_parse_pdf_zip_readback_excludes_decoration_and_keeps_scaled_positions(t
     with zipfile.ZipFile(archive, "w") as zipped:
         zipped.writestr("report/vlm/report_content_list.json", json.dumps(outputs))
     archive.seek(0)
-    response = MagicMock()
+    response = MagicMock(status_code=200)
     response.__enter__.return_value = response
     response.headers = {"Content-Type": "application/zip"}
     response.raw = archive
-    monkeypatch.setattr("deepdoc.parser.mineru_parser.requests.post", lambda **kwargs: response)
+    monkeypatch.setattr("deepdoc.parser.mineru_parser.model_http.post", lambda **kwargs: response)
     original_mkdtemp = tempfile.mkdtemp
     scratch: list[Path] = []
 

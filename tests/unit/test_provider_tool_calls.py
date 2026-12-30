@@ -135,8 +135,10 @@ def test_served_chat_tool_catalog(monkeypatch: pytest.MonkeyPatch, filename: str
 @pytest.mark.parametrize(
     ("name", "base", "normal", "tools"),
     [
-        ("Spark-Max", None, "https://spark-api-open.xf-yun.com/v1", "https://spark-api-open.xf-yun.com/v1"),
-        ("spark-x", None, "https://spark-api-open.xf-yun.com/v2", "https://spark-api-open.xf-yun.com/x2"),
+        ("spark-x2.5-1.7b", None, "https://maas-api.cn-huabei-1.xf-yun.com/v2", "https://maas-api.cn-huabei-1.xf-yun.com/v2"),
+        ("custom-account", "https://private.invalid/v1", "https://private.invalid/v1", "https://private.invalid/v1"),
+        ("Spark-Private", "https://private.invalid/v1", "https://private.invalid/v1", "https://private.invalid/v1"),
+        ("spark-x", "https://spark-api-open.xf-yun.com", "https://spark-api-open.xf-yun.com/v2", "https://spark-api-open.xf-yun.com/x2"),
         ("spark-x", "https://spark-api-open.xf-yun.com/v2", "https://spark-api-open.xf-yun.com/v2", "https://spark-api-open.xf-yun.com/v2"),
         ("spark-x", "https://private.invalid/v1", "https://private.invalid/v1", "https://private.invalid/v1"),
     ],
@@ -172,3 +174,10 @@ async def test_mistral_routes_tools_and_native_chat_to_selected_endpoint(monkeyp
     finally:
         await model.async_client.close()
         model.client._client.close()
+
+
+@pytest.mark.parametrize(("name", "key"), [("Spark-Max", "private"), ("spark-x", "private"), ("spark-x2.5-1.7b", '{"spark_api_password":"private"}'), ("spark-x2.5-1.7b", '["private"]')])
+def test_spark_refuses_unbound_credentials_and_retired_names(name: str, key: str) -> None:
+    with pytest.raises(ValueError, match="Spark") as failure:
+        ChatModel["XunFei Spark"](key, name, None)
+    assert "private" not in str(failure.value)

@@ -6,6 +6,7 @@ from sqlalchemy.sql.functions import func
 
 from api.db.db_models import MCPServer
 from api.db.services.common_service import CommonService
+from api.utils.pagination_utils import validate_pagination
 
 
 class MCPServerService(CommonService):
@@ -22,65 +23,23 @@ class MCPServerService(CommonService):
 
     @classmethod
     def get_servers(
-        cls, db: Session, tenant_id: str, id_list: list[str] | None, page_number: int | None, items_per_page: int | None, orderby: str, desc: bool, keywords: str | None
-    ) -> list[dict[str, Any]] | None:
-        """Retrieve all MCP servers associated with a tenant.
-
-        This method fetches all MCP servers for a given tenant, ordered by creation time.
-        It only includes fields for list display.
-
-        Args:
-            db (Session): Database session object.
-            tenant_id (str): The unique identifier of the tenant.
-            id_list (list[str]): Get servers by ID list. Will ignore this condition if None.
-
-        Returns:
-            list[dict]: List of MCP server dictionaries containing MCP server details.
-                       Returns None if no MCP servers are found.
-        """
-        fields = [
-            cls.model.id,
-            cls.model.name,
-            cls.model.server_type,
-            cls.model.url,
-            cls.model.description,
-            cls.model.variables,
-            cls.model.create_date,
-            cls.model.update_date,
-        ]
-
-        query = db.query(*fields).filter(cls.model.tenant_id == tenant_id).order_by(cls.model.create_time.desc())
-
+        cls, db: Session, tenant_id: str, id_list: list[str] | None, page_number: int, items_per_page: int, orderby: str, desc: bool, keywords: str | None
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Count the visible selection and read only its requested page."""
+        validate_pagination(page_number, items_per_page)
+        fields = (cls.model.id, cls.model.name, cls.model.server_type, cls.model.url, cls.model.description, cls.model.variables, cls.model.update_date)
+        query = db.query(*fields).filter(cls.model.tenant_id == tenant_id)
         if id_list:
             query = query.filter(cls.model.id.in_(id_list))
         if keywords:
             query = query.filter(func.lower(cls.model.name).contains(keywords.lower()))
-        if desc:
-            query = query.order_by(getattr(cls.model, orderby).desc(), cls.model.id.desc())
-        else:
-            query = query.order_by(getattr(cls.model, orderby).asc(), cls.model.id.asc())
-        if page_number and items_per_page:
-            offset = (page_number - 1) * items_per_page
-            query = query.offset(offset).limit(items_per_page)
-
-        servers = query.all()
-        if not servers:
-            return None
-
-        server_list = []
-        for server in servers:
-            server_dict = {
-                "id": server.id,
-                "name": server.name,
-                "server_type": server.server_type,
-                "url": server.url,
-                "description": server.description,
-                "variables": server.variables,
-                "update_date": server.update_date,
-            }
-            server_list.append(server_dict)
-
-        return server_list
+        total = query.count()
+        column = getattr(cls.model, orderby)
+        query = query.order_by(column.desc() if desc else column.asc())
+        if orderby != "id":
+            query = query.order_by(cls.model.id.desc() if desc else cls.model.id.asc())
+        records = query.offset((page_number - 1) * items_per_page).limit(items_per_page).all()
+        return [dict(row._mapping) for row in records], total
 
     @classmethod
     def get_by_name_and_tenant(cls, db: Session, name: str, tenant_id: str) -> tuple[bool, MCPServer | None]:

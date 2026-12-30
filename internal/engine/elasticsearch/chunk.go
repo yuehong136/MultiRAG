@@ -21,14 +21,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"multirag/internal/common"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/elastic/go-elasticsearch/v8/esapi"
+	"multirag/internal/common"
 	"multirag/internal/engine/types"
+	"multirag/internal/tokenizer"
 )
 
 var memoryMessageVectorFieldRE = regexp.MustCompile(`^q_\d+_vec$`)
@@ -37,13 +38,64 @@ func mapMemoryMessageESUpdateFields(newValue map[string]interface{}) map[string]
 	doc := make(map[string]interface{}, len(newValue))
 	for k, v := range newValue {
 		switch k {
+		case "status":
+			doc["status_int"] = memoryMessageStatusInt(v)
 		case "remove", "add":
 			doc[k] = v
 		default:
 			doc[mapMemoryMessageESField(k, false)] = v
 		}
 	}
+	if content, ok := newValue["content"].(string); ok {
+		doc["tokenized_content_ltks"] = tokenizeMemoryMessageContent(content)
+	}
 	return doc
+}
+
+// The memory index uses a whitespace analyzer. Preserve the source text and
+// tokenize only the field used by keyword retrieval.
+func mapMemoryMessageToESDoc(message map[string]any) map[string]any {
+	doc := make(map[string]any, len(message)+1)
+	for k, v := range message {
+		switch k {
+		case "message_type":
+			doc["message_type_kwd"] = v
+		case "status":
+			doc["status_int"] = memoryMessageStatusInt(v)
+		case "content":
+			content, _ := v.(string)
+			doc["content_ltks"] = content
+			doc["tokenized_content_ltks"] = tokenizeMemoryMessageContent(content)
+		case "memory_id", "message_id", "source_id", "agent_id", "user_id", "session_id", "valid_at", "invalid_at", "forget_at", "doc_id":
+			doc[k] = v
+		default:
+			if memoryMessageVectorFieldRE.MatchString(k) {
+				doc[k] = v
+			}
+		}
+	}
+	return doc
+}
+
+func tokenizeMemoryMessageContent(content string) string {
+	coarse, err := tokenizer.Tokenize(content)
+	if err != nil || strings.TrimSpace(coarse) == "" {
+		common.Warn("memory tokenizer unavailable, using source text")
+		return content
+	}
+	fine, err := tokenizer.FineGrainedTokenize(coarse)
+	if err != nil || strings.TrimSpace(fine) == "" {
+		common.Warn("memory fine tokenizer unavailable, using coarse tokens")
+		return coarse
+	}
+	return fine
+}
+
+func memoryMessageStatusInt(value any) int {
+	if memoryMessageStatusBool(value) {
+		return 1
+	}
+	return 0
 }
 
 func mapMemoryMessageESConditionFields(condition map[string]interface{}) map[string]interface{} {
@@ -137,7 +189,7 @@ func memoryMessageStatusBool(value interface{}) bool {
 	}
 }
 
-func (e *elasticsearchEngine) getMemoryMessage(ctx context.Context, index, id string, memories []string) (any, error) {
+func (e *Engine) getMemoryMessage(ctx context.Context, index, id string, memories []string) (any, error) {
 	number, err := types.MemoryMessageID(index, id, memories)
 	if err != nil {
 		return nil, err
@@ -167,7 +219,7 @@ func (e *elasticsearchEngine) getMemoryMessage(ctx context.Context, index, id st
 	return hit.Source, nil
 }
 
-func (e *elasticsearchEngine) updateSingleMemoryMessage(ctx context.Context, index, memory string, condition, updates map[string]any) error {
+func (e *Engine) updateSingleMemoryMessage(ctx context.Context, index, memory string, condition, updates map[string]any) error {
 	id, number, status, err := types.MemoryStatusUpdate(index, memory, condition, updates)
 	if err != nil {
 		return err
@@ -229,7 +281,7 @@ func parseMemoryMessageVectorSize(field string) (int, bool) {
 	return vectorSize, true
 }
 
-func (e *elasticsearchEngine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
+func (e *Engine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
 	req := esapi.IndicesGetMappingRequest{
 		Index: []string{indexName},
 	}
@@ -274,7 +326,7 @@ func (e *elasticsearchEngine) memoryMessageVectorMappingExists(ctx context.Conte
 	return true, nil
 }
 
-func (e *elasticsearchEngine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
+func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
 	if vectorSize <= 0 || vectorSize > 4096 {
 		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
 	}
@@ -315,7 +367,7 @@ func (e *elasticsearchEngine) ensureMemoryMessageVectorMapping(ctx context.Conte
 	return nil
 }
 
-func (e *elasticsearchEngine) ensureMemoryMessageVectorMappingsForDocs(ctx context.Context, indexName string, chunks []map[string]interface{}) error {
+func (e *Engine) ensureMemoryMessageVectorMappingsForDocs(ctx context.Context, indexName string, chunks []map[string]interface{}) error {
 	seen := map[int]struct{}{}
 	for _, chunk := range chunks {
 		for field := range chunk {
@@ -335,7 +387,7 @@ func (e *elasticsearchEngine) ensureMemoryMessageVectorMappingsForDocs(ctx conte
 	return nil
 }
 
-func (e *elasticsearchEngine) ensureMemoryMessageSearchVectorMappings(ctx context.Context, indexNames []string, vectorFieldName string, fallbackVectorSize int) error {
+func (e *Engine) ensureMemoryMessageSearchVectorMappings(ctx context.Context, indexNames []string, vectorFieldName string, fallbackVectorSize int) error {
 	vectorSize, ok := parseMemoryMessageVectorSize(vectorFieldName)
 	if !ok || vectorSize != fallbackVectorSize {
 		return fmt.Errorf("invalid memory vector dimension")
@@ -423,18 +475,33 @@ func getMemoryMessageMapping(vectorSize int) map[string]interface{} {
 
 // InsertMemoryMessage uses the same physical key and field names as Python.
 // Create-only semantics protect history if a restored Redis counter is stale.
-func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, memory string, raw map[string]any) ([]string, error) {
+func (e *Engine) InsertMemoryMessage(ctx context.Context, index, memory string, raw map[string]any) ([]string, error) {
 	id, _ := raw["id"].(string)
 	number, err := types.MemoryMessageID(index, id, []string{memory})
-	if err != nil || number <= 0 || raw["message_id"] != number || raw["memory_id"] != memory || raw["message_type_kwd"] != "raw" {
+	if err != nil || number <= 0 || raw["message_id"] != number || raw["memory_id"] != memory || raw["message_type"] == nil {
 		return nil, fmt.Errorf("invalid memory message")
 	}
-	record := map[string]any{}
-	for _, field := range []string{"memory_id", "message_id", "source_id", "message_type_kwd", "agent_id", "user_id", "session_id", "content_ltks", "tokenized_content_ltks", "valid_at", "status_int"} {
-		record[field] = raw[field]
+	sourceID, ok := raw["source_id"].(int64)
+	kind, _ := raw["message_type"].(string)
+	content, _ := raw["content"].(string)
+	if !ok || strings.TrimSpace(content) == "" {
+		return nil, fmt.Errorf("invalid memory source or content")
 	}
+	switch kind {
+	case "raw":
+		if sourceID != 0 {
+			return nil, fmt.Errorf("invalid raw memory source")
+		}
+	case "semantic", "episodic", "procedural":
+		if sourceID <= 0 || sourceID == number {
+			return nil, fmt.Errorf("invalid extracted memory source")
+		}
+	default:
+		return nil, fmt.Errorf("invalid memory type")
+	}
+	record := mapMemoryMessageToESDoc(raw)
 	dimensions := 0
-	for field, value := range raw {
+	for field, value := range record {
 		size, ok := parseMemoryMessageVectorSize(field)
 		if !ok {
 			continue
@@ -444,7 +511,6 @@ func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, me
 			return nil, fmt.Errorf("invalid memory vector")
 		}
 		dimensions = size
-		record[field] = vector
 	}
 	if dimensions == 0 {
 		return nil, fmt.Errorf("missing memory vector")
@@ -473,7 +539,7 @@ func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, me
 
 // AdjustChunkPagerank atomically adjusts pagerank_fea and clamps it to
 // [minWeight, maxWeight].
-func (e *elasticsearchEngine) AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error {
+func (e *Engine) AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error {
 	if strings.TrimSpace(kbID) == "" || strings.TrimSpace(chunkID) == "" {
 		return fmt.Errorf("dataset and chunk IDs are required")
 	}

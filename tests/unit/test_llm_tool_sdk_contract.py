@@ -4,7 +4,9 @@ import asyncio
 import json
 import os
 import socket
+import struct
 import threading
+import zlib
 from collections.abc import AsyncIterator, Iterator
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +27,8 @@ from core.llm.chat_model.models.deepseek_chat import DeepSeekChat
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.tool_decorator import tool
 from tests.support.openai_http import finish_test_logging, intercept_chat
+
+pytestmark = pytest.mark.usefixtures("owned_model_http")
 
 CALLS = [
     {"id": "call-first", "type": "function", "function": {"name": "first", "arguments": '{ "query": "中文", "n": 1 }'}},
@@ -155,6 +159,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
         assert len(requests) == 2
         messages = requests[1]["messages"]
         assert [message["role"] for message in messages] == ["user", "assistant", "tool", "tool"]
+        assert messages[1]["content"] is None
         assert messages[1]["reasoning_content"] == "tool reason"
         assert messages[1]["tool_calls"] == ([{**call, "index": i} for i, call in enumerate(CALLS)] if stream else CALLS)
         assert messages[2:] == [{"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"content": call["function"]["name"]})} for call in CALLS]
@@ -172,7 +177,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
             # The single-call API has no active loop callers but shares the same contract.
             single_history: list[dict[str, Any]] = []
             model._append_history(single_history, decoded_calls[0], {"content": "first"}, reasoning_content="tool reason")
-            assert single_history == [{"role": "assistant", "tool_calls": [CALLS[0]], "reasoning_content": "tool reason"}, messages[2]]
+            assert single_history == [{"role": "assistant", "content": None, "tool_calls": [CALLS[0]], "reasoning_content": "tool reason"}, messages[2]]
     finally:
         if backend == "sync":
             model.client.close()
@@ -202,7 +207,10 @@ def loopback_llm(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state.requests.append(body)
             state.paths.append(self.path)
-            state.authorized.append(self.headers.get("Authorization") == "Bearer controlled-key")
+            if "/deployments/" in self.path:
+                state.authorized.append(self.headers.get("api-key") == "controlled-key" and "Authorization" not in self.headers)
+            else:
+                state.authorized.append(self.headers.get("Authorization") == "Bearer controlled-key")
             req = httpx.Request("POST", state.url + self.path)
             response = _http_response(req, stream=bool(body.get("stream")), final=state.plain or len(state.requests) == 2)
             if hasattr(state, "native"):
@@ -268,6 +276,8 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("Astraflow", "MiniMax-M2", id="Astraflow"),
         pytest.param("Avian", "deepseek/deepseek-v3.2", id="Avian"),
         pytest.param("BaiChuan", "Baichuan-M2", id="BaiChuan"),
+        pytest.param("BaiduYiyan", "ernie-4.5", id="BaiduYiyan"),
+        pytest.param("Azure-OpenAI", "gpt-4o", id="Azure-OpenAI"),
         pytest.param("CometAPI", "claude-sonnet-4-6", id="CometAPI"),
         pytest.param("DeepInfra", "deepseek-ai/DeepSeek-V3.2", id="DeepInfra"),
         pytest.param("FuturMix", "claude-haiku-4-5-20251001", id="FuturMix"),
@@ -275,6 +285,7 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("Tencent Hunyuan", "deepseek-v3.2", id="Tencent-Hunyuan"),
         pytest.param("Jiekou.AI", "deepseek-v4-flash", id="Jiekou.AI"),
         pytest.param("LongCat", "LongCat-2.0-Preview", id="LongCat"),
+        pytest.param("LongCat", "LongCat-2.0", id="LongCat-2.0"),
         pytest.param("Mistral", "codestral-latest", id="Mistral"),
         pytest.param("n1n", "claude-sonnet-4-6", id="n1n"),
         pytest.param("NovitaAI", "deepseek/deepseek-v4-pro", id="NovitaAI"),
@@ -282,12 +293,16 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("OpenRouter", "google/gemma-4-31b-it", id="OpenRouter"),
         pytest.param("OrcaRouter", "orcarouter/auto", id="OrcaRouter"),
         pytest.param("PPIO", "01-ai/yi-1.5-34b-chat", id="PPIO"),
+        pytest.param("Perplexity", "sonar", id="Perplexity"),
+        pytest.param("RAGcon", "chat", id="RAGcon"),
+        pytest.param("Xinference", "local-chat", id="Xinference"),
         pytest.param("StepFun", "step-1-128k", id="StepFun"),
         pytest.param("TogetherAI", "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", id="TogetherAI"),
         pytest.param("TokenPony", "deepseek-ocr", id="TokenPony"),
         pytest.param("Upstage", "solar-mini", id="Upstage"),
         pytest.param("xAI", "grok-3", id="xAI"),
         pytest.param("XunFei Spark", "spark-x", id="XunFei-Spark"),
+        pytest.param("XunFei Spark", "spark-x2.5-1.7b", id="XunFei-MaaS"),
         pytest.param("GPUStack", "local-chat", id="GPUStack"),
         pytest.param("HuggingFace", "local-chat", id="HuggingFace"),
         pytest.param("LM-Studio", "local-chat", id="LM-Studio"),
@@ -321,8 +336,10 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
 
     monkeypatch.setattr(TenantLLMService, "increase_usage_by_id_async", classmethod(record))
     credential = json.dumps({"api_key": "controlled-key", "endpoint_id": "ep-ark-test"}) if factory == "VolcEngine" else "controlled-key"
-    if factory == "XunFei Spark":
-        credential = json.dumps({"spark_api_password": "controlled-key", "spark_api_secret": "never-forward"})
+    if factory == "Azure-OpenAI":
+        credential = json.dumps({"api_key": "controlled-key", "api_version": "2024-10-21"})
+    if factory == "XunFei Spark" and model_name == "spark-x":
+        credential = json.dumps({"spark_app_id": "fixture", "spark_api_key": "speech", "spark_api_password": "controlled-key", "spark_api_secret": "never-forward"})
     url = loopback_llm.url.removesuffix("/v1") if factory == "HuaweiCloud" else loopback_llm.url
     config = {"id": 17, "llm_name": model_name, "llm_factory": factory, "mdl_type": "chat", "api_key": credential, "api_base": url, "is_tools": True}
     bundle = LLMBundle(db, "controlled-tenant", config, max_retries=0, max_rounds=1)
@@ -343,7 +360,9 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
     try:
         history = [{"role": "user", "content": "hello"}]
         mode = "enabled" if stream else "disabled"
-        conf = {"thinking": mode} if factory in {"HuaweiCloud", "Qiniu"} else {}
+        conf: dict[str, Any] = {"thinking": mode} if factory in {"HuaweiCloud", "Qiniu", "XunFei Spark"} else {}
+        if model_name == "spark-x2.5-1.7b":
+            conf["max_tokens"] = 37
         if stream:
             parts = [part async for part in bundle.async_chat_streamly("", history, conf)]
             answer = "".join(parts)
@@ -353,12 +372,31 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert session.started == ["first", "second"] and session.finished == ["second", "first"]
         assert history == [{"role": "user", "content": "hello"}]
         assert len(loopback_llm.requests) == 2
-        assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
+        continuation = loopback_llm.requests[1]["messages"]
+        assert [msg["role"] for msg in continuation] == ["user", "assistant", "tool", "tool"]
+        assert continuation[1]["content"] is None
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
-        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com", "GreenPT"}:
+        if factory == "Perplexity":
+            assert loopback_llm.authorized == [True, True]
+            assert loopback_llm.paths == ["/v1/sonar"] * 2
+        if factory in {"Perplexity", "RAGcon", "Xinference", "VLLM", "XunFei Spark", "OrcaRouter", "TokenPony", "TokenHub", "TogetherAI", "StepFun", "PPIO", "Upstage", "xAI", "Qiniu", "VolcEngine"}:
+            for body in loopback_llm.requests:
+                assert body.get("stream_options") == ({"include_usage": True} if stream else None)
+        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com", "GreenPT", "LongCat"}:
             assert loopback_llm.authorized == [True, True]
             assert loopback_llm.paths == ["/v1/chat/completions"] * 2
             assert [body["model"] for body in loopback_llm.requests] == [model_name] * 2
+        if factory in {"302.AI", "Astraflow", "Avian", "Azure-OpenAI", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Groq", "LongCat", "NVIDIA", "SILICONFLOW", "Tongyi-Qianwen"}:
+            assert loopback_llm.authorized == [True, True]
+            for body in loopback_llm.requests:
+                assert body.get("stream_options") == ({"include_usage": True} if stream else None)
+            if factory == "Azure-OpenAI":
+                assert loopback_llm.paths == ["/v1/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"] * 2
+        if factory == "XunFei Spark":
+            for body in loopback_llm.requests:
+                assert body["thinking"] == {"type": mode}
+                if model_name == "spark-x2.5-1.7b":
+                    assert body["max_completion_tokens"] == 37 and "max_tokens" not in body
         if factory in {"HuaweiCloud", "Qiniu"}:
             for body in loopback_llm.requests:
                 if model_name == "DeepSeek-V3":
@@ -375,7 +413,6 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
             if factory == "HuaweiCloud":
                 expected_model = model_name.lower()
             assert [body["model"] for body in loopback_llm.requests] == [expected_model, expected_model]
-            continuation = loopback_llm.requests[1]["messages"]
             assert [item["id"] for item in continuation[1]["tool_calls"]] == ["call-first", "call-second"]
             assert [message["tool_call_id"] for message in continuation[2:]] == ["call-first", "call-second"]
             assert [json.loads(call["function"]["arguments"]) for call in continuation[1]["tool_calls"]] == [{"query": "中文", "n": 1}, {"query": "two"}]
@@ -593,3 +630,50 @@ async def test_cohere_broken_stream_never_executes_partial_calls(loopback_llm: A
     result = "".join(piece for piece in [part async for part in model.async_chat_streamly_with_tools("", [{"role": "user", "content": "hi"}], {})] if isinstance(piece, str))
     assert "**ERROR**" in result and "sensitive" not in result and "controlled-key" not in result
     assert not session.started and len(loopback_llm.requests) == 1
+
+
+def _bedrock_frame(event: str, payload: dict[str, Any]) -> bytes:
+    headers = b""
+    for key, value in ((b":message-type", b"event"), (b":event-type", event.encode()), (b":content-type", b"application/json")):
+        headers += bytes([len(key)]) + key + struct.pack(">BH", 7, len(value)) + value
+    data = json.dumps(payload).encode()
+    prelude = struct.pack(">II", 16 + len(headers) + len(data), len(headers))
+    frame = prelude + struct.pack(">I", zlib.crc32(prelude)) + headers + data
+    return frame + struct.pack(">I", zlib.crc32(frame))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_bedrock_converse_registered_usage(monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    requests: list[str] = []
+    usage = {"inputTokens": 7, "outputTokens": 3, "totalTokens": 10}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        assert request.url.host == "bedrock-runtime.us-east-1.amazonaws.com"
+        assert request.headers["Authorization"].startswith("AWS4-HMAC-SHA256 ")
+        assert json.loads(request.content)["messages"][0]["content"][0]["text"] == "question"
+        if stream:
+            events = [
+                ("messageStart", {"role": "assistant"}),
+                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "answer"}}),
+                ("contentBlockStop", {"contentBlockIndex": 0}),
+                ("messageStop", {"stopReason": "end_turn"}),
+                ("metadata", {"usage": usage, "metrics": {"latencyMs": 11}}),
+            ]
+            return httpx.Response(200, headers={"Content-Type": "application/vnd.amazon.eventstream"}, content=b"".join(_bedrock_frame(kind, body) for kind, body in events))
+        return httpx.Response(200, json={"output": {"message": {"role": "assistant", "content": [{"text": "answer"}]}}, "stopReason": "end_turn", "usage": usage, "metrics": {"latencyMs": 11}})
+
+    intercept_chat(monkeypatch, respond)
+    model_id = "anthropic.claude-3-5-sonnet-20240620-v1:0"
+    credentials = json.dumps({"auth_mode": "access_key_secret", "bedrock_ak": "local-key", "bedrock_sk": "local-secret", "bedrock_region": "us-east-1"})
+    model = ChatModel["Bedrock"](credentials, model_id, provider="Bedrock", max_retries=0)
+    messages = [{"role": "user", "content": "question"}]
+    if stream:
+        parts = [p async for p in model.async_chat_streamly("", messages, {"max_tokens": 128})]
+        answer, total = "".join(parts[:-1]), parts[-1]
+    else:
+        answer, total = await model.async_chat("", messages, {"max_tokens": 128})
+    assert len(requests) == 1 and requests[0].endswith("/converse-stream" if stream else "/converse")
+    assert answer == "answer"
+    assert (total, total.prompt, total.completion, total.calls) == (10, 7, 3, 1)

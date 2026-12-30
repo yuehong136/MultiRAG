@@ -43,7 +43,8 @@ def test_registered_provider_scores_share_public_scale(
     requests: list[dict[str, Any]] = []
     score_field = "logit" if factory == "NVIDIA" else "relevance_score"
 
-    def post_json(url: str, *, headers: dict[str, str], json: dict[str, Any]) -> dict[str, Any]:
+    def post_json(url: str, *, headers: dict[str, str], json: dict[str, Any], allow_private: bool) -> dict[str, Any]:
+        assert not allow_private
         requests.append(json)
         results = [{"index": index, score_field: score} for index, score in reversed(list(enumerate(raw)))]
         return {"rankings" if factory == "NVIDIA" else "results": results, "usage": {"total_tokens": 17}}

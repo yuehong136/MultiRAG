@@ -21,10 +21,10 @@ import (
 	filesvc "multirag/internal/service/file"
 
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -66,10 +66,23 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 	}
 	mode := query.Get("mode")
 	if len(query) == 0 {
-		mode = "add"
+		mode = "replace"
 	}
-	var req service.LinkToDatasetsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	// Use exact wire keys. encoding/json struct matching would accept KB_IDS
+	// alongside kb_ids and could silently override a nonempty target set.
+	var fields map[string][]string
+	if err := bindObjectJSON(c, &fields); err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid conversion request.")
+		return
+	}
+	for key := range fields {
+		if key != "file_ids" && key != "kb_ids" && key != "remove_kb_ids" {
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid conversion request.")
+			return
+		}
+	}
+	req := service.LinkToDatasetsRequest{FileIDs: fields["file_ids"], KBIDs: fields["kb_ids"], RemoveKBIDs: fields["remove_kb_ids"]}
+	if req.FileIDs == nil || req.KBIDs == nil {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid conversion request.")
 		return
 	}
@@ -98,7 +111,7 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 // @Param parent_id query string false "parent folder ID (empty means root folder)"
 // @Param keywords query string false "search keywords (case-insensitive)"
 // @Param page query int false "page number (default: 1, min: 1)"
-// @Param page_size query int false "items per page (default: 15, min: 1, max: 100)"
+// @Param page_size query int false "items per page (default: 30, min: 1, max: 100)"
 // @Param orderby query string false "order by field (default: create_time)"
 // @Param desc query bool false "descending order (default: true)"
 // @Success 200 {object} service.ListFilesResponse
@@ -114,39 +127,11 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 	parentID := c.Query("parent_id")
 	keywords := c.Query("keywords")
 
-	// Parse page (default: 1, min: 1)
-	page := 1
-	if pageStr := c.Query("page"); pageStr != "" {
-		if p, err := strconv.Atoi(pageStr); err == nil {
-			if p < 1 {
-				common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page parameter: must be at least 1")
-				return
-			}
-			page = p
-		} else {
-			common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page parameter: must be a positive integer")
-			return
-		}
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeParamError, nil, err.Error())
+		return
 	}
-
-	// Parse page_size (default: 15, min: 1, max: 100)
-	pageSize := 15
-	if pageSizeStr := c.Query("page_size"); pageSizeStr != "" {
-		if ps, err := strconv.Atoi(pageSizeStr); err == nil {
-			if ps < 1 {
-				common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page_size parameter: must be at least 1")
-				return
-			}
-			if ps > 100 {
-				ps = 100
-			}
-			pageSize = ps
-		} else {
-			common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page_size parameter: must be a positive integer")
-			return
-		}
-	}
-
 	orderby := c.DefaultQuery("orderby", "create_time")
 	desc := true
 	if descStr := c.Query("desc"); descStr != "" {
@@ -340,9 +325,31 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 
 	contentType := c.ContentType()
 
-	if strings.Contains(contentType, "multipart/form-data") {
-		if err := c.Request.ParseMultipartForm(32 << 20); err != nil {
-			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Failed to parse multipart form: "+err.Error())
+	if strings.EqualFold(contentType, "multipart/form-data") {
+		limit := filesvc.DeploymentUploadMaxBytes()
+		tooLarge := func() {
+			common.ResponseWithHttpCodeData(c, http.StatusRequestEntityTooLarge, common.CodeBadRequest, nil, "Request exceeds deployment upload limit.")
+		}
+		if c.Request.ContentLength > limit {
+			tooLarge()
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		err := c.Request.ParseMultipartForm(32 << 20)
+		if c.Request.MultipartForm != nil {
+			defer c.Request.MultipartForm.RemoveAll()
+		}
+		if err == nil {
+			// Multipart parsing may stop at the final boundary before an epilogue.
+			_, err = io.Copy(io.Discard, c.Request.Body)
+		}
+		if err != nil {
+			var overflow *http.MaxBytesError
+			if errors.As(err, &overflow) {
+				tooLarge()
+			} else {
+				common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Failed to parse multipart form.")
+			}
 			return
 		}
 
@@ -383,7 +390,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 			}
 		}
 
-		result, err := h.fileService.UploadFile(c.Request.Context(), userID, parentID, files)
+		result, err := h.fileService.UploadFile(c.Request.Context(), userID, parentID, files, limit)
 		if err != nil {
 			if errors.Is(err, dao.ErrSkillManagedFile) {
 				common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")
@@ -586,7 +593,7 @@ func (h *FileHandler) Download(c *gin.Context) {
 	var blob []byte
 	var getErr error
 	if file.Location != nil && *file.Location != "" {
-		blob, getErr = storageImpl.Get(file.ParentID, *file.Location)
+		blob, getErr = storageImpl.Get(c.Request.Context(), file.ParentID, *file.Location)
 	}
 
 	// If blob is empty, try fallback via file2document
@@ -600,7 +607,7 @@ func (h *FileHandler) Download(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		blob, getErr = storageImpl.Get(storageAddr.Bucket, storageAddr.Name)
+		blob, getErr = storageImpl.Get(c.Request.Context(), storageAddr.Bucket, storageAddr.Name)
 	}
 
 	// Check if we got valid data

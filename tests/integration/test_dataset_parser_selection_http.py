@@ -35,7 +35,7 @@ def test_retired_tag_no_write_or_implicit_reactivation(contracts: dict[str, Any]
     with env["engine"].begin() as conn:
         conn.execute(sa.update(Knowledgebase).where(Knowledgebase.id == identifier).values(pipeline_id="f" * 32))
     canvas = stored(env, identifier)
-    assert request_api(env, "PUT", path, credential=env["keys"][0], payload={"ext": {"pipeline_id": ""}}).json()["code"] != 0
+    assert request_api(env, "PUT", path, credential=env["keys"][0], payload={"pipeline_id": ""}).json()["code"] != 0
     assert stored(env, identifier) == canvas
     assert api(env, "PUT", path, {"chunk_method": "book"})["data"]["chunk_method"] == "book"
     migrated = stored(env, identifier)

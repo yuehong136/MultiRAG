@@ -118,6 +118,7 @@
 | `opensearch` | opensearch01 | OpenSearch 搜索引擎 |
 | `milvus` | milvus-standalone, milvus-etcd, milvus-minio, milvus-volume-init | Milvus 3.0.6 Standalone；volume-init 是一次性卷权限初始化 |
 | `infinity` | infinity | Infinity 向量数据库 |
+| `serenedb` | serenedb | SereneDB 26.07.5 文档检索与元数据 |
 | `oceanbase` | oceanbase | OceanBase 向量数据库 |
 | `tei-cpu` | tei-cpu | TEI 服务（CPU 版本） |
 | `tei-gpu` | tei-gpu | TEI 服务（GPU 版本） |
@@ -136,6 +137,17 @@ Infinity 使用 `linux/amd64` 镜像，主机或其模拟器需要支持 x86-64-
 已有 Milvus 数据卷在启动新镜像前，先按 [Milvus 升级与恢复](../docs/references/milvus-upgrade.md)
 完成停写边界、独立备份与恢复演练。3.0.6 使用非 root 用户，`milvus-volume-init` 按官方配置
 准备专属数据卷后才启动服务；升级后的卷不能靠换回旧镜像恢复。
+
+### 可选的 SereneDB 文档存储
+
+仅在新实例或已单独验证索引重建的环境启用。设置 `DOC_ENGINE=serenedb`，通过部署环境提供
+独立的非空 `SERENEDB_PASSWORD`。先启动 `serenedb` 服务，健康检查成功后再启动使用同一
+配置的 API、摄取和检索进程。镜像使用 `serenedb_data` 卷，端口 7890 仅在 Compose 网络中可达。
+修改已有卷的密码需要先在服务端轮换账户凭据。
+
+文档、向量和检索元数据存放在 SereneDB。应用关系库仍为 PostgreSQL，对象存储和队列继续沿用
+当前配置。切换引擎不会搬迁旧索引，回切前保留旧卷并核对增量数据。此选项没有消息记忆存储实现。
+外部实例及 TLS 配置见[配置与资源](../docs/development.md#配置与资源)。
 
 ### 可选的 ClickHouse 和 Jaeger
 
@@ -391,6 +403,8 @@ HF_ENDPOINT=https://hf-mirror.com uv run --script ragflow_deps/download_deps.py 
 
 ### Redis 配置
 
+Compose 中的 Valkey 默认使用 `volatile-lru`。达到内存上限时只淘汰设置了过期时间的键，保留共享认证密钥等持久数据。没有可淘汰的键时，写入可能因内存不足失败。请监控 `used_memory`、`evicted_keys` 和写入错误，按工作集调整内存。外部 Redis 的策略由运维方配置。
+
 - `REDIS_CONF_PATH`  
   Redis 配置文件在容器内的路径。默认值为 `/etc/redis/redis.conf`。
 
@@ -499,7 +513,9 @@ nginx/
 `API_PROXY_SCHEME=python|go|hybrid` 选择源（缺省为 `python`），复制到
 `/etc/nginx/conf.d/multirag.conf`；`nginx.conf` 只 include 这个生成文件。
 该目标必须留在容器可写层，不能用宿主文件或只读 ConfigMap 占住。
-挂可写宿主文件会被启动时的复制覆盖；挂只读文件会使复制失败。
+挂可写宿主文件会被启动时的复制覆盖，挂只读文件会使复制失败。启用 Web Server 时，
+站点源缺失、复制失败或 Nginx 无法用 `/etc/nginx/nginx.conf` 启动都会中止入口脚本。
+前端单独构建。需要此容器提供静态页面时，将 Web 的 `dist` 目录只读挂载到 `/multirag/web/dist`。
 
 本地覆盖应只读挂到选用模式的源路径。例如 Python 模式：
 

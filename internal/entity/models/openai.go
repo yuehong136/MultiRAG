@@ -19,9 +19,6 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 		if err != nil {
 			return nil, err
 		}
-		if stream {
-			body["stream_options"] = map[string]any{"include_usage": true}
-		}
 		addBoundChatTools(body, cfg, stream)
 		if cfg != nil {
 			if cfg.FrequencyPenalty != nil {
@@ -32,10 +29,11 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 			}
 		}
 		if strings.Contains(strings.ToLower(name), "qwen3") {
-			body["enable_thinking"] = cfg != nil && cfg.Thinking != nil && *cfg.Thinking
+			body["enable_thinking"] = RequiresQwen3Thinking(name) || (cfg != nil && cfg.Thinking != nil && *cfg.Thinking)
 		}
 		return body, nil
 	})
+	d.parser = OpenAIParserConfig
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &OpenAIModel{d}
 }

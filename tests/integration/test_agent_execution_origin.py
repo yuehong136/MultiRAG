@@ -130,6 +130,17 @@ def test_http_shared_published_sessions_are_owned_by_runner(release_api: dict[st
     with Session(env["engine"]) as db:
         origin = db.get(AgentExecutionOrigin, session_id)
         assert origin is not None and origin.platform_user_id == env["owners"][1] and origin.tenant_id == env["owners"][0]
+    path = f"{env['base']}/api/v1/agents/{agent_id}/sessions"
+    own = env["client"].get(path + "/" + session_id, headers=headers, timeout=30).json()
+    assert own["retcode"] == 0 and own["data"]["id"] == session_id
+    member = env["client"].get(path, headers=headers, timeout=30).json()
+    assert member["total"] == 1 and member["data"] == [{"id": session_id, "name": own["data"]["name"]}]
+    assert env["client"].get(path, headers=headers, params={"user_id": env["owners"][0]}, timeout=30).json()["total"] == 0
+    assert env["client"].get(path, headers=headers, params={"exp_user_id": env["owners"][0]}, timeout=30).json()["retcode"] != 0
+    second = env["client"].get(path, headers=headers, params={"page": 2, "page_size": 1}, timeout=30).json()
+    assert second["total"] == 1 and second["data"] == []
+    owner_list = env["client"].get(path, timeout=30).json()
+    assert owner_list["total"] == 1 and owner_list["data"][0]["messages"] == own["data"]["messages"]
     owner_response = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json={"agent_id": agent_id, "session_id": session_id, "stream": False}, timeout=30)
     assert owner_response.status_code == 403 and owner_response.json()["retcode"] != 0
     with Session(env["engine"]) as db:
@@ -222,8 +233,8 @@ def test_explorer_session_titles_and_turns_use_the_saved_actor(release_api: dict
     with Session(env["engine"]) as db:
         row = db.get(API4Conversation, auto_id)
         assert row is not None and row.round == 2 and row.name == title and row.exp_user_id == owner
-    names = env["client"].get(sessions, params={"exp_user_id": owner}, timeout=30)
-    assert names.json()["data"]["total"] == 2
-    assert {item["id"]: item["name"] for item in names.json()["data"]["sessions"]} == {auto_id: title, draft_id: "My draft"}
-    other = env["client"].get(sessions, params={"exp_user_id": env["owners"][1]}, timeout=30)
-    assert other.json()["data"] == {"total": 0, "sessions": []}
+    names = env["client"].get(sessions, params={"user_id": owner}, timeout=30)
+    assert names.json()["total"] == 2
+    assert {item["id"]: item["name"] for item in names.json()["data"]} == {auto_id: title, draft_id: "My draft"}
+    other = env["client"].get(sessions, params={"user_id": env["owners"][1]}, timeout=30)
+    assert other.json() == {"code": 0, "message": "success", "total": 0, "data": []}

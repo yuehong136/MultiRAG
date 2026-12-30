@@ -215,11 +215,15 @@ func HypergraphPrompts(parserConfig map[string]any, lang string) (nodePrompt, ed
 	if autotype == TypeSet {
 		unique = "Items must be unique. "
 	}
-	nodeParts = append(nodeParts,
-		"## Response Format:\n"+
-			"Reply with a single JSON object of the form: "+
-			fmt.Sprintf(`{"items": [%s, ...]}.`, entSkel)+"\n"+
-			fmt.Sprintf(`Auto-type: %q. `, string(autotype))+unique+"Return JSON only, no commentary.")
+	if parserConfig["rechunk"] == true {
+		nodeParts = append(nodeParts, groupingRules(parserConfig, lang), fmt.Sprintf("## Response Format:\nReturn a single JSON object {\"chunks\":[{\"id\":\"c1\",\"source_chunk_ids\":[\"t1-t3\"]}],\"items\":[%s]}. Items must reference the supporting group IDs only, e.g. source_chunk_ids=[\"c1\"].", entSkel))
+	} else {
+		nodeParts = append(nodeParts,
+			"## Response Format:\n"+
+				"Reply with a single JSON object of the form: "+
+				fmt.Sprintf(`{"items": [%s, ...]}.`, entSkel)+"\n"+
+				fmt.Sprintf(`Auto-type: %q. `, string(autotype))+unique+"Return JSON only, no commentary.")
+	}
 	nodePrompt = strings.Join(nodeParts, "\n\n")
 
 	if len(relationsCfg) == 0 {

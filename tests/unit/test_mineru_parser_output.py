@@ -9,6 +9,7 @@ hybrid→hybrid_<method>、vlm→vlm），旧的「顶层 / 同名嵌套目录�
 """
 
 import json
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -85,42 +86,40 @@ def test_read_output_reports_every_attempted_path(parser, tmp_path):
     assert f"{_STEM}_content_list.json" in message
 
 
-class _FakeResponse:
-    def __init__(self, content_type):
-        self.headers = {"Content-Type": content_type}
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        return False
-
-    def raise_for_status(self):
-        return None
-
-
-def test_run_mineru_api_rejects_non_zip_response(parser, tmp_path, monkeypatch):
-    """非 zip 响应当场失败，不再 warning 后继续跑到找不到输出。"""
+def test_run_mineru_api_rejects_non_zip_response(parser: MinerUParser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """原始解析收到非 ZIP 响应时立即失败。"""
     from deepdoc.parser import mineru_parser as module
 
     pdf = tmp_path / "doc.pdf"
     pdf.write_bytes(b"%PDF-1.4")
-    monkeypatch.setattr(module.requests, "post", lambda **kwargs: _FakeResponse("application/json"))
+    body = BytesIO(b"{}")
+
+    def post(**kwargs: Any) -> requests.Response:
+        assert kwargs["url"] == "http://mineru.local/file_parse"
+        assert kwargs["allow_redirects"] is False and kwargs["stream"] is True
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "application/json"
+        response.raw = body
+        return response
+
+    monkeypatch.setattr(module.model_http, "post", post)
 
     with pytest.raises(RuntimeError, match="not zip returned from api"):
         parser._run_mineru_api(pdf, tmp_path, module.MinerUParseOptions())
+    assert body.closed
 
 
-def test_run_mineru_api_wraps_request_errors(parser, tmp_path, monkeypatch):
+def test_run_mineru_api_wraps_request_errors(parser: MinerUParser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from deepdoc.parser import mineru_parser as module
 
     pdf = tmp_path / "doc.pdf"
     pdf.write_bytes(b"%PDF-1.4")
 
-    def _boom(**kwargs):
+    def _boom(**kwargs: Any) -> requests.Response:
         raise requests.ConnectionError("connection refused")
 
-    monkeypatch.setattr(module.requests, "post", _boom)
+    monkeypatch.setattr(module.model_http, "post", _boom)
 
     with pytest.raises(RuntimeError, match="api failed with exception"):
         parser._run_mineru_api(pdf, tmp_path, module.MinerUParseOptions())

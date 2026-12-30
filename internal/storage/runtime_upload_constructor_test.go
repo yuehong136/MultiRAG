@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -10,7 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 // Exercise actual constructors before replacing only the SDK transport. The
@@ -21,29 +20,28 @@ func TestRuntimeUploadAdapterConstructedS3UsesConfiguredNamespace(t *testing.T) 
 		for _, prefix := range []string{"", "prefix"} {
 			t.Run(construction+"/"+prefix, func(t *testing.T) {
 				t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-				cfg := server.S3Config{
+				cfg := serverconfig.S3Config{
 					AccessKey: "owned-test", SecretKey: "owned-test", Region: "us-east-1",
 					EndpointURL: "http://storage.invalid", Bucket: "physical", PrefixPath: prefix,
 				}
 				var original *S3Storage
 				if construction == "constructor" {
-					store, err := NewS3Storage(&cfg)
+					store, err := NewS3Storage(t.Context(), cfg)
 					if err != nil {
 						t.Fatal(err)
 					}
 					original = store
 				} else {
-					factory := &StorageFactory{config: &server.StorageConfig{}}
-					if err := factory.initS3(&cfg); err != nil {
+					isolateStorage(t)
+					if err := Init(t.Context(), serverconfig.StorageConfig{Type: serverconfig.StorageS3, S3: &cfg}); err != nil {
 						t.Fatal(err)
 					}
 					var ok bool
-					original, ok = factory.GetStorage().(*S3Storage)
+					original, ok = GetStorageFactory().GetStorage().(*S3Storage)
 					if !ok {
 						t.Fatal("S3 factory returned a different storage type")
 					}
 				}
-				originalBucket, originalPrefix := original.bucket, original.prefixPath
 				objects := map[string]bool{}
 				calls := map[string]int{}
 				const content = "runtime"
@@ -98,43 +96,38 @@ func TestRuntimeUploadAdapterConstructedS3UsesConfiguredNamespace(t *testing.T) 
 				options.UsePathStyle = true
 				original.client = s3.New(options)
 				store := ForRuntimeUploads(original)
-				probe := store.(interface {
-					ObjectExistsContext(context.Context, string, string) (bool, error)
-				})
-				remover := store.(interface {
-					RemoveContext(context.Context, string, string, ...string) error
-				})
+
 				for _, actor := range []string{"alice-downloads", "bob-downloads"} {
-					if err := store.Put(actor, "same-id", []byte(content)); err != nil {
+					if err := store.Put(t.Context(), actor, "same-id", []byte(content)); err != nil {
 						t.Fatal(err)
 					}
-					data, err := store.Get(actor, "same-id")
+					data, err := store.Get(t.Context(), actor, "same-id")
 					if err != nil || string(data) != content {
 						t.Fatalf("configured runtime Get failed: %s %v", data, err)
 					}
-					if exists, err := probe.ObjectExistsContext(t.Context(), actor, "same-id"); !exists || err != nil {
+					if exists, err := store.ObjectExists(t.Context(), actor, "same-id"); !exists || err != nil {
 						t.Fatalf("configured runtime probe failed: %t %v", exists, err)
 					}
 				}
 				if len(objects) != 2 {
 					t.Fatal("same runtime ID overwrote another actor")
 				}
-				if err := remover.RemoveContext(t.Context(), "alice-downloads", "same-id"); err != nil {
+				if err := store.Remove(t.Context(), "alice-downloads", "same-id"); err != nil {
 					t.Fatal(err)
 				}
-				if exists, err := probe.ObjectExistsContext(t.Context(), "alice-downloads", "same-id"); exists || err != nil {
+				if exists, err := store.ObjectExists(t.Context(), "alice-downloads", "same-id"); exists || err != nil {
 					t.Fatalf("configured runtime cleanup was not confirmed: %t %v", exists, err)
 				}
-				if exists, err := probe.ObjectExistsContext(t.Context(), "bob-downloads", "same-id"); !exists || err != nil {
+				if exists, err := store.ObjectExists(t.Context(), "bob-downloads", "same-id"); !exists || err != nil {
 					t.Fatalf("configured runtime cleanup crossed actors: %t %v", exists, err)
 				}
-				if err := store.Remove("bob-downloads", "same-id"); err != nil {
+				if err := store.Remove(t.Context(), "bob-downloads", "same-id"); err != nil {
 					t.Fatal(err)
 				}
 				if len(objects) != 0 {
 					t.Fatal("configured runtime Remove used a different mapping")
 				}
-				if original.bucket != originalBucket || original.prefixPath != originalPrefix || original.config != &cfg {
+				if original.config != cfg {
 					t.Fatal("runtime adapter changed the ordinary S3 storage instance")
 				}
 				for _, actor := range []string{"alice-downloads", "bob-downloads"} {

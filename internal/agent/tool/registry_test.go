@@ -321,3 +321,44 @@ func TestBuildByName_QueritAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildCanvasCanonicalSettings(t *testing.T) {
+	for _, test := range []struct{ component, key, model string }{
+		{"CodeExec", "code_exec", "execute_code"}, {"GoogleScholar", "google_scholar", "google_scholar"}, {"KeenableSearch", "keenable", "keenable"},
+		{"QueritSearch", "querit_search", "querit_search"}, {"TavilyExtract", "tavily_extract", "tavily_extract"}, {"TavilySearch", "tavily", "tavily"}, {"YahooFinance", "yahoo_finance", "yahoo_finance"},
+	} {
+		t.Run(test.component, func(t *testing.T) {
+			config := map[string]any{}
+			if test.key == "keenable" {
+				config["api_key"] = "fixture"
+			}
+			name := " " + strings.ToUpper(test.component) + "  "
+			if RegistryKey(name) != test.key {
+				t.Fatal("wrong registry key")
+			}
+			direct, err := BuildByName(name, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch, err := BuildAll([]string{name}, map[string]map[string]any{
+				test.key: config, strings.ToLower(test.component): {"unknown": true}, name: {"invalid": 1},
+			})
+			if err != nil || len(batch) != 1 {
+				t.Fatalf("batch: %v", err)
+			}
+			for _, built := range append(batch, direct) {
+				info, err := built.Info(t.Context())
+				if err != nil || info.Name != test.model {
+					t.Fatalf("unexpected model schema %v %v", info, err)
+				}
+			}
+		})
+	}
+	if _, err := BuildAll([]string{"GoogleScholar"}, map[string]map[string]any{"google_scholar": {"top_n": "bad"}, "googlescholar": {"top_n": 5}}); err == nil {
+		t.Fatal("invalid canonical setting accepted")
+	}
+	tools, err := BuildAll([]string{"GoogleScholar", "google_scholar"}, map[string]map[string]any{"google_scholar": {"top_n": 7}, "googlescholar": {"top_n": 5}})
+	if err != nil || tools[0].(*GoogleScholarTool).defaults.TopN != 5 || tools[1].(*GoogleScholarTool).defaults.TopN != 7 {
+		t.Fatalf("aliased instances shared settings: %v", err)
+	}
+}

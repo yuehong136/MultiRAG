@@ -17,7 +17,7 @@ func NewFunASRModel(urls map[string]string, suffix URLSuffix) *FunASRModel {
 	d := newOpenAIChatDriver(urls, suffix, "FunASR", func(string, []Message, *ChatConfig, bool) (map[string]any, error) {
 		return nil, fmt.Errorf("%w: FunASR chat", ErrUnsupportedCapability)
 	})
-	d.httpClient.CheckRedirect = rejectModelRedirect
+	d.httpClient.Transport = localModelTransport()
 	d.strictDiscovery = true
 	d.optionalDiscoveryKey = true
 	return &FunASRModel{d}

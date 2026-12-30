@@ -33,13 +33,13 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		t.Skip("requires an owned chat-session scratch database config")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal("read owned config failed")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_chat_session_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_chat_session_") {
 		t.Fatal("requires owned chat-session DB")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -53,7 +53,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 			message = parts[0].(map[string]interface{})["text"]
 		}
 		wantThinking := "enabled"
-		if message == "off" {
+		if message == "off" || message == "reset" {
 			wantThinking = "disabled"
 		}
 		if body.Thinking["type"] != wantThinking {
@@ -143,7 +143,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		}
 	}
 
-	if err := dao.DB.Create(&entity.Chat{ID: "session-dialog", TenantID: "session-tenant", LLMID: "kimi-k2.5@default@Moonshot", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"system": "rules"}, KBIDs: entity.JSONSlice{}, Status: &active}).Error; err != nil {
+	if err := dao.DB.Create(&entity.Chat{ID: "session-dialog", TenantID: "session-tenant", LLMID: "kimi-k2.5@default@Moonshot", LLMSetting: entity.JSONMap{"thinking": "enabled"}, PromptConfig: entity.JSONMap{"system": "rules"}, KBIDs: entity.JSONSlice{}, Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"default", "off", "stream", "error", "cancel"} {
@@ -203,6 +203,9 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal("unauthorized completion reached provider")
 	}
 	for _, flags := range []map[string]any{
+		{"thinking": false}, {"thinking": true}, {"thinking": nil}, {"thinking": 1}, {"thinking": ""}, {"thinking": "ENABLE"}, {"thinking": " enabled"}, {"thinking": map[string]any{"type": "enabled"}},
+		{"pass_all_history": true}, {"store_history": false}, {"store_history_messages": true},
+		{"store_history_messages": false}, // The ordinary branch payload includes pass_all_history_messages.
 		{"reasoning": -1}, {"reasoning": 1.5}, {"reasoning": 5}, {"reasoning": "1"}, {"audio_output": "typo"}, {"filter_condition": "unsupported"},
 	} {
 		_, body := send("", "q", flags, true)
@@ -218,7 +221,13 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	for _, test := range []struct {
 		id, msg string
 		flags   map[string]interface{}
-	}{{"default", "default", map[string]any{"stream": false}}, {"off", "off", map[string]interface{}{"stream": false, "thinking": false, "reasoning": 0}}} {
+	}{
+		{"default", "default", map[string]any{"stream": false}},
+		{"off", "off", map[string]any{"stream": false, "thinking": "disabled", "reasoning": 0}},
+		{"off", "on", map[string]any{"stream": false, "thinking": "enabled", "temperature": 0}},
+		{"off", "reset", map[string]any{"stream": false, "thinking": "default"}},
+		{"off", "restored", map[string]any{"stream": false}},
+	} {
 		status, body := send(test.id, test.msg, test.flags, true)
 		var payload struct {
 			Code int
@@ -228,7 +237,11 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 			t.Fatalf("JSON completion %d %s", status, body)
 		}
 	}
-	status, body := send("stream", "stream", map[string]any{"quote": false, "audio_output": "none", "filter_condition": "", "reasoning": 4}, true)
+	var savedMode string
+	if err := readback.QueryRow(`SELECT llm_setting->>'thinking' FROM t_ai_dialogs WHERE id='session-dialog'`).Scan(&savedMode); err != nil || savedMode != "enabled" {
+		t.Fatal("request changed saved thinking", savedMode, err)
+	}
+	status, body := send("stream", "stream", map[string]any{"thinking": "enabled", "quote": false, "audio_output": "none", "filter_condition": "", "reasoning": 4}, true)
 	if status != http.StatusOK || !strings.Contains(body, `"reasoning_content":"reason"`) || !strings.Contains(body, `"answer":"part two"`) || !strings.Contains(body, `"data":true`) {
 		t.Fatalf("SSE %d %s", status, body)
 	}

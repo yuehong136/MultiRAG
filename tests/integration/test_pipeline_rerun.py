@@ -36,7 +36,7 @@ def logs_api(pipeline_api: dict[str, Any]) -> Iterator[dict[str, Any]]:
     legacy["components"]["File"]["obj"]["params"]["outputs"] = {"name": {"value": "old.txt"}, "file": {"value": {"id": "PRIVATE"}}}
     legacy["components"]["Parser:initial"]["obj"]["params"].update(outputs={"text": {"value": "PRIVATE"}}, custom_header="PRIVATE", debug_inputs={"blob": "PRIVATE"})
     legacy["graph"]["nodes"][1]["data"]["form"]["outputs"] = {"json": {"value": [{"text": "PRIVATE"}]}}
-    legacy.update(path=["File"], history=["PRIVATE"], globals={"sys.files": ["PRIVATE"]}, variables={"mode": "plain", "auth": {"type": "person_data", "value": "PRIVATE"}})
+    legacy.update(path=["File"], history=["PRIVATE"], globals={"sys.files": ["PRIVATE"]}, variables={"mode": "plain", "auth": {"type": "person_data", "value": "PRIVATE"}, "q_1024_vec": [0.3, 0.1]})
     with Session(env["engine"]) as writer:
         for dataset_id, user in [(kb, owner), (other, foreign)]:
             writer.add(Knowledgebase(id=dataset_id, tenant_id=user, created_by=user, name="Ingestion", embd_id="", permission="me", doc_num=1))
@@ -139,21 +139,34 @@ def test_history_authorization_and_retired_rerun(logs_api: dict[str, Any], monke
     print("404 x 4, no queue/index/SQL delta, authorized REST & kb history filtered, mixed delete rolled back")
 
 
-@pytest.mark.parametrize("case", ["normal", "text", "inflight", "failure", "empty", "blank", "parser_failure"])
+@pytest.mark.parametrize("case", ["normal", "text", "inflight", "failure", "punctuation", "empty", "blank", "parser_failure"])
 def test_worker_writes_only_pipeline_definition(logs_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     env = logs_api
     task_id, doc, kb, owner = uuid4().hex, env["doc"], env["kb"], env["owners"][0]
     env["journal"].event("reserve-worker", task=task_id, doc=doc, dataset=kb, case=case)
-    # A punctuation-only source parses to an empty JSON array. Whitespace
-    # alone is rejected by the text parser before it can produce output.
-    payload = {"empty": b"!!", "blank": b"\n"}.get(case, b"PRIVATE-binary-content")
+    # TXT preserves punctuation. Only a subsequent explicit delimiter can
+    # remove it. Whitespace alone is rejected before the parser emits output.
+    payload = {"empty": b"!!", "punctuation": b"!!", "blank": b"\n"}.get(case, b"PRIVATE-binary-content")
     expected = pipeline_dsl()
+    path = ["File", "Parser:initial"]
+    if case == "empty":
+        split = "TokenChunker:empty"
+        params = {"delimiter_mode": "delimiter", "delimiters": ["`!!`"]}
+        path.append(split)
+        expected["components"]["Parser:initial"]["downstream"] = [split]
+        expected["components"][split] = {"obj": {"component_name": "TokenChunker", "params": params}, "upstream": ["Parser:initial"], "downstream": []}
+        expected["graph"]["nodes"].append({"id": split, "type": "ragNode", "data": {"label": "TokenChunker", "name": "Split", "form": params}, "position": {"x": 700, "y": 50}})
+        expected["graph"]["edges"].append({"id": "split", "source": "Parser:initial", "sourceHandle": "start", "target": split, "targetHandle": "end"})
+        with Session(env["engine"]) as writer:
+            writer.get(UserCanvas, env["flow_id"]).dsl = expected
+            writer.commit()
     if case == "text":
         expected["components"]["Parser:initial"]["obj"]["params"]["setups"]["text&code"]["output_format"] = "text"
         expected["graph"]["nodes"][1]["data"]["form"]["setups"][0]["output_format"] = "text"
         source = pipeline_dsl()
         source["components"]["Parser:initial"]["obj"]["params"].update(setups=expected["components"]["Parser:initial"]["obj"]["params"]["setups"], outputs={"json": {"value": []}})
         source["graph"] = expected["graph"]
+        source["variables"] = {"features": [{"q_768_vec": [0.5], "q_768_vector": 7}]}
         with Session(env["engine"]) as writer:
             writer.get(UserCanvas, env["flow_id"]).dsl = source
             writer.commit()
@@ -204,8 +217,11 @@ def test_worker_writes_only_pipeline_definition(logs_api: dict[str, Any], monkey
         ).one()
         assert reader.get(PipelineOperationLog, env["old"]).dsl == env["legacy"]
         assert "PRIVATE" not in json.dumps(row.dsl) and "outputs" not in json.dumps(row.dsl)
+        if case == "text":
+            assert row.dsl["variables"] == {"features": [{"q_768_vector": 7}]}
+            assert reader.get(UserCanvas, env["flow_id"]).dsl["variables"] == source["variables"]
         assert row.dsl["components"] == expected["components"] and row.dsl["graph"] == expected["graph"]
-        assert row.dsl["path"] == ["File", "Parser:initial"] and row.dsl["task_id"] == task_id
+        assert row.dsl["path"] == path and row.dsl["task_id"] == task_id
         assert Pipeline(row.dsl).get_component_obj("Parser:initial").component_name == "Parser"
         assert "PRIVATE" not in row.progress_msg
         failed = case in {"failure", "parser_failure", "blank"}

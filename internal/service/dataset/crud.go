@@ -21,7 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"multirag/internal/common"
@@ -58,14 +60,27 @@ func (s *DatasetService) ListDatasetFilters(ctx context.Context, userID string) 
 }
 
 // ListDatasets lists datasets with pagination and filtering.
-func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string, includeParsingStatus bool) ([]map[string]interface{}, int64, common.ErrorCode, error) {
+func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, ids []string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string, includeParsingStatus bool) ([]map[string]interface{}, int64, common.ErrorCode, error) {
 	id = strings.TrimSpace(id)
+	if ids != nil {
+		if id != "" || len(ids) == 0 {
+			return nil, 0, common.CodeArgumentError, errors.New("provide either id or a nonempty list of ids")
+		}
+		allowed, err := s.kbDAO.CanListAll(ctx, dao.DB, userID, ids)
+		if err != nil {
+			return nil, 0, common.CodeServerError, errors.New("database operation failed")
+		}
+		if !allowed {
+			return nil, 0, common.CodeDataError, errors.New("one or more datasets are missing or inaccessible")
+		}
+	}
 	if id != "" {
 		normalizedID, err := coresvc.NormalizeDatasetID(id)
 		if err != nil {
-			return nil, 0, common.CodeDataError, err
+			return nil, 0, common.CodeArgumentError, err
 		}
 		id = normalizedID
+		ids = []string{id}
 
 		kbs, err := s.kbDAO.GetKBByIDAndUserID(ctx, dao.DB, id, userID)
 		if err != nil {
@@ -87,11 +102,8 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		}
 	}
 
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 {
-		pageSize = 30
+	if err := common.ValidatePagination(&page, &pageSize, nil); err != nil {
+		return nil, 0, common.CodeArgumentError, err
 	}
 
 	orderby = strings.TrimSpace(orderby)
@@ -111,7 +123,7 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		}
 	}
 
-	kbs, total, err := s.kbDAO.GetByTenantIDs(ctx, dao.DB, tenantIDs, userID, page, pageSize, orderby, desc, id, name, keywords, parserID)
+	kbs, total, err := s.kbDAO.GetByTenantIDs(ctx, dao.DB, tenantIDs, userID, page, pageSize, orderby, desc, ids, name, keywords, parserID)
 	if err != nil {
 		return nil, 0, common.CodeServerError, errors.New("database operation failed")
 	}
@@ -164,6 +176,13 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 	return data, total, common.CodeSuccess, nil
 }
 
+// The HTTP handler returns err.Error() verbatim. Preserve the driver error
+// for callers without sending row details or SQL to the client.
+type datasetSaveError struct{ cause error }
+
+func (e *datasetSaveError) Error() string { return "Failed to save dataset" }
+func (e *datasetSaveError) Unwrap() error { return e.cause }
+
 // CreateDataset creates a new dataset.
 func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateDatasetRequest, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
 	if !common.IsValidString(req.Name) {
@@ -188,21 +207,7 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 	embeddingModel := ""
 	parserConfig := req.ParserConfig
 	requestedParser, requestedPipeline := req.ParserID, req.PipelineID
-	description := req.Description
-	avatar := req.Avatar
 	var language *string
-
-	if req.Description != nil && len(*req.Description) > 65535 {
-		return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
-	}
-	if req.Avatar != nil {
-		if len(*req.Avatar) > 65535 {
-			return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
-		}
-		if err := validateDatasetAvatar(*req.Avatar); err != nil {
-			return nil, common.CodeDataError, err
-		}
-	}
 	if req.Permission != nil {
 		permission = strings.TrimSpace(*req.Permission)
 		if permission != "me" && permission != "team" {
@@ -219,93 +224,15 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 		return nil, common.CodeDataError, err
 	}
 
-	// ext mirrors the Python REST implementation and overrides known top-level fields.
-	if err := coresvc.ValidateParserExtension(req.Ext, req.ParseType); err != nil {
+	if err := coresvc.ValidateDatasetParserFields(parserConfig); err != nil {
 		return nil, common.CodeDataError, err
 	}
-	for key, value := range req.Ext {
-		switch key {
-		case "name":
-			nameValue, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, errors.New("Dataset name must be string.")
-			}
-			nameValue = strings.TrimSpace(nameValue)
-			if nameValue == "" {
-				return nil, common.CodeDataError, errors.New("dataset name can't be empty")
-			}
-			if len(nameValue) > entity.DatasetNameLimit {
-				return nil, common.CodeDataError, fmt.Errorf("Dataset name length is %d which is large than %d", len(nameValue), entity.DatasetNameLimit)
-			}
-			name = nameValue
-		case "description":
-			descriptionValue, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, errors.New("Description must be string.")
-			}
-			if len(descriptionValue) > 65535 {
-				return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
-			}
-			description = &descriptionValue
-		case "avatar":
-			avatarValue, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, errors.New("Avatar must be string.")
-			}
-			if len(avatarValue) > 65535 {
-				return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
-			}
-			if err := validateDatasetAvatar(avatarValue); err != nil {
-				return nil, common.CodeDataError, err
-			}
-			avatar = &avatarValue
-		case "language":
-			languageValue, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, errors.New("Language must be string.")
-			}
-			languageValue = strings.TrimSpace(languageValue)
-			language = &languageValue
-		case "permission":
-			permissionValue, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, errors.New("Permission must be string.")
-			}
-			permissionValue = strings.TrimSpace(permissionValue)
-			if permissionValue != "me" && permissionValue != "team" {
-				return nil, common.CodeDataError, errors.New("Input should be 'me' or 'team'")
-			}
-			permission = permissionValue
-		case "embedding_model", "embd_id":
-			embeddingModelValue, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, errors.New("Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format")
-			}
-			embeddingModelValue = strings.TrimSpace(embeddingModelValue)
-			if err := validateDatasetEmbeddingModel(embeddingModelValue); err != nil {
-				return nil, common.CodeDataError, err
-			}
-			embeddingModel = embeddingModelValue
-		case "parser_id", "pipeline_id":
-			id, ok := value.(string)
-			if !ok {
-				return nil, common.CodeDataError, fmt.Errorf("%s must be a string", key)
-			}
-			if key == "parser_id" {
-				requestedParser = &id
-			} else {
-				requestedPipeline = &id
-			}
-		case "parser_config":
-			parserConfigValue, ok := value.(map[string]interface{})
-			if !ok {
-				return nil, common.CodeDataError, errors.New("parser_config must be valid JSON")
-			}
-			if err := validateDatasetParserConfigSize(parserConfigValue); err != nil {
-				return nil, common.CodeDataError, err
-			}
-			parserConfig = parserConfigValue
+	if req.Language != nil {
+		v := strings.TrimSpace(*req.Language)
+		if utf8.RuneCountInString(v) > 32 {
+			return nil, common.CodeDataError, errors.New("Language exceeds 32 characters")
 		}
+		language = &v
 	}
 
 	requestedParser, requestedPipeline, err = coresvc.SelectDatasetParser(req.ParseType, requestedParser, requestedPipeline)
@@ -326,10 +253,6 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 		}
 	} else {
 		parserID = "naive"
-	}
-
-	if req.AutoMetadataConfig != nil {
-		parserConfig = applyAutoMetadataConfig(parserConfig, req.AutoMetadataConfig)
 	}
 
 	if pipelineID == nil {
@@ -373,7 +296,20 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	if existing != nil {
-		return nil, common.CodeDataError, fmt.Errorf("Dataset name '%s' already exists", name)
+		used, err := s.kbDAO.NameSuffixes(ctx, dao.DB, name, tenantID)
+		if err != nil {
+			return nil, common.CodeServerError, errors.New("database operation failed")
+		}
+		for number := 1; ; number++ {
+			suffix := fmt.Sprintf("(%d)", number)
+			if !used[suffix] {
+				if len(name)+len(suffix) > entity.DatasetNameLimit {
+					return nil, common.CodeDataError, errors.New("Dataset name is too long to append a numeric suffix")
+				}
+				name += suffix
+				break
+			}
+		}
 	}
 
 	kb := &entity.Knowledgebase{
@@ -390,12 +326,6 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 		Status:       &status,
 	}
 
-	if description != nil {
-		kb.Description = description
-	}
-	if avatar != nil {
-		kb.Avatar = avatar
-	}
 	if language != nil {
 		kb.Language = language
 	}
@@ -427,7 +357,13 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 				return nil, common.CodeDataError, fmt.Errorf("Dataset name '%s' already exists", name)
 			}
 		}
-		return nil, common.CodeServerError, errors.New("Failed to save dataset")
+		fields := []zap.Field{zap.String("error_type", fmt.Sprintf("%T", err))}
+		var state interface{ SQLState() string }
+		if errors.As(err, &state) {
+			fields = append(fields, zap.String("sql_state", state.SQLState()))
+		}
+		common.Error("failed to save dataset", nil, fields...)
+		return nil, common.CodeServerError, &datasetSaveError{cause: err}
 	}
 
 	createdKB, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
@@ -447,10 +383,10 @@ func (s *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 	for _, id := range ids {
 		normalizedID, err := coresvc.NormalizeDatasetID(strings.TrimSpace(id))
 		if err != nil {
-			return nil, common.CodeDataError, err
+			return nil, common.CodeArgumentError, err
 		}
 		if _, exists := seenIDs[normalizedID]; exists {
-			return nil, common.CodeDataError, fmt.Errorf("Duplicate ids: '%s'", normalizedID)
+			return nil, common.CodeArgumentError, fmt.Errorf("Duplicate ids: '%s'", normalizedID)
 		}
 		seenIDs[normalizedID] = struct{}{}
 		normalizedIDs = append(normalizedIDs, normalizedID)
@@ -522,7 +458,7 @@ func (s *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID string) (map[string]interface{}, common.ErrorCode, error) {
 	datasetID, err := coresvc.NormalizeDatasetID(strings.TrimSpace(datasetID))
 	if err != nil {
-		return nil, common.CodeDataError, err
+		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
 	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -546,14 +482,14 @@ func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID strin
 
 func (s *DatasetService) deleteDataset(ctx context.Context, tenantID string, kb *entity.Knowledgebase) error {
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID, kb.ArtifactTaskID, kb.SkillTaskID} {
+		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID, kb.WikiTaskID, kb.SkillTaskID} {
 			if id != nil && *id != "" {
 				// Tasks attached to this dataset's documents are removed below.
 				// For a deleted sample document, only its sole referencing dataset
 				// may reclaim the orphan index task.
-				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap", "artifact", "skill"}).
+				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap", "wiki", "skill"}).
 					Where("NOT EXISTS (SELECT 1 FROM t_ai_documents d WHERE d.id=t_ai_tasks.doc_id)").
-					Where("NOT EXISTS (SELECT 1 FROM t_ai_knowledgebases k WHERE k.id<>? AND (k.graphrag_task_id=? OR k.raptor_task_id=? OR k.mindmap_task_id=? OR k.artifact_task_id=? OR k.skill_task_id=?))", kb.ID, *id, *id, *id, *id, *id).
+					Where("NOT EXISTS (SELECT 1 FROM t_ai_knowledgebases k WHERE k.id<>? AND (k.graphrag_task_id=? OR k.raptor_task_id=? OR k.mindmap_task_id=? OR k.wiki_task_id=? OR k.skill_task_id=?))", kb.ID, *id, *id, *id, *id, *id).
 					Delete(&entity.Task{}).Error; err != nil {
 					return err
 				}

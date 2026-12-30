@@ -93,6 +93,7 @@
                                         "tools": [
                                             {
                                                 "component_name": "TavilySearch",
+                                                "id": "TavilySearch:SlickSpidersTurn",
                                                 "name": "TavilySearch",
                                                 "params": {
                                                     "api_key": "",
@@ -167,6 +168,7 @@
                                         "tools": [
                                             {
                                                 "component_name": "TavilySearch",
+                                                "id": "TavilySearch:IcyPawsRescue",
                                                 "name": "TavilySearch",
                                                 "params": {
                                                     "api_key": "",
@@ -515,6 +517,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:SlickSpidersTurn",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",
@@ -604,6 +607,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:IcyPawsRescue",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",
@@ -721,7 +725,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_0"
+                            "name": "Outline research"
                         },
                         "dragging": false,
                         "id": "Tool:ThreeWallsRing",
@@ -745,7 +749,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_1"
+                            "name": "Body research"
                         },
                         "dragging": false,
                         "id": "Tool:FloppyJokesItch",

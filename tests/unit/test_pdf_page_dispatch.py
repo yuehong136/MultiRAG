@@ -40,7 +40,7 @@ def test_general_chunker_sends_each_page_once(monkeypatch: pytest.MonkeyPatch, d
         nodes = [
             {"type": "paragraph", "text": text + " contains original source text with a page position.", "page_number": page, "bounding_box": [30, 40, 80, 60]} for page, text in enumerate(pages, 1)
         ]
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"json_doc": {"children": nodes}})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"json_doc": {"children": nodes}})
 
     def tcadp_parse(_parser: Any, *, binary: bytes, file_start_page: int, file_end_page: int, **kwargs: Any) -> tuple[Any, Any]:
         pages = _text_by_page(binary)[file_start_page - 1 : file_end_page]
@@ -65,9 +65,9 @@ def test_general_chunker_sends_each_page_once(monkeypatch: pytest.MonkeyPatch, d
     if model == "PaddleOCR":
         monkeypatch.setattr(naive, "resolve_pdf_parser", lambda *_args: ("PaddleOCR", "paddle"))
     if model == "Docling":
-        monkeypatch.setattr(docling_parser.requests, "post", docling_post)
+        monkeypatch.setattr(docling_parser.model_http, "post", docling_post)
     elif model == "OpenDataLoader":
-        monkeypatch.setattr(opendataloader_parser.requests, "post", odl_post)
+        monkeypatch.setattr(opendataloader_parser.model_http, "post", odl_post)
 
     chunks = []
     for start, stop in [(0, 2), (2, 4), (4, 5)]:
@@ -113,13 +113,13 @@ def test_mineru_one_upload_preserves_body_and_selected_tables(monkeypatch: pytes
         with zipfile.ZipFile(archive, "w") as zipped:
             zipped.writestr("report/auto/report_content_list.json", json.dumps(outputs))
         archive.seek(0)
-        response = MagicMock()
+        response = MagicMock(status_code=200)
         response.__enter__.return_value = response
         response.headers = {"Content-Type": "application/zip"}
         response.raw = archive
         return response
 
-    monkeypatch.setattr(mineru_parser.requests, "post", post)
+    monkeypatch.setattr(mineru_parser.model_http, "post", post)
     monkeypatch.setattr(naive, "resolve_pdf_parser", lambda *_args: ("MinerU", "mineru-test"))
     monkeypatch.setattr(naive, "db_connection", lambda: nullcontext(db))
     monkeypatch.setattr(naive, "get_model_config_by_type_and_name", lambda *_args: {})
@@ -179,13 +179,13 @@ def test_mineru_cross_page_archive_honors_page_window(monkeypatch: pytest.Monkey
     def post(**kwargs: Any) -> Any:
         form = kwargs["data"]
         assert (form["start_page_id"], form["end_page_id"], form["return_middle_json"]) == (1, 2, True)
-        response = MagicMock()
+        response = MagicMock(status_code=200)
         response.__enter__.return_value = response
         response.headers = {"Content-Type": "application/zip"}
         response.raw = archive
         return response
 
-    monkeypatch.setattr(mineru_parser.requests, "post", post)
+    monkeypatch.setattr(mineru_parser.model_http, "post", post)
     try:
         sections, tables = parser.parse_pdf("report.pdf", make_pdf(4), parse_method="naive", page_from=1, page_to=3, parser_config={"mineru_table_enable": True, "pages": pages})
         assert not sections and len(tables) == 1

@@ -14,28 +14,6 @@
 //  limitations under the License.
 //
 
-// File ingestion component (Phase 2.1) — port of python `rag/flow/file.py`.
-//
-// SCOPE (honest):
-//
-//   - DOC-ID PATH: matched. The python component only resolves the
-//     document record and emits `name`; it does NOT fetch the binary.
-//     The Go port now mirrors that ownership boundary.
-//
-//   - BINARY FETCH: intentionally delegated to Parser. This matches the
-//     Python runtime, where Parser resolves
-//     `File2DocumentService.get_storage_address(...)` and performs the
-//     storage GET itself.
-//
-//   - ASYNC RACE / DOCUMENT-LEVEL LOCKING: not applicable in Go;
-//     the python `self._canvas.callback(1, ...)` short-circuit is
-//     replicated via `runtime.TrackProgress(0/1/...)` so a pipeline
-//     observer sees Started/Done transitions.
-//
-//   - PROGRESS: implemented via `runtime.TrackProgress`. With a
-//     nil callback (the production pipeline wires its own sink),
-//     the wrapper is a no-op so this component stays free of any
-//     GUI / Redis state.
 package component
 
 import (
@@ -55,7 +33,7 @@ const ComponentNameFile = "File"
 // FileComponent resolves document/file metadata and forwards enough
 // identity for downstream Parser to fetch bytes.
 //
-// Inputs (per rag/flow/file.py:File._invoke):
+// Inputs:
 //
 //	doc_id  (string, optional)            — python: self._canvas._doc_id
 //	file    (list[map], optional)         — python: kwargs.get("file")[0]

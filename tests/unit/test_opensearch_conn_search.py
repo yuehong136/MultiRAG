@@ -231,8 +231,9 @@ def test_insert_keeps_source_identity_and_caller_nested_input() -> None:
     conn = _connection()
     documents = [{"id": "meta", "kb_id": "kb", "meta_fields": {"score": 0, "active": False, "tags": ["a"]}}]
     before = deepcopy(documents)
-    conn.os.bulk.return_value = {"errors": False}
+    conn.os.bulk.return_value = {"errors": False, "items": [{"index": {"_id": "meta", "status": 201}}]}
     assert conn.insert(documents, "scratch-meta", "kb") == []
+    assert conn.os.bulk.call_args.kwargs["refresh"] == "wait_for"
     body = conn.os.bulk.call_args.kwargs["body"]
     assert body[0] == {"index": {"_index": "scratch-meta", "_id": "meta"}}
     assert body[1] == before[0] and body[1]["id"] == "meta"

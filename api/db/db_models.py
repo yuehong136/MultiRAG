@@ -34,6 +34,7 @@ from api.db import (
 
 # from common.time_utils import current_timestamp, timestamp_to_date, date_string_to_timestamp
 from api.db.model_contract import MODEL_TYPE_BITS
+from api.utils.search_generation import search_settings
 from common.config_utils import decrypt_database_config
 from common.constants import MAXIMUM_TASK_PAGE_NUMBER, ParserType
 
@@ -3732,8 +3733,8 @@ class Knowledgebase(BaseModel):
     raptor_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, index=True, nullable=True)
     mindmap_task_id: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True, doc="Mindmap task ID")
     mindmap_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, index=True, nullable=True)
-    artifact_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    artifact_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    wiki_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    wiki_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     skill_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     skill_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     structure_graph_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -4483,13 +4484,7 @@ class Search(BaseModel):
             # chat settings
             "summary": False,
             "chat_id": "",
-            # Leave it here for reference, don't need to set default values
-            "llm_setting": {
-                # "temperature": 0.1,
-                # "top_p": 0.3,
-                # "frequency_penalty": 0.7,
-                # "presence_penalty": 0.4,
-            },
+            "llm_setting": search_settings({}),
             "chat_settingcross_languages": [],
             "highlight": False,
             "keyword": False,

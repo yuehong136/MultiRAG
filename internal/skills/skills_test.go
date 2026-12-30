@@ -15,7 +15,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 )
 
 func uploadPackage(t *testing.T, name, version, markdown string) *Package {
@@ -89,7 +89,7 @@ func TestPythonAESCipherCompatibility(t *testing.T) {
 			t.Setenv("MultiRAG_CRYPTO_ENABLED", "true")
 			t.Setenv("MultiRAG_CRYPTO_KEY", "skills-fixture-key")
 			t.Setenv("MultiRAG_CRYPTO_ALGORITHM", algorithm)
-			s, e := NewObjectStore(&server.MinioConfig{Host: "127.0.0.1:9000"})
+			s, e := NewObjectStore(&serverconfig.MinioConfig{Host: "127.0.0.1:9000"})
 			if e != nil {
 				t.Fatal(e)
 			}

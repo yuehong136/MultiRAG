@@ -15,6 +15,14 @@ Instance listings return `has_api_key`, never the credential. An omitted or blan
 PATCH credential retains it; `clear_api_key: true` explicitly clears it only for
 providers that allow keyless configuration. An empty region is valid.
 
+Owner-only instance responses optionally include `provider_settings`. A
+provider-specific allowlist exposes editable options such as OCR endpoints,
+algorithm, retention, voice reference and routing order. Endpoint URLs with
+credentials, queries or fragments are omitted. Project and account identifiers
+and private tokens are represented by presence flags only. The editor sends
+a complete replacement credential when changing settings bound to a secret.
+Renames, status changes and Google region edits retain the stored credential.
+
 An instance advertises `supports_balance` when its factory has an account
 protocol. Use `GET /api/v1/providers/{provider}/instances/{instance}/balance`
 with the provider name and the stable instance ID. The endpoint also accepts the
@@ -81,7 +89,20 @@ on the `/instances` or instance `/models` collection takes `instances` or
 `model_name` respectively, each a nonempty name array. Model status PATCH
 uses the model name path within the instance and can confirm the expected
 `model_id` in the body. The direct model-create POST uses `model_type` as its
-capability array and `extra.is_tools` for the tool flag.
+capability array and `extra.is_tools` for the tool flag. Instance and model
+inventories project `extra.verify` and any explicitly stored `is_tools` and
+`thinking` booleans, including `false`. Private metadata stays in storage.
+
+SoMark instances own the endpoint and plain API token. Cloud endpoints require
+a token. A private endpoint can omit it. Selecting a new address requires a fresh
+token or explicit removal of the old one. Each OCR model owns its output formats
+(images, equations, tables and chemical structures) and seven layout switches.
+Set these in `custom_model.extra`, each `custom_models` or `model_info` entry,
+or the model POST and PATCH `extra` object. The permitted fields and values are
+defined in [the model contract](../model_contract.py). A partial update preserves
+other settings. Verification and parsing use the same effective options. The
+reader applies legacy instance defaults only when the model omits a field,
+and saves them on the existing models before rotating an old token.
 
 PUT on the instance `/models` collection takes
 `{"model_name":["model-a","model-b"],"model_type":["chat","image2text"]}`.

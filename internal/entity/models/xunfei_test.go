@@ -12,18 +12,14 @@ import (
 	"testing"
 )
 
-func TestXunFeiAliasesBundleAndThinkingHTTP(t *testing.T) {
-	for _, name := range []string{"spark-x", "Spark-Max", "Spark-Max-32K", "Spark-Lite", "Spark-Pro", "Spark-Pro-128K", "Spark-4.0-Ultra"} {
+func TestXunFeiModelIDSpeechCredentialsAndThinkingHTTP(t *testing.T) {
+	for _, name := range []string{sparkModel, "spark-x", "private-chat", "Spark-Private"} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0
 			fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				path := "/v2/chat/completions"
 				model := name
-				if version, ok := sparkModelVersions[name]; ok {
-					path = "/v1/chat/completions"
-					model = version
-				}
 				if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer password" {
 					t.Error("Spark path/credential", r.URL.Path)
 				}
@@ -41,7 +37,7 @@ func TestXunFeiAliasesBundleAndThinkingHTTP(t *testing.T) {
 			}))
 			defer fixture.Close()
 			d := NewXunFeiModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "v2/chat/completions"})
-			key := `{"spark_api_password":" password ","spark_app_id":"app","spark_api_secret":"secret"}`
+			key := `{"spark_api_password":" password ","spark_app_id":"app","spark_api_secret":"secret","spark_api_key":"speech"}`
 			api := &APIConfig{APIKey: &key}
 			config := &ChatConfig{Thinking: anthropicTestPtr(false)}
 			response, err := d.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: "q"}}, api, config, nil)
@@ -64,7 +60,7 @@ func TestXunFeiCheckConnectionAndStaticDiscovery(t *testing.T) {
 		calls++
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
-		if r.URL.Path != "/v1/chat/completions" || body["model"] != "lite" || body["max_tokens"] != float64(1) || r.Header.Get("Authorization") != "Bearer key" {
+		if r.URL.Path != "/v2/chat/completions" || body["model"] != sparkModel || body["max_completion_tokens"] != float64(1) || body["max_tokens"] != nil || r.Header.Get("Authorization") != "Bearer key" {
 			t.Error("authenticated minimal Spark connection", r.URL.Path, body)
 		}
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
@@ -72,7 +68,7 @@ func TestXunFeiCheckConnectionAndStaticDiscovery(t *testing.T) {
 	defer fixture.Close()
 	d := NewXunFeiModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "v2/chat/completions"})
 	names, err := discoveredModelNames(d.ListModels(t.Context(), nil))
-	if err != nil || !reflect.DeepEqual(names, []string{"spark-x"}) || calls != 0 {
+	if err != nil || !reflect.DeepEqual(names, []string{sparkModel}) || calls != 0 {
 		t.Fatal(names, err, calls)
 	}
 	if err := d.CheckConnection(t.Context(), &APIConfig{APIKey: stringPtr("key")}); err != nil || calls != 1 {
@@ -89,7 +85,7 @@ func TestXunFeiRejectsInvalidCredentialsAndProviderCode(t *testing.T) {
 	d := NewXunFeiModel(map[string]string{"default": "http://unused.invalid"}, URLSuffix{Chat: "chat"})
 	calls := 0
 	d.httpClient.Transport = lmStudioTransportFunc(func(r *http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected request") })
-	for _, key := range []string{"", " ", "{bad", `{}`, `{"spark_api_password":null}`, `{"spark_api_password":42}`, `{"spark_api_password":" "}`} {
+	for _, key := range []string{"", " ", "{bad", `{}`, `{"spark_api_password":null}`, `{"spark_api_password":42}`, `{"spark_api_password":" "}`, `{"spark_api_password":"retired"}`, `["old"]`} {
 		api := &APIConfig{APIKey: &key}
 		if response, err := d.ChatWithMessages(t.Context(), "spark-x", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || response != nil || strings.Contains(err.Error(), key) && key != "" && key != " " {
 			t.Fatal(response, err)
@@ -135,5 +131,65 @@ func TestXunFeiRejectsInvalidCredentialsAndProviderCode(t *testing.T) {
 	}
 	if _, ok := any(d).(TTSDriver); ok {
 		t.Fatal("invented TTS")
+	}
+}
+
+func TestXunFeiCatalogDiscoveryAndSelectedVerification(t *testing.T) {
+	calls := 0
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["model"] != "custom-account" || body["max_tokens"] != float64(1) || r.Header.Get("Authorization") != "Bearer custom-only" {
+			t.Error("verification ignored selected instance")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer fixture.Close()
+	d := NewXunFeiModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "chat/completions"})
+	catalog := &ProviderManager{Providers: []Provider{{Name: d.Name(), Models: []*Model{{Name: "custom-account", MaxTokens: 8192}, {Name: "other"}}}}}
+	api := &APIConfig{Catalog: catalog, ModelName: "custom-account", APIKey: stringPtr("custom-only")}
+	names, err := discoveredModelNames(d.ListModels(t.Context(), api))
+	if err != nil || !reflect.DeepEqual(names, []string{"custom-account", "other"}) || calls != 0 {
+		t.Fatal(names, err, calls)
+	}
+	if err := d.CheckConnection(t.Context(), api); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	for _, retired := range []string{"Spark-Max", "Spark-Lite", "Spark-Pro", "Spark-Max-32K", "Spark-Pro-128K", "Spark-4.0-Ultra"} {
+		if _, err := d.ChatWithMessages(t.Context(), retired, []Message{{Role: "user", Content: "hello"}}, api, nil, nil); err == nil || calls != 1 {
+			t.Fatal("old alias should require an updated binding")
+		}
+	}
+	official := NewXunFeiModel(map[string]string{"default": sparkMaaS}, URLSuffix{Chat: "v2/chat/completions"})
+	official.httpClient.Transport = lmStudioTransportFunc(func(r *http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected request") })
+	api.ModelName = "spark-x"
+	if err := official.CheckConnection(t.Context(), api); err == nil || calls != 1 {
+		t.Fatal("unbound X2 credential sent to another domain")
+	}
+}
+
+func TestXunFeiGatewayDiscoveryUsesTheCurrentSparkCredential(t *testing.T) {
+	received := make(chan string, 3)
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v2/models" || r.Header.Get("api-key") != "" {
+			t.Error("wrong request")
+		}
+		received <- r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"data":[{"id":"custom"}]}`)
+	}))
+	d := NewXunFeiModel(map[string]string{"default": server.URL}, URLSuffix{Models: "v2/models"})
+	for _, item := range []struct{ stored, header string }{
+		{`{"spark_app_id":"a","spark_api_key":"k","spark_api_secret":"s","spark_api_password":"p"}`, "Bearer p"},
+		{"new", "Bearer new"},
+	} {
+		cfg := &APIConfig{APIKey: &item.stored}
+		rows, err := d.ListModels(t.Context(), cfg)
+		if err != nil || len(rows) != 1 || rows[0].Name != "custom" || len(received) != 1 || <-received != item.header {
+			t.Fatal("wrong discovery or credential", err)
+		}
+	}
+	bad := `{"spark_api_password":"partial"}`
+	if _, err := d.ListModels(t.Context(), &APIConfig{APIKey: &bad}); err == nil || len(received) != 0 {
+		t.Fatal("invalid credential used")
 	}
 }

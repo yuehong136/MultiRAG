@@ -104,6 +104,7 @@
 						"tools": [
 							{
 								"component_name": "TavilySearch",
+								"id": "TavilySearch:RichTermsCamp",
 								"name": "TavilySearch",
 								"params": {
 									"api_key": "",
@@ -132,6 +133,7 @@
 							},
 							{
 								"component_name": "TavilyExtract",
+								"id": "TavilyExtract:RichTermsCamp",
 								"name": "TavilyExtract",
 								"params": {
 									"api_key": ""
@@ -411,6 +413,7 @@
 							"tools": [
 								{
 									"component_name": "TavilySearch",
+									"id": "TavilySearch:RichTermsCamp",
 									"name": "TavilySearch",
 									"params": {
 										"api_key": "",
@@ -439,6 +442,7 @@
 								},
 								{
 									"component_name": "TavilyExtract",
+									"id": "TavilyExtract:RichTermsCamp",
 									"name": "TavilyExtract",
 									"params": {
 										"api_key": ""
@@ -606,7 +610,7 @@
 							"user_prompt": "This is the order you need to send to the agent."
 						},
 						"label": "Tool",
-						"name": "flow.tool_0"
+						"name": "Travel research"
 					},
 					"id": "Tool:BreezyStreetsHunt",
 					"measured": {

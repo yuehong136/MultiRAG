@@ -1,7 +1,9 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
+	"multirag/internal/testsupport/configtest"
 
 	"bytes"
 	"context"
@@ -73,23 +75,23 @@ func TestBatchGoAPI(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private config unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") {
+	if cfg.Database().Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database().Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}
-	recordOwnedOptInResource(t, "before-create", "sql-schema", cfg.Database.Database+":public")
+	recordOwnedOptInResource(t, "before-create", "sql-schema", cfg.Database().Database+":public")
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	pool, _ := dao.DB.DB()
 	t.Cleanup(func() { pool.Close() })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,7 @@ func TestBatchGoAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { read.Close() })
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned batch API acceptance")
@@ -665,8 +667,31 @@ func TestBatchGoAPI(t *testing.T) {
 		if data["database"].(map[string]any)["status"] != "green" || data["doc_engine"].(map[string]any)["status"] != "red" || data["storage"].(map[string]any)["status"] != "red" || data["task_executor_heartbeat_error"] == nil {
 			t.Fatal("fake health/worker state", data)
 		}
-		_, _, raw := request("GET", "/api/v1/system/configs", "g-owner", "")
-		for _, secret := range []string{cfg.Database.Password, cfg.Server.SecretKey, "APIKey", "Password", "SecretKey"} {
+		for _, identity := range []string{"g-owner", "g-admin"} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL+"/api/v1/system/configs", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+tokens[identity])
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusNotFound || strings.Contains(string(body), "Database") {
+				t.Fatalf("removed config inventory returned HTTP %d", resp.StatusCode)
+			}
+		}
+		settingsStatus, payload, raw := request("GET", "/api/v1/system/config", "", "")
+		if settingsStatus != http.StatusOK {
+			t.Fatalf("public settings returned HTTP %d", settingsStatus)
+		}
+		settings, ok := payload["data"].(map[string]any)
+		if !ok || len(settings) != 2 || settings["registerEnabled"] != cfg.EnableRegister() || settings["disablePasswordLogin"] != cfg.Authentication().DisablePasswordLogin {
+			t.Fatal("public settings must contain only the two boolean switches")
+		}
+		for _, secret := range []string{cfg.Database().Password, cfg.Server().SecretKey, "APIKey", "\"Password\"", "SecretKey"} {
 			if secret != "" && strings.Contains(raw, secret) {
 				t.Fatal("config exposes secret")
 			}
@@ -685,17 +710,31 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("fresh CLI required")
 		}
 		parsed, _ := url.Parse(api.URL)
-		for _, syntax := range []string{"list configs;", "set log level error;"} {
+		cliConfig := filepath.Join(t.TempDir(), "cli.json")
+		if err := os.WriteFile(cliConfig, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, syntax := range []string{"list configs;", "set log level info;"} {
 			actor := "g-owner"
-			if syntax == "set log level error;" {
+			if syntax == "set log level info;" {
 				actor = "g-admin"
 			}
-			cmd := exec.CommandContext(t.Context(), binary, "-f", filepath.Join(filepath.Dir(config), "cli.json"), "-h", parsed.Host, "-t", tokens[actor], "-o", "json", syntax)
+			cmd := exec.CommandContext(t.Context(), binary, "-f", cliConfig, "-h", parsed.Host, "-t", tokens[actor], "-o", "json", syntax)
 			output, err := cmd.CombinedOutput()
-			if err != nil || (cfg.Database.Password != "" && bytes.Contains(output, []byte(cfg.Database.Password))) {
-				t.Fatalf("CLI %s failed: %v %s", syntax, err, output)
+			if cfg.Database().Password != "" && bytes.Contains(output, []byte(cfg.Database().Password)) {
+				t.Fatal("CLI exposed a database credential")
+			}
+			if syntax == "list configs;" {
+				if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || bytes.Contains(output, []byte("Database")) {
+					t.Fatal("retired CLI operation must fail locally")
+				}
+			} else if err != nil {
+				t.Fatalf("CLI %s failed: %v", syntax, err)
 			}
 			t.Log("fresh CLI exit", cmd.ProcessState.ExitCode(), syntax)
+		}
+		if common.GetLogLevel() != "info" {
+			t.Fatal("CLI did not apply the requested log level")
 		}
 	})
 	t.Run("StatsTenantSourceAndDates", func(t *testing.T) {
@@ -779,7 +818,7 @@ func TestBatchGoAPI(t *testing.T) {
 		for _, table := range tables {
 			before[table] = count(table)
 		}
-		cfg.RegisterEnabled = 1
+		configtest.Override(t, func(v *serverconfig.Settings) { v.Authentication.EnableRegister = true })
 		modelHTTP := newOwnedOptInHTTPServer(t, "registration-model", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer owned-default-secret" {
 				t.Error("wrong default model credentials")
@@ -796,7 +835,9 @@ func TestBatchGoAPI(t *testing.T) {
 				w.WriteHeader(404)
 			}
 		}))
-		cfg.UserDefaultLLM.DefaultModels.ChatModel = server.ModelConfig{Name: "gpt-4o", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: modelHTTP.URL + "/v1"}
+		configtest.Override(t, func(v *serverconfig.Settings) {
+			v.UserDefaultLLM.DefaultModels.ChatModel = serverconfig.ModelConfig{Name: "gpt-5.4-mini", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: modelHTTP.URL + "/v1"}
+		})
 		embeddingHTTP := newOwnedOptInHTTPServer(t, "registration-embedding", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer owned-default-secret" || r.URL.Path != "/v1/embeddings" {
 				t.Error("default embedding selected wrong endpoint/credential")
@@ -806,7 +847,9 @@ func TestBatchGoAPI(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0,1,2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}`)
 		}))
-		cfg.UserDefaultLLM.DefaultModels.EmbeddingModel = server.ModelConfig{Name: "text-embedding-3-small", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: embeddingHTTP.URL + "/v1"}
+		configtest.Override(t, func(v *serverconfig.Settings) {
+			v.UserDefaultLLM.DefaultModels.EmbeddingModel = serverconfig.ModelConfig{Name: "text-embedding-3-small", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: embeddingHTTP.URL + "/v1"}
+		})
 		execSQL("ALTER TABLE t_ai_files ADD CONSTRAINT g_reject_root CHECK (name != '/')")
 		_, code, err := us.Register(t.Context(), &service.RegisterRequest{Email: "rollback@owned.invalid", Nickname: "rollback", Password: base64.StdEncoding.EncodeToString(encrypted)})
 		if err == nil || code != common.CodeServerError {
@@ -822,7 +865,7 @@ func TestBatchGoAPI(t *testing.T) {
 		value := check("POST", "/api/v1/users", "", req, 0)
 		_ = value
 		var defaultRef, extra, apiKey string
-		if err := read.QueryRow("SELECT t.llm_id,i.extra,i.api_key FROM t_ai_tenants t JOIN tenant_model_provider p ON p.tenant_id=t.id JOIN tenant_model_instance i ON i.provider_id=p.id JOIN t_ai_users u ON u.id=t.id WHERE u.email='created@owned.invalid' AND i.instance_name='default-chat'").Scan(&defaultRef, &extra, &apiKey); err != nil || defaultRef != "gpt-4o@default-chat@OpenAI" || apiKey != "owned-default-secret" || !strings.Contains(extra, modelHTTP.URL) {
+		if err := read.QueryRow("SELECT t.llm_id,i.extra,i.api_key FROM t_ai_tenants t JOIN tenant_model_provider p ON p.tenant_id=t.id JOIN tenant_model_instance i ON i.provider_id=p.id JOIN t_ai_users u ON u.id=t.id WHERE u.email='created@owned.invalid' AND i.instance_name='default-chat'").Scan(&defaultRef, &extra, &apiKey); err != nil || defaultRef != "gpt-5.4-mini@default-chat@OpenAI" || apiKey != "owned-default-secret" || !strings.Contains(extra, modelHTTP.URL) {
 			t.Fatal("default initialization invalid", err)
 		}
 		if count("tenant_model") != before["tenant_model"]+2 {

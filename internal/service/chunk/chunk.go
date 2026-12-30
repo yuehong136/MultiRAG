@@ -111,7 +111,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 	// Format to match Python output
 	result := make(map[string]interface{})
 	skipFields := map[string]bool{
-		"authors": true, "_id": true, "_score": true, "SCORE": true,
+		"authors": true, "_id": true, "_score": true, "SCORE": true, "doc_type_kwd": true,
 	}
 	for k, v := range c {
 		if skipFields[k] || isChunkRuntimeField(k) {
@@ -128,7 +128,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 			utility.SetFieldArray(result, "question_kwd", v)
 		case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
 			"name_kwd", "raptor_kwd", "removed_kwd", "source_id", "tag_kwd",
-			"to_entity_kwd", "toc_kwd", "authors_tks", "doc_type_kwd":
+			"to_entity_kwd", "toc_kwd", "authors_tks":
 			if utility.IsEmpty(v) {
 				result[k] = []interface{}{}
 			} else {
@@ -148,6 +148,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 			result[k] = v
 		}
 	}
+	result["doc_type_kwd"] = chunkDocumentType(c)
 	result["id"], result["doc_id"], result["kb_id"] = req.ChunkID, doc.ID, kb.ID
 	return &service.GetChunkResponse{Chunk: result, TenantID: kb.TenantID}, nil
 }
@@ -235,14 +236,14 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 	if err != nil {
 		return nil, err
 	}
-	page, size := 1, 30
+	page, size := common.DefaultPage, common.DefaultPageSize
 	if req.Page != nil {
 		page = *req.Page
 	}
 	if req.Size != nil {
 		size = *req.Size
 	}
-	if page < 1 || size < 1 || size > 10000 || page > int(^uint(0)>>1)/size {
+	if common.ValidatePagination(&page, &size, nil) != nil {
 		return nil, service.ErrInvalidChunkScope
 	}
 	searchResp, err := s.listDocumentChunks(ctx, kb, doc.ID, req, page, size)
@@ -259,38 +260,42 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 		chunks = append(chunks, formatted)
 	}
 
-	// Build document info (matching Python doc.to_dict())
+	// Expose the same document fields as the REST document list.
+	var run any
+	if doc.Run != nil {
+		run = service.MapDocumentRunStatus(doc.Run)
+	}
 	timeFormat := "2006-01-02T15:04:05"
 	docInfo := map[string]interface{}{
-		"id":               doc.ID,
-		"thumbnail":        doc.Thumbnail,
-		"dataset_id":       doc.KbID,
-		"token_count":      doc.TokenNum,
-		"chunk_count":      doc.ChunkNum,
-		"kb_id":            doc.KbID,
-		"parser_id":        doc.ParserID,
-		"pipeline_id":      doc.PipelineID,
-		"parser_config":    doc.ParserConfig,
-		"source_type":      doc.SourceType,
-		"type":             doc.Type,
-		"created_by":       doc.CreatedBy,
-		"name":             doc.Name,
-		"location":         doc.Location,
-		"size":             doc.Size,
-		"token_num":        doc.TokenNum,
-		"chunk_num":        doc.ChunkNum,
+		"id":          doc.ID,
+		"thumbnail":   doc.Thumbnail,
+		"dataset_id":  doc.KbID,
+		"token_count": doc.TokenNum,
+		"chunk_count": doc.ChunkNum,
+
+		"chunk_method":  doc.ParserID,
+		"pipeline_id":   doc.PipelineID,
+		"parser_config": doc.ParserConfig,
+		"source_type":   doc.SourceType,
+		"type":          doc.Type,
+		"created_by":    doc.CreatedBy,
+		"name":          doc.Name,
+		"location":      doc.Location,
+		"size":          doc.Size,
+
 		"progress":         utility.JSONFloat64(doc.Progress),
 		"progress_msg":     doc.ProgressMsg,
 		"process_begin_at": utility.FormatTimeToString(doc.ProcessBeginAt, timeFormat),
 		"process_duration": doc.ProcessDuration,
 		"content_hash":     doc.ContentHash,
 		"suffix":           doc.Suffix,
-		"run":              doc.Run,
-		"status":           doc.Status,
-		"create_time":      doc.CreateTime,
-		"create_date":      utility.FormatTimeToString(doc.CreateDate, timeFormat),
-		"update_time":      doc.UpdateTime,
-		"update_date":      utility.FormatTimeToString(doc.UpdateDate, timeFormat),
+
+		"run":         run,
+		"status":      doc.Status,
+		"create_time": doc.CreateTime,
+		"create_date": utility.FormatTimeToString(doc.CreateDate, timeFormat),
+		"update_time": doc.UpdateTime,
+		"update_date": utility.FormatTimeToString(doc.UpdateDate, timeFormat),
 	}
 
 	return &service.ListChunksResponse{
@@ -300,23 +305,33 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 	}, nil
 }
 
+// The type is one string, not a delimited keyword list. An image ID can
+// also belong to a text chunk containing an illustration.
+func chunkDocumentType(chunk map[string]any) string {
+	if kind, ok := chunk["doc_type_kwd"].(string); ok {
+		return kind
+	}
+	return "text"
+}
+
 func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[string]any, error) {
 	formatted := make(map[string]interface{})
 	skipFields := map[string]bool{
 		"_id": true, "authors": true, "_score": true, "SCORE": true,
-		"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true,
+		"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true, "doc_type_kwd": true,
 	}
 	for k, v := range chunk {
 		if skipFields[k] || isChunkRuntimeField(k) {
 			continue
 		}
 		switch k {
-		case "img_id", "position_int", "content", "docnm", "important_keywords", "important_kwd", "questions", "question_kwd":
+		case "id", "chunk_id", "doc_id", "available_int", "extra", "content_with_weight", "img_id", "position_int",
+			"content", "docnm", "important_keywords", "important_kwd", "questions", "question_kwd":
 			// Prefer the engine's normalized fields, independent of map order.
 			continue
 		case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
 			"name_kwd", "raptor_kwd", "removed_kwd",
-			"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd", "doc_type_kwd":
+			"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd":
 			if utility.IsEmpty(v) {
 				formatted[k] = []interface{}{}
 			} else {
@@ -342,21 +357,21 @@ func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[
 			}
 		}
 	}
-	// The Web client accepts both key sets; existing Go readers still read the
-	// engine names. Always take identifiers from the validated scope.
-	formatted["id"], formatted["chunk_id"] = chunk["id"], chunk["id"]
+	// The list endpoint exposes public field names only. Document and dataset
+	// identifiers come from the authorized scope, not raw index fields.
+	formatted["id"] = chunk["id"]
+	formatted["doc_type_kwd"] = chunkDocumentType(chunk)
 	formatted["dataset_id"], formatted["document_id"] = datasetID, documentID
-	if formatted["content_with_weight"] == nil {
-		formatted["content_with_weight"], _ = chunk["content"].(string)
+	content, ok := chunk["content_with_weight"].(string)
+	if !ok {
+		content, _ = chunk["content"].(string)
 	}
+	formatted["content"] = content
 	if formatted["docnm_kwd"] == nil {
 		formatted["docnm_kwd"], _ = chunk["docnm"].(string)
 	}
-	formatted["content"] = formatted["content_with_weight"]
-	formatted["important_kwd"] = chunkListValues(chunk, "important_kwd", "important_keywords", ",")
-	formatted["question_kwd"] = chunkListValues(chunk, "question_kwd", "questions", "\n")
-	formatted["important_keywords"] = formatted["important_kwd"]
-	formatted["questions"] = formatted["question_kwd"]
+	formatted["important_keywords"] = chunkListValues(chunk, "important_kwd", "important_keywords", ",")
+	formatted["questions"] = chunkListValues(chunk, "question_kwd", "questions", "\n")
 	if imageID, ok := chunk["img_id"].(string); ok || formatted["image_id"] == nil {
 		formatted["image_id"] = imageID
 	}
@@ -809,6 +824,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.UnixNano()) / float64(time.Second),
 		"kb_id":                req.DatasetID,
+		"doc_type_kwd":         "text",
 		"docnm_kwd":            docName,
 		"doc_id":               req.DocumentID,
 	}
@@ -918,7 +934,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				chunkData["available_int"] = available
 			}
 		}
-		var store chunkImageStore
+		var store storage.Storage
 		var oldImage []byte
 		var imageAttempted, indexAttempted bool
 		defer func() {
@@ -946,8 +962,8 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				if oldImage != nil {
 					rollbackErr = putVerifiedChunkImage(cleanup, store, kb.ID, chunkID, oldImage)
 				} else {
-					rollbackErr = store.RemoveContext(cleanup, kb.ID, chunkID)
-					present, checkErr := store.ObjectExistsContext(cleanup, kb.ID, chunkID)
+					rollbackErr = store.Remove(cleanup, kb.ID, chunkID)
+					present, checkErr := store.ObjectExists(cleanup, kb.ID, chunkID)
 					if checkErr != nil || present {
 						rollbackErr = errors.Join(rollbackErr, errors.New("unconfirmed image removal"), checkErr)
 					}
@@ -958,11 +974,11 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 			}
 		}()
 		if imageBinary != nil {
-			store, ok = storage.GetStorageFactory().GetStorage().(chunkImageStore)
-			if !ok {
+			store = storage.GetStorageFactory().GetStorage()
+			if store == nil {
 				return errors.New("image storage verification unavailable")
 			}
-			present, err := store.ObjectExistsContext(ctx, kb.ID, chunkID)
+			present, err := store.ObjectExists(ctx, kb.ID, chunkID)
 			if err != nil {
 				return err
 			}
@@ -970,7 +986,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				if previous == nil || previous["img_id"] != kb.ID+"-"+chunkID {
 					return errors.New("unassociated image object already exists")
 				}
-				oldImage, err = store.GetContext(ctx, kb.ID, chunkID)
+				oldImage, err = store.Get(ctx, kb.ID, chunkID)
 				if err != nil || len(oldImage) == 0 {
 					return errors.New("unable to read previous image")
 				}
@@ -1011,6 +1027,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		"questions":          questionKwd,
 		"dataset_id":         req.DatasetID,
 		"create_timestamp":   chunkData["create_timestamp_flt"],
+		"doc_type_kwd":       chunkData["doc_type_kwd"],
 		"create_time":        chunkData["create_time"],
 	}
 	if req.TagKwd != nil {
@@ -1181,18 +1198,11 @@ func (s *ChunkService) incrementChunkStats(tx *gorm.DB, docID, kbID string, toke
 	return nil
 }
 
-type chunkImageStore interface {
-	storage.Storage
-	storage.ContextReader
-	ObjectExistsContext(context.Context, string, string) (bool, error)
-	RemoveContext(context.Context, string, string, ...string) error
-}
-
-func putVerifiedChunkImage(ctx context.Context, store chunkImageStore, bucket, key string, data []byte) error {
-	if err := store.Put(bucket, key, data); err != nil {
+func putVerifiedChunkImage(ctx context.Context, store storage.Storage, bucket, key string, data []byte) error {
+	if err := store.Put(ctx, bucket, key, data); err != nil {
 		return err
 	}
-	observed, err := store.GetContext(ctx, bucket, key)
+	observed, err := store.Get(ctx, bucket, key)
 	if err != nil || !bytes.Equal(data, observed) {
 		return errors.New("chunk image write could not be verified")
 	}

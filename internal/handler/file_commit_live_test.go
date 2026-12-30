@@ -3,6 +3,7 @@
 package handler
 
 import (
+	serverconfig "multirag/internal/server/config"
 	filesvc "multirag/internal/service/file"
 
 	"context"
@@ -24,14 +25,13 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
 
 	"multirag/internal/storage"
 )
 
 type fileCommitLiveConfig struct {
 	DSN, User, Other, Tenant, Folder, File, First string
-	Minio                                         server.MinioConfig
+	Minio                                         serverconfig.MinioConfig
 }
 
 func fileCommitRecord(t *testing.T, event map[string]any) {
@@ -67,10 +67,10 @@ type commitLiveStore struct {
 	bucket            string
 }
 
-func (s *commitLiveStore) Put(bucket, key string, data []byte, tenant ...string) error {
+func (s *commitLiveStore) Put(ctx context.Context, bucket, key string, data []byte, tenant ...string) error {
 	fileCommitRecord(s.t, map[string]any{"action": "reserve-object", "bucket": s.bucket, "key": bucket + "/" + key})
 	s.written = append(s.written, [2]string{bucket, key})
-	if err := s.MinioStorage.Put(bucket, key, data, tenant...); err != nil {
+	if err := s.MinioStorage.Put(ctx, bucket, key, data, tenant...); err != nil {
 		return err
 	}
 	if s.fail || (s.failWorking && strings.HasPrefix(key, ".file-working/")) {
@@ -78,11 +78,11 @@ func (s *commitLiveStore) Put(bucket, key string, data []byte, tenant ...string)
 	}
 	return nil
 }
-func (s *commitLiveStore) RemoveContext(ctx context.Context, bucket, key string, tenant ...string) error {
+func (s *commitLiveStore) Remove(ctx context.Context, bucket, key string, tenant ...string) error {
 	if s.failRemoveWorking && strings.HasPrefix(key, ".file-working/") {
 		return errors.New("injected working removal failure")
 	}
-	return s.MinioStorage.RemoveContext(ctx, bucket, key, tenant...)
+	return s.MinioStorage.Remove(ctx, bucket, key, tenant...)
 }
 
 func TestFileCommitLiveAcceptance(t *testing.T) {
@@ -107,7 +107,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sqlDB.Close()
-	st, err := storage.NewMinioStorage(&cfg.Minio)
+	st, err := storage.NewMinioStorage(cfg.Minio)
 	if err != nil {
 		t.Fatal("open owned MinIO bucket")
 	}
@@ -142,7 +142,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		}
 		return w.Code, result
 	}
-	base := "/folders/" + cfg.Folder
+	base := "/workspaces/" + cfg.Folder
 	for _, suffix := range []string{"/commits", "/commits/" + cfg.First, "/commits/" + cfg.First + "/tree", "/commits/" + cfg.First + "/files/" + cfg.File + "/content", "/commits/diff?from=" + cfg.First + "&to=" + cfg.First, "/changes"} {
 		status, result := call("GET", base+suffix, cfg.User, "")
 		if status != 200 || result["code"] != float64(0) {
@@ -162,7 +162,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal(status)
 	}
 	ctx := context.Background()
-	folder, err := svc.Resolve(ctx, db, "folders", cfg.Folder, cfg.User, false, false)
+	folder, err := svc.Resolve(ctx, db, "workspaces", cfg.Folder, cfg.User, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	}
 	content := "go replacement"
 	req := entity.CreateFileCommit{Message: "go replacement", Files: []entity.FileChange{{FileID: cfg.File, Operation: "modify", Content: &content}}, ParentID: &cfg.First, ParentSpecified: true}
-	commit, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, req)
+	commit, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	bad := "bad"
 	req.Files[0].Content = &bad
 	req.ParentID = &commit.ID
-	if _, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, req); err == nil {
+	if _, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, req); err == nil {
 		t.Fatal("ignored storage failure")
 	}
 	store.fail = false
@@ -197,7 +197,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	}
 
 	// A failed working-object cleanup must not skip the snapshot object.
-	checker, err := storage.NewMinioStorage(&cfg.Minio)
+	checker, err := storage.NewMinioStorage(cfg.Minio)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	store.failRemoveWorking = true
 	req.Files[0].Content = &bad
 	req.ParentID = &commit.ID
-	if _, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, req); err == nil {
+	if _, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, req); err == nil {
 		t.Fatal("cleanup fault hidden")
 	}
 	store.failWorking = false
@@ -216,7 +216,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal("expected snapshot + working", attempts)
 	}
 	for _, object := range attempts {
-		exists, err := checker.ObjectExistsContext(ctx, object[0], object[1])
+		exists, err := checker.ObjectExists(ctx, object[0], object[1])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,10 +225,10 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 			t.Fatal("later cleanup skipped", object, exists)
 		}
 		if working {
-			if err := st.RemoveContext(ctx, object[0], object[1]); err != nil {
+			if err := st.Remove(ctx, object[0], object[1]); err != nil {
 				t.Fatal(err)
 			}
-			exists, err = checker.ObjectExistsContext(ctx, object[0], object[1])
+			exists, err = checker.ObjectExists(ctx, object[0], object[1])
 			if err != nil || exists {
 				t.Fatal("precise recovery failed", err)
 			}
@@ -237,7 +237,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	}
 	ordinaryID := strings.ReplaceAll(uuid.NewString(), "-", "")
 	ordinaryName, ordinaryBytes := "ordinary.txt", "history survives ordinary Files"
-	ordinaryCommit, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "ordinary lifecycle", Files: []entity.FileChange{{FileID: ordinaryID, Operation: "add", FileName: &ordinaryName, Content: &ordinaryBytes}}})
+	ordinaryCommit, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "ordinary lifecycle", Files: []entity.FileChange{{FileID: ordinaryID, Operation: "add", FileName: &ordinaryName, Content: &ordinaryBytes}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	if ok, message := files.DeleteFiles(ctx, cfg.Tenant, []string{ordinaryID}); !ok {
 		t.Fatal(message)
 	}
-	if exists, err := st.ObjectExistsContext(ctx, ordinary.ParentID, working); err != nil || exists {
+	if exists, err := st.ObjectExists(ctx, ordinary.ParentID, working); err != nil || exists {
 		t.Fatal("working object survived move/delete", err)
 	}
 	if b, err := svc.Content(ctx, ordinaryCommit, ordinaryID); err != nil || string(b) != ordinaryBytes {
@@ -271,7 +271,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "concurrent", Files: []entity.FileChange{}, ParentID: &headID, ParentSpecified: true})
+			_, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "concurrent", Files: []entity.FileChange{}, ParentID: &headID, ParentSpecified: true})
 			results <- err
 		}()
 	}
@@ -294,7 +294,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal(success, conflict)
 	}
 	// Deleted live row must leave both Go and Python historical bytes readable.
-	deleted, err := svc.Create(ctx, "folders", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "go delete", Files: []entity.FileChange{{FileID: cfg.File, Operation: "delete"}}})
+	deleted, err := svc.Create(ctx, "workspaces", cfg.Folder, cfg.User, entity.CreateFileCommit{Message: "go delete", Files: []entity.FileChange{{FileID: cfg.File, Operation: "delete"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

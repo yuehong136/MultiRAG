@@ -17,8 +17,6 @@
 package task
 
 import (
-	docsvc "multirag/internal/service/document"
-
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,7 +41,9 @@ import (
 	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/ingestion/knowledge_compile"
 	pipelinepkg "multirag/internal/ingestion/pipeline"
+	"multirag/internal/ingestion/task/indexdoc"
 	"multirag/internal/service"
+	docsvc "multirag/internal/service/document"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
 )
@@ -95,7 +95,7 @@ type PipelineExecutor struct {
 
 	docSvc                docService
 	chunkCounter          chunkCounter
-	insertChunksFunc      func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error)
+	indexWriter           func() (chunkIndexWriter, error)
 	logCreateFunc         func(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error
 	getEmbeddingModelFunc func(context.Context, *gorm.DB, string, string) (*models.EmbeddingModel, error)
 	loadDSLFunc           func(ctx context.Context, dataflowID string) (string, string, error)
@@ -106,8 +106,11 @@ func validatePipelineTaskContext(taskCtx *TaskContext) error {
 	if taskCtx == nil {
 		return fmt.Errorf("pipeline executor: nil task context")
 	}
-	if taskCtx.Doc.ID == "" {
-		return fmt.Errorf("pipeline executor: empty document id")
+	if id := strings.TrimSpace(taskCtx.Doc.ID); id == "" || id == CanvasDebugDocID {
+		return fmt.Errorf("pipeline executor: a persisted document is required")
+	}
+	if job := taskCtx.IngestionTask; job != nil && job.DocumentID != "" && job.DocumentID != taskCtx.Doc.ID {
+		return fmt.Errorf("pipeline executor: document does not match the ingestion task")
 	}
 	if taskCtx.Doc.KbID == "" {
 		return fmt.Errorf("pipeline executor: empty document knowledgebase id")
@@ -150,6 +153,9 @@ func NewPipelineExecutor(
 	if taskCtx.IngestionTask != nil {
 		userID = taskCtx.IngestionTask.UserID
 	}
+	if docBulkSize <= 0 {
+		docBulkSize = defaultChunkBulkSize
+	}
 	svc := &PipelineExecutor{
 		taskCtx:            taskCtx,
 		dataflowID:         strings.TrimSpace(dataflowID),
@@ -158,13 +164,8 @@ func NewPipelineExecutor(
 		progressFunc:       progressFn,
 		docSvc:             &defaultDocService{ctx: taskCtx.Ctx, userID: userID},
 		chunkCounter:       &defaultChunkCounter{},
-		insertChunksFunc: func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error) {
-			if engine.Get() == nil {
-				return nil, fmt.Errorf("document engine unavailable")
-			}
-			return engine.Get().InsertChunks(ctx, chunks, baseName, datasetID)
-		},
-		logCreateFunc: dao.NewPipelineOperationLogDAO().Create,
+		indexWriter:        newChunkIndexWriter,
+		logCreateFunc:      dao.NewPipelineOperationLogDAO().Create,
 		getEmbeddingModelFunc: func(ctx context.Context, db *gorm.DB, _, _ string) (*models.EmbeddingModel, error) {
 			return service.IngestionEmbeddingModel(ctx, db, &taskCtx.KB)
 		},
@@ -180,7 +181,7 @@ func (s *PipelineExecutor) WithProgressFunc(fn ProgressFunc) *PipelineExecutor {
 }
 
 func (s *PipelineExecutor) WithInsertChunksFunc(f func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error)) *PipelineExecutor {
-	s.insertChunksFunc = f
+	s.indexWriter = func() (chunkIndexWriter, error) { return chunkIndexWriter{insert: f}, nil }
 	return s
 }
 
@@ -225,6 +226,10 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return err
 	}
 
+	// The caller owns the context and can update it after construction.
+	if err := validatePipelineTaskContext(s.taskCtx); err != nil {
+		return err
+	}
 	start := time.Now()
 	dsl, correctedID, err := s.loadDSLFunc(ctx, s.dataflowID)
 	if err != nil {
@@ -241,9 +246,6 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return err
 	}
 
-	if s.taskCtx.Doc.ID == CanvasDebugDocID {
-		return nil
-	}
 	s.pipelineDSL = pipelineDSL
 	return s.processOutput(ctx, start, pipelineOutput)
 }
@@ -253,7 +255,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	chunks := s.normalizeChunks(output)
+	chunks := indexdoc.NormalizeChunks(output)
 	if chunks == nil {
 		explicitEmpty := false
 		for _, key := range []string{"text", "html", "markdown"} {
@@ -265,7 +267,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			return fmt.Errorf("ingestion pipeline produced no usable output")
 		}
 	}
-	tokenCount, err := GetEmbeddingTokenConsumption(output)
+	tokenCount, err := indexdoc.GetEmbeddingTokenConsumption(output)
 	if err != nil {
 		return err
 	}
@@ -372,7 +374,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.progress(0.82, "[DOC Engine]:\nStart to index...")
+	s.progress(indexingStart, "[DOC Engine]:\nStart to index...")
 	indexStart := time.Now()
 	persist := func(db *gorm.DB, total int, markIndexing func()) error {
 		if err := s.incrementChunkNum(ctx, s.Doc().ID, s.KB().ID, total, tokenCount, time.Since(start).Seconds()); err != nil {
@@ -453,27 +455,21 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	return nil
 }
 
-func (s *PipelineExecutor) normalizeChunks(output map[string]any) []map[string]any {
-	return NormalizeChunks(output)
-}
-
 func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]any, tokenConsumption int) ([]map[string]any, int, error) {
 	if len(chunks) == 0 {
 		return nil, 0, nil
 	}
-	s.progress(0.82, "\n-------------------------------------\nStart to embedding...")
+	s.progress(embeddingStart, "\n-------------------------------------\nStart to embedding...")
 	model, err := s.getEmbeddingModel(ctx, s.taskCtx.Tenant.ID, s.taskCtx.KB.EmbdID)
 	if err != nil {
 		s.progress(-1, fmt.Sprintf("[ERROR]: %v", err))
 		return nil, tokenConsumption, err
 	}
-	texts := PrepareTextsForPipelineEmbedding(chunks)
+	texts := indexdoc.PrepareTextsForPipelineEmbedding(chunks)
 	batchSize := s.embeddingBatchSize
 	if batchSize <= 0 {
 		batchSize = 16
 	}
-	delta := 0.20 / float64(len(texts)/batchSize+1)
-	prog := 0.8
 	var allVects [][]float64
 	for i := 0; i < len(texts); i += batchSize {
 		if err := ctx.Err(); err != nil {
@@ -506,7 +502,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 			return nil, 0, errors.New("embedding token count overflow")
 		}
 		tokenConsumption += tc
-		prog += delta
+		prog := embeddingStart + (indexingStart-embeddingStart)*float64(end)/float64(len(texts))
 		s.progress(prog, fmt.Sprintf("%d / %d", end, len(texts)))
 	}
 	if len(allVects) != len(chunks) {
@@ -517,12 +513,12 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 			return nil, 0, errors.New("invalid embedding dimensions")
 		}
 	}
-	AttachVectors(chunks, allVects)
+	indexdoc.AttachVectors(chunks, allVects)
 	return chunks, tokenConsumption, nil
 }
 
 func (s *PipelineExecutor) processChunks(chunks []map[string]any) (map[string]any, error) {
-	return ProcessChunksForPipeline(
+	return indexdoc.ProcessChunksForPipeline(
 		chunks,
 		s.taskCtx.Doc.ID,
 		s.taskCtx.Doc.KbID,
@@ -611,7 +607,7 @@ func (s *PipelineExecutor) recordPipelineLog(ctx context.Context, db *gorm.DB, d
 		PipelineID:      &s.dataflowID,
 		PipelineTitle:   s.pipelineTitle,
 		TaskType:        string(entity.PipelineTaskTypeParse),
-		DSL:             dslMap,
+		DSL:             pipelinepkg.LogDefinition(dslMap),
 		ParserID:        s.taskCtx.Doc.ParserID,
 		DocumentName:    *s.Doc().Name,
 		DocumentSuffix:  s.taskCtx.Doc.Suffix,
@@ -805,7 +801,7 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 			}
 		}
 	}
-	if s.taskCtx.TaskType == "replay" || s.taskCtx.TaskType == "dataflow_rerun" || s.Doc().ID == CanvasDebugDocID {
+	if s.taskCtx.TaskType == "replay" || s.taskCtx.TaskType == "dataflow_rerun" {
 		config, modelID = nil, ""
 	}
 	parameters, err := pipelinepkg.ResolveDocumentParameters(dsl, config, modelID)
@@ -844,7 +840,7 @@ func (s *PipelineExecutor) tableMetadata(chunks []map[string]any) map[string]any
 		}
 		names = columns
 	}
-	return AggregateTableDocMetadata(chunks, map[string]any{
+	return indexdoc.AggregateTableDocMetadata(chunks, map[string]any{
 		"table_column_mode": sheet["column_mode"], "table_column_roles": sheet["column_roles"], "table_column_names": names,
 	})
 }

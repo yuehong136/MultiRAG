@@ -5,14 +5,17 @@ add the missing parameter, auth and bounded concurrency readbacks without
 restoring retired document GET/PUT contracts or permissive upstream assertions.
 """
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.orm import Session
 
 from api.constants import FILE_NAME_LEN_LIMIT
 from api.db.db_models import Document
+from api.db.services.file_service import FileService
 from common import settings
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.rest_document_contract import call, snapshot
@@ -69,10 +72,20 @@ def test_document_list_parameter_matrix_and_concurrent_readback(rest_documents: 
             assert response.status_code == 200 and response.json()["code"] == 0
             values = [row[key] for row in response.json()["data"]["docs"]]
             assert values == sorted(values, reverse=desc)
-    for params in [{"page": -1}, {"page": "a"}, {"page_size": -1}, {"page_size": "a"}, {"page_size": 101}, {"desc": "unknown"}]:
-        response = call(env, "GET", path, credential=token, params=params)
-        assert response.status_code == 422 and response.json()["detail"], (params, response.text)
+    for field, invalid in (
+        ("page", [-1, 0, "a", "", "1.5", [1, 2], 2**63 - 1]),
+        ("page_size", [-1, 0, "a", "", "1.5", [2, 4], 101]),
+        ("desc", ["unknown"]),
+    ):
+        for value in invalid:
+            response = call(env, "GET", path, credential=token, params={field: value})
+            assert response.status_code == 422, (field, value, response.text)
+            assert response.json()["detail"][0]["loc"] == ["query", field]
+    invalid_order = call(env, "GET", path, credential=token, params={"orderby": "size"})
+    assert invalid_order.status_code == 200 and invalid_order.json() == {"code": 101, "message": "invalid orderby field: size"}
     for params, message in [
+        ({"id": [docs[0]["id"], docs[1]["id"]]}, "Use ids for multiple document IDs."),
+        ({"ids": [docs[0]["id"], " "]}, "Document IDs cannot be blank"),
         ({"metadata_condition": "{bad"}, "metadata_condition must be valid JSON."),
         ({"metadata_condition": "[1]"}, "metadata_condition must be an object."),
         ({"run": "BOGUS"}, "Invalid filter run status conditions: BOGUS"),
@@ -179,19 +192,52 @@ def test_auth_and_invalid_selections_preserve_sql_objects_index_queue(rest_docum
         assert response.status_code == 200 and response.json() == {"code": code, "message": message}
         assert snapshot(env) == before
     missing = call(env, "GET", "/documents/missing/download", credential=env[credential_kind][0])
-    assert missing.status_code == 404 and missing.json() == {"code": 102, "message": "Document not found!", "data": None}
+    assert missing.status_code == 404 and missing.json() == {"code": 102, "message": "document not found", "data": None}
     assert snapshot(env) == before
     assert not REDIS_CONN.REDIS.exists(env["queue"])
     assert all(not settings.docStoreConn.has_collection(name) for name in env["collections"])
     env["journal"].event("assertions", auth_matrix=True, invalid_selection_matrix=True, sql_objects_unchanged=True, queue_absent=True, indexes_absent=True)
 
 
-def test_delete_deduplication_repetition_bulk_and_concurrent_readback(rest_documents: dict[str, Any]) -> None:
+def test_blocked_delete_allows_parallel_http_read(rest_documents: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = rest_documents
+    path = f"/datasets/{env['datasets'][0]}/documents"
+    identifier = upload(env, ["blocked.txt"])[0]["id"]
+    started, release = threading.Event(), threading.Event()
+    original = FileService.delete_docs
+    workers: list[str] = []
+
+    def blocked(session: Session, ids: list[str], tenant_id: str) -> str:
+        workers.append(threading.current_thread().name)
+        started.set()
+        assert release.wait(20)
+        return original(session, ids, tenant_id)
+
+    monkeypatch.setattr(FileService, "delete_docs", staticmethod(blocked))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(call, env, "DELETE", path, json={"ids": [identifier]})
+        try:
+            assert started.wait(10)
+            read = call(env, "GET", path, timeout=5)
+            assert read.status_code == 200 and read.json()["code"] == 0, read.text
+            assert identifier in documents(env) and not pending.done()
+        finally:
+            release.set()
+        assert pending.result().json() == {"code": 0, "data": {"deleted": 1}}
+    assert len(workers) == 1 and workers[0].startswith("long-time")
+    assert not documents(env) and not list(env["storage"].list_objects(env["bucket"], recursive=True))
+
+
+def test_delete_duplicate_denial_repetition_bulk_and_concurrent_readback(rest_documents: dict[str, Any]) -> None:
     env = rest_documents
     path = f"/datasets/{env['datasets'][0]}/documents"
     docs = upload(env, [f"delete_{i}.txt" for i in range(20)])
     identifiers = [row["id"] for row in docs]
-    first = call(env, "DELETE", path, json={"ids": identifiers[:2] * 2})
+    before = snapshot(env)
+    duplicates = call(env, "DELETE", path, json={"ids": identifiers[:2] * 2})
+    assert duplicates.status_code == 200 and duplicates.json() == {"code": 101, "message": "Duplicate document ids."}
+    assert snapshot(env) == before
+    first = call(env, "DELETE", path, json={"ids": identifiers[:2]})
     assert first.status_code == 200 and first.json() == {"code": 0, "data": {"deleted": 2}}
     repeated = call(env, "DELETE", path, json={"ids": identifiers[:2]})
     assert repeated.status_code == 200 and repeated.json()["code"] == 102
@@ -210,7 +256,7 @@ def test_delete_deduplication_repetition_bulk_and_concurrent_readback(rest_docum
     assert all_response.status_code == 200 and all_response.json()["code"] == 0 and all_response.json()["data"] == {"deleted": 2}
     assert not documents(env) and not list(env["storage"].list_objects(env["bucket"], recursive=True))
     assert not REDIS_CONN.REDIS.exists(env["queue"])
-    env["journal"].event("assertions", deduplicated_deleted=2, concurrent_deleted=8, bulk_deleted=10, delete_all=2, sql_objects_empty=True)
+    env["journal"].event("assertions", duplicate_ids_rejected=True, first_deleted=2, concurrent_deleted=8, bulk_deleted=10, delete_all=2, sql_objects_empty=True)
 
 
 def test_dataset_and_document_metadata_config_roundtrip_and_denials(rest_documents: dict[str, Any]) -> None:
@@ -398,6 +444,8 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
         )
         db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["datasets"][1]).values(status="0"))
     expected = set(ids) | {env["datasets"][0]}
+    with env["engine"].connect() as db:
+        by_created = list(db.scalars(sa.select(Knowledgebase.id).where(Knowledgebase.id.in_(expected)).order_by(Knowledgebase.create_time, Knowledgebase.id)))
     before = snapshot(env)
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location("rest_consumer_mcp_server", root / "mcp/server/server.py")
@@ -408,37 +456,52 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
 
     async def inspect_pages() -> None:
         key = env["keys"][0]
-        result = await connector.list_datasets_structured(key, page_size=-1, orderby="name", desc=False)
+        result = await connector.list_datasets_structured(key, orderby="create_time", desc=False)
         assert len(result) == 106 and {row["id"] for row in result} == expected
-        assert [row["name"] for row in result] == sorted(row["name"] for row in result)
-        assert await connector.list_datasets_structured(key, page=2, page_size=1000, orderby="name", desc=False) == result[100:]
+        assert [row["id"] for row in result] == by_created
+        with pytest.raises(module.ToolError, match="Invalid dataset ordering field"):
+            await connector.list_datasets_structured(key, orderby="name", desc=False)
+        assert await connector.list_datasets_structured(key, page=2, page_size=100, orderby="create_time", desc=False) == result[100:]
         assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[0]["name"]) == result[:1]
         assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[1]["name"]) == []
 
         assert await connector.list_datasets_structured(env["keys"][1]) == []
 
         real_page = connector._fetch_datasets_page
+
+        async def selected_page(**options: Any) -> dict[str, Any]:
+            selection_calls.append(options["ids"])
+            return await real_page(**options)
+
+        selection_calls: list[list[str]] = []
+        monkeypatch.setattr(connector, "_fetch_datasets_page", selected_page)
+        requested = list(reversed(ids))
+        assert await connector._resolve_retrieval_dataset_ids(key, [*requested, requested[0].upper()]) == requested
+        assert selection_calls == [requested[:100], requested[100:]]
+        with pytest.raises(module.ToolError, match="inaccessible"):
+            await connector._resolve_retrieval_dataset_ids(key, [requested[0], env["datasets"][1]])
+        assert selection_calls[2:] == [[requested[0], env["datasets"][1]]]
+        assert all("embd_id" not in row and "embedding_model" in row for row in result)
         observed_pages: list[tuple[int, int]] = []
         stalled = False
+        reply_row = result[49]
 
         async def altered_page(**options: Any) -> dict[str, Any]:
             # Simulate a server cap below the requested 100 using real SQL-backed pages.
             reply = await real_page(**{**options, "page_size": 50})
-            reply.pop("total", None)
-            reply.pop("total_datasets", None)
             if options["page"] == 2:
-                overlap = {"id": result[49]["id"]}
+                overlap = reply_row.copy()
                 reply["data"] = [overlap] if stalled else [overlap, *reply["data"]]
             observed_pages.append((options["page"], len(reply["data"])))
             return reply
 
         monkeypatch.setattr(connector, "_fetch_datasets_page", altered_page)
-        assert await connector.list_datasets_structured(key, orderby="name", desc=False) == result
-        assert observed_pages == [(1, 50), (2, 51), (3, 6), (4, 0)]
+        assert await connector.list_datasets_structured(key, orderby="create_time", desc=False) == result
+        assert observed_pages == [(1, 50), (2, 51), (3, 6)]
         observed_pages.clear()
         stalled = True
         with pytest.raises(module.ToolError, match="progress"):
-            await connector.list_datasets_structured(key, orderby="name", desc=False)
+            await connector.list_datasets_structured(key, orderby="create_time", desc=False)
         assert observed_pages == [(1, 50), (2, 1)]
         await connector.close()
 
@@ -455,6 +518,9 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
     cli.list_user_datasets({})
     assert len(printed) == 1 and len(printed[0]) == 106
     assert {row["id"] for row in printed[0]} == expected
+    cli.list_user_agents({})
+    cli.list_user_chats({})
+    assert printed[1:] == [[], []]
     names = ["pagination_" + identifier for identifier in ids[:2]]
     for iterations in (1, 3):
         batch = cli_module.run_command(cli, {"type": "search_on_datasets", "datasets": names, "question": " ", "iterations": iterations})
@@ -518,6 +584,15 @@ def test_document_patch_name_config_metadata_and_strict_guards(rest_documents: d
             ({"name": None}, 422, 101),
             ({"name": 0}, 422, 101),
             ({"name": ""}, 422, 101),
+            ({"name": "duplicate.txt"}, 400, 102),
+            ({"name": "renamed.exe"}, 400, 102),
+            ({"name": "文" * 85 + ".txt"}, 400, 102),
+            ({"chunk_method": ""}, 400, 102),
+            ({"chunk_method": "missing"}, 400, 102),
+            ({"chunk_method": "naive", "pipeline_id": "missing-canvas"}, 400, 102),
+            ({"chunk_count": 1}, 400, 102),
+            ({"token_count": 1}, 400, 102),
+            ({"progress": 0.2}, 400, 102),
             ({"parser_config": {"chunk_token_num": 0}}, 400, 102),
             ({"parser_config": {"auto_keywords": "1"}}, 422, 101),
             ({"parser_config": {"invalid_key": 1}}, 422, 101),
@@ -527,6 +602,10 @@ def test_document_patch_name_config_metadata_and_strict_guards(rest_documents: d
             response = call(env, "PATCH", path, json=patch)
             assert response.status_code == status and response.json()["retcode"] == code, (patch, response.text)
             assert response.json()["code"] == ("DOCUMENT_UPDATE_INVALID" if status == 400 else "DOCUMENT_UPDATE_VALIDATION")
+            field = next(iter(patch))
+            if field in {"chunk_count", "token_count", "progress"}:
+                assert response.json()["detail"] == f"can't change `{field}`"
+                assert response.json()["details"]["outcome"] == "unchanged"
             assert snapshot(env) == before
         for credential in (None, "invalid-token", env["keys"][1]):
             response = call(env, "PATCH", path, credential=credential, json={"name": "denied.txt"})

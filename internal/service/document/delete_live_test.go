@@ -27,7 +27,8 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -46,7 +47,7 @@ type deleteLiveObjects struct {
 
 func deleteObjectID(bucket, key string) string { return bucket + "\x00" + key }
 
-func (s *deleteLiveObjects) RemoveContext(ctx context.Context, bucket, key string, _ ...string) error {
+func (s *deleteLiveObjects) Remove(ctx context.Context, bucket, key string, _ ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -100,8 +101,8 @@ func documentDeleteLiveFixture(t *testing.T) *deleteLiveFixture {
 		t.Fatal("private config unavailable")
 	}
 	var cfg struct {
-		Database server.DatabaseConfig
-		Redis    server.RedisConfig
+		Database serverconfig.DatabaseConfig
+		Redis    serverconfig.RedisConfig
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatal("invalid private config")
@@ -150,7 +151,7 @@ func documentDeleteLiveFixture(t *testing.T) *deleteLiveFixture {
 	f.owner, f.kb, f.otherKB, f.a, f.b, f.foreign, f.taskA, f.taskB, f.fileA, f.fileB, f.queue = prefix+"owner", prefix+"kb", prefix+"other", prefix+"a", prefix+"b", prefix+"foreign", prefix+"ta", prefix+"tb", prefix+"fa", prefix+"fb", prefix+":queue"
 	f.index = &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{f.kb: true, f.otherKB: true}, Rows: map[string]map[string]any{}, Metadata: map[string]string{f.a: f.kb, f.b: f.kb}, ExpectedBase: map[string]string{f.kb: "multirag_" + f.owner, f.otherKB: "multirag_" + f.owner}}
 	f.objects = &deleteLiveObjects{bytes: map[string]string{deleteObjectID(f.kb, "a.txt"): "source a", deleteObjectID(f.kb, "b.txt"): "source b", deleteObjectID(f.kb, "a-thumb"): "thumbnail a", deleteObjectID(f.kb, "a-image"): "image a", deleteObjectID(f.kb, "b-image"): "image b"}}
-	f.service = NewDocumentDeleteService(db, client, f.index, f.objects, server.EngineElasticsearch)
+	f.service = NewDocumentDeleteService(db, client, f.index, f.objects, serverconfig.EngineElasticsearch)
 	keys := []string{f.queue, f.taskA + "-cancel", f.taskB + "-cancel", coresvc.TaskRuntimePrefix + f.taskA, coresvc.TaskRuntimePrefix + f.taskB, "document-task-images:" + f.taskA, "document-task-images:" + f.taskB, "graphrag:writer:" + f.owner + ":" + f.kb}
 	journal.Event("reserve-resources", map[string]any{"sql_ids": []string{f.owner, f.kb, f.otherKB, f.a, f.b, f.foreign, f.taskA, f.taskB, f.fileA, f.fileB, prefix + "la", prefix + "lb"}, "redis_keys": keys, "controlled_object_keys": []string{f.kb + "/a.txt", f.kb + "/b.txt", f.kb + "/a-thumb", f.kb + "/a-image", f.kb + "/b-image"}, "controlled_index_datasets": []string{f.kb, f.otherKB}})
 	t.Cleanup(func() {
@@ -752,7 +753,7 @@ func TestDocumentDeleteLiveMinioStorage(t *testing.T) {
 	}
 	var cfg struct {
 		StorageEngine struct {
-			Minio *server.MinioConfig `json:"minio"`
+			Minio *serverconfig.MinioConfig `json:"minio"`
 		} `json:"storage_engine"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil || cfg.StorageEngine.Minio == nil {
@@ -784,19 +785,19 @@ func TestDocumentDeleteLiveMinioStorage(t *testing.T) {
 		}
 		f.journal.Event("minio-cleanup-readback", map[string]any{"bucket": f.kb, "absent": !exists && err == nil})
 	})
-	store, err := storage.NewMinioStorage(&options)
+	store, err := storage.NewMinioStorage(options)
 	if err != nil {
 		t.Fatal("real MinIO storage unavailable")
 	}
 	for _, key := range keys {
-		if err := store.Put(f.kb, key, []byte("owned deletion "+key)); err != nil {
+		if err := store.Put(t.Context(), f.kb, key, []byte("owned deletion "+key)); err != nil {
 			t.Fatal("owned object creation failed")
 		}
 		if _, err := reader.StatObject(context.Background(), f.kb, key, minio.StatObjectOptions{}); err != nil {
 			t.Fatal("independent pre-delete object readback failed")
 		}
 	}
-	f.service = NewDocumentDeleteService(f.db, f.redis, f.index, store, server.EngineElasticsearch)
+	f.service = NewDocumentDeleteService(f.db, f.redis, f.index, store, serverconfig.EngineElasticsearch)
 	if count, err := f.service.DeleteDocuments(context.Background(), f.kb, f.owner, []string{f.a, f.b}, false); count != 2 || err != nil {
 		t.Fatal(count, err)
 	}

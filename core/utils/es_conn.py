@@ -31,46 +31,13 @@ from common.decorator import singleton
 from common.doc_store.doc_store_base import EXACT_SCORE_NO_VECTOR, FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
 from common.doc_store.es_conn_base import ESConnectionBase
 from common.doc_store.pagerank import pagerank_script
+from common.doc_store.search_bulk import bulk_failures
+from common.doc_store.search_metadata import missing_search_index
 from common.float_utils import get_float
 
 ATTEMPT_TIME = 2
 MAX_RESULT_WINDOW = 10000
 SEARCH_AFTER_BATCH_SIZE = 1000
-
-
-# Elasticsearch's free-form reason and nested causes can contain the entire
-# offending document. Only expose known categories, never source snippets.
-_BULK_ERROR_TYPES = {
-    "mapper_parsing_exception",
-    "document_parsing_exception",
-    "illegal_argument_exception",
-    "es_rejected_execution_exception",
-    "version_conflict_engine_exception",
-    "cluster_block_exception",
-}
-
-
-def _bulk_failures(response: Any, documents: list[dict]) -> list[str]:
-    items = response.get("items")
-    if not isinstance(response.get("errors"), bool) or not isinstance(items, list) or len(items) != len(documents):
-        return ["Incomplete Elasticsearch bulk response"]
-    failures = []
-    for item, document in zip(items, documents, strict=True):
-        result = item.get("index") if isinstance(item, dict) else None
-        if not isinstance(result, dict) or not isinstance(result.get("status"), int):
-            failures.append(f"{document['id']}:invalid bulk item")
-            continue
-        if 200 <= result["status"] < 300 and result.get("error") is None:
-            continue
-        category = f"HTTP {result['status']}"
-        if len(failures) < 5 and isinstance(result.get("error"), dict):
-            kind = result["error"].get("type")
-            if isinstance(kind, str) and kind in _BULK_ERROR_TYPES:
-                category = kind
-        failures.append(f"{document['id']}:{category}")
-    if response["errors"] and not failures:
-        return ["Elasticsearch bulk write failed without item errors"]
-    return failures
 
 
 @singleton
@@ -352,7 +319,7 @@ class ESConnection(ESConnectionBase):
         self.logger.error(f"ESConnection.search timeout for {ATTEMPT_TIME} times!")
         raise Exception("ESConnection.search timeout.")
 
-    def insert(self, documents: list[dict], index_name: str, knowledgebase_id: str = None) -> list[str]:
+    def insert(self, documents: list[dict], index_name: str, knowledgebase_id: str | None = None, *, refresh: str | bool = "wait_for") -> list[str]:
         # Refers to https://www.elastic.co/guide/en/elasticsearch/reference/current/docs-bulk.html
         operations = []
         for d in documents:
@@ -367,8 +334,8 @@ class ESConnection(ESConnectionBase):
 
         for attempt in range(ATTEMPT_TIME):
             try:
-                result = self.es.bulk(index=index_name, operations=operations, refresh="wait_for", timeout="60s")
-                return _bulk_failures(result, documents)
+                result = self.es.bulk(index=index_name, operations=operations, refresh=refresh, timeout="60s")
+                return bulk_failures(result, documents, "Elasticsearch")
             except ConnectionTimeout:
                 self.logger.warning("ES bulk request timed out")
                 if attempt + 1 < ATTEMPT_TIME:
@@ -379,8 +346,8 @@ class ESConnection(ESConnectionBase):
                 return ["Elasticsearch bulk request failed"]
         return ["Elasticsearch bulk request timed out"]
 
-    def update(self, condition: dict, new_value: dict, index_name: str, knowledgebase_id: str) -> bool:
-        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update, scoped_chunk_script
+    def update(self, condition: dict[str, Any], new_value: dict[str, Any], index_name: str, knowledgebase_id: str, *, allow_missing_index: bool = False) -> bool:
+        from common.doc_store.availability import availability_script, availability_search_parents, complete_update_by_query, scoped_chunk_script
 
         availability = set(new_value) == {"available_int"} and "doc_id" in condition
         doc = copy.deepcopy(new_value)
@@ -486,13 +453,17 @@ class ESConnection(ESConnectionBase):
                 if rename_tag:
                     result = response.to_dict()
                     return not result["timed_out"] and not result["failures"] and result["version_conflicts"] == 0 and result["total"] == result["updated"] + result["noops"]
-                return complete_availability_update(response) if availability else True
+                if availability or allow_missing_index:
+                    return complete_update_by_query(response, allow_empty=allow_missing_index and not availability)
+                return True
             except ConnectionTimeout:
                 self.logger.exception("ES request timeout")
                 time.sleep(3)
                 self._connect()
                 continue
             except Exception as e:
+                if allow_missing_index and not availability and missing_search_index(e, index_name):
+                    return True
                 self.logger.error("ESConnection.update got exception: " + str(e) + "\n".join(scripts))
                 break
         return False

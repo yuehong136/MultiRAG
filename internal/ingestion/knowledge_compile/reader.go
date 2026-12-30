@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -43,34 +41,25 @@ var errInvalidProduct = errors.New("invalid or out-of-scope compilation product"
 // product reads only an authenticated snapshot. The physical engine may not
 // retain all kc_* fields and is never used as a source of document ownership.
 func product(key scope, doc string, row map[string]any) (kc.Product, error) {
-	p := kc.Product{ID: text(row, "id"), TenantID: key.TenantID, DocID: doc, ParentID: text(row, "parent_kwd"), Variant: kc.Variant(text(row, "compilation_template_kind_kwd")), Content: text(row, "content_with_weight"), Meta: map[string]any{}}
+	p := kc.Product{ID: text(row, "id"), TenantID: key.TenantID, DocID: doc, ParentID: text(row, "parent_kwd"), TemplateKind: text(row, "compilation_template_kind_kwd"), Content: text(row, "content_with_weight"), Meta: map[string]any{}}
 	if p.ID == "" || strings.TrimSpace(p.Content) == "" || text(row, "compile_kwd") == "" || row["tenant_id"] != key.TenantID || row["kb_id"] != key.DatasetID || row["doc_id"] != doc {
 		return kc.Product{}, errInvalidProduct
 	}
-	switch p.Variant {
-	case kc.VariantStructure, kc.VariantRaptor, kc.VariantMindmap, kc.VariantDatasetnav, kc.VariantWiki:
-	default:
+	variant, err := kc.KindToVariant(p.TemplateKind)
+	if err != nil {
 		return kc.Product{}, errInvalidProduct
 	}
+	p.Variant = variant
 	for k, value := range row {
 		if field, ok := strings.CutPrefix(k, "kc_"); ok {
 			p.Meta[field] = value
 		}
-		if !strings.HasPrefix(k, "q_") || !strings.HasSuffix(k, "_vec") {
-			continue
-		}
-		v, ok := value.([]any)
-		if !ok || len(v) == 0 || len(p.Vector) > 0 || k != fmt.Sprintf("q_%d_vec", len(v)) {
-			return kc.Product{}, errInvalidProduct
-		}
-		for _, part := range v {
-			n, ok := part.(float64)
-			if !ok || math.IsNaN(n) || math.Abs(n) > math.MaxFloat32 {
-				return kc.Product{}, errInvalidProduct
-			}
-			p.Vector = append(p.Vector, float32(n))
-		}
 	}
+	vec, err := kc.VectorFromChunkMap(row, 0)
+	if err != nil {
+		return kc.Product{}, errInvalidProduct
+	}
+	p.Vector = vec
 	if len(p.Vector) == 0 {
 		return kc.Product{}, errInvalidProduct
 	}
@@ -85,28 +74,28 @@ func product(key scope, doc string, row map[string]any) (kc.Product, error) {
 	return p, nil
 }
 
-func readProducts(ctx context.Context, db *gorm.DB, key scope) ([]kc.Product, error) {
-	rows, err := db.WithContext(ctx).Table("knowledge_compile_docs AS c").
-		Select("c.doc_id, c.products").
+func activeContributions(ctx context.Context, db *gorm.DB, key scope) *gorm.DB {
+	return db.WithContext(ctx).Table("knowledge_compile_docs AS c").
 		Joins("JOIN t_ai_documents AS d ON d.id = c.doc_id AND d.kb_id = c.dataset_id").
 		Where("c.tenant_id=? AND c.dataset_id=? AND d.status=?", key.TenantID, key.DatasetID, "1").
-		Order("c.revision,c.doc_id").Rows()
+		Order("c.revision,c.doc_id")
+}
+
+func readContributions(ctx context.Context, db *gorm.DB, key scope, docs []string) ([]kc.Product, error) {
+	if len(docs) == 0 {
+		return nil, nil
+	}
+	rows, err := activeContributions(ctx, db, key).Select("c.doc_id,c.products").Where("c.doc_id IN ?", docs).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []kc.Product
-	guard := kc.Param{}.Defaults().Guardrails
 	seen := make(map[string]bool)
-	var bytes int64
 	for rows.Next() {
 		var doc, raw string
 		if err := rows.Scan(&doc, &raw); err != nil {
 			return nil, err
-		}
-		bytes += int64(len(raw))
-		if bytes > guard.MaxOutputBytes {
-			return nil, kc.ErrCapacityExceeded
 		}
 		var snapshot []map[string]any
 		if json.Unmarshal([]byte(raw), &snapshot) != nil || len(snapshot) == 0 {
@@ -115,9 +104,6 @@ func readProducts(ctx context.Context, db *gorm.DB, key scope) ([]kc.Product, er
 		for _, row := range snapshot {
 			if err := ctx.Err(); err != nil {
 				return nil, err
-			}
-			if len(out) >= guard.MaxItems {
-				return nil, kc.ErrCapacityExceeded
 			}
 			p, err := product(key, doc, row)
 			if err != nil || row["scope_kwd"] != "doc" || row["available_int"] != float64(0) || seen[p.ID] || !slices.Equal(list(p.Meta["source_doc_ids"]), []string{doc}) {
@@ -164,7 +150,7 @@ func (h *History) pages(ctx context.Context, tenant, dataset string) ([]kc.Produ
 	}
 	var pages []kc.Product
 	for _, row := range rows {
-		if row["compile_kwd"] != "artifact_page" || row["kc_kind"] != "page" || !slices.Equal(list(row["compilation_template_ids"]), h.templates) {
+		if row["compile_kwd"] != "wiki_page" || row["kc_kind"] != "page" || !slices.Equal(list(row["compilation_template_ids"]), h.templates) {
 			continue
 		}
 		p, err := product(h.scope, dataset, row)

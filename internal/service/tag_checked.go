@@ -11,20 +11,21 @@ import (
 	"strings"
 
 	"multirag/internal/engine/types"
+	"multirag/internal/entity"
 	"multirag/internal/service/nlp"
 )
 
-type tagKnowledgebaseReader func(context.Context, string, string) (*Knowledgebase, error)
+type tagKnowledgebaseReader func(context.Context, string, string) (*entity.Knowledgebase, error)
 
 // LabelQuestionContext authorizes the complete configured tag selection before
 // reading any index. Every tag KB is read from its own owner's index.
-func (s *MetadataService) LabelQuestionContext(ctx context.Context, userID, question string, kbs []*Knowledgebase) (map[string]float64, error) {
-	return s.labelQuestionContext(ctx, userID, question, kbs, func(ctx context.Context, id, userID string) (*Knowledgebase, error) {
+func (s *MetadataService) LabelQuestionContext(ctx context.Context, userID, question string, kbs []*entity.Knowledgebase) (map[string]float64, error) {
+	return s.labelQuestionContext(ctx, userID, question, kbs, func(ctx context.Context, id, userID string) (*entity.Knowledgebase, error) {
 		return s.kbDAO.GetReadableByID(ctx, dao.DB, id, userID)
 	})
 }
 
-func (s *MetadataService) labelQuestionContext(ctx context.Context, userID, question string, kbs []*Knowledgebase, readKB tagKnowledgebaseReader) (map[string]float64, error) {
+func (s *MetadataService) labelQuestionContext(ctx context.Context, userID, question string, kbs []*entity.Knowledgebase, readKB tagKnowledgebaseReader) (map[string]float64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -38,7 +39,7 @@ func (s *MetadataService) labelQuestionContext(ctx context.Context, userID, ques
 	if strings.TrimSpace(userID) == "" || readKB == nil {
 		return nil, fmt.Errorf("tag selection requires an authenticated user")
 	}
-	selected := make([]*Knowledgebase, 0, len(ids))
+	selected := make([]*entity.Knowledgebase, 0, len(ids))
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -92,7 +93,7 @@ func (s *MetadataService) labelQuestionContext(ctx context.Context, userID, ques
 	return scoreQuestionTags(all, relevant, topn)
 }
 
-func tagSelection(kbs []*Knowledgebase) ([]string, int, error) {
+func tagSelection(kbs []*entity.Knowledgebase) ([]string, int, error) {
 	ids, seen, topn := []string{}, make(map[string]bool), 3
 	for _, kb := range kbs {
 		if kb == nil {
@@ -164,7 +165,7 @@ func tagLimit(raw interface{}) (int, error) {
 	return int(value), nil
 }
 
-func (s *MetadataService) readTagCounts(ctx context.Context, kb *Knowledgebase, match *types.MatchTextExpr) (map[string]int64, error) {
+func (s *MetadataService) readTagCounts(ctx context.Context, kb *entity.Knowledgebase, match *types.MatchTextExpr) (map[string]int64, error) {
 	counts, seen := make(map[string]int64), make(map[string]bool)
 	index := "multirag_" + kb.TenantID
 	request := &types.SearchRequest{IndexNames: []string{index}, KbIDs: []string{kb.ID}, Limit: 1000, SelectFields: []string{"id", "kb_id", "tag_kwd"}, OrderBy: new(types.OrderByExpr).Asc("id")}

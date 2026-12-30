@@ -19,7 +19,6 @@ package handler
 import (
 	"multirag/internal/common"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -122,30 +121,10 @@ func (h *ConnectorHandler) ListLogs(c *gin.Context) {
 		return
 	}
 
-	for _, key := range []string{"page", "page_size"} {
-		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || strings.TrimSpace(values[0]) == "") {
-			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid log pagination")
-			return
-		}
-	}
-	page := 1
-	if rawPage := strings.TrimSpace(c.DefaultQuery("page", "1")); rawPage != "" {
-		parsedPage, err := strconv.Atoi(rawPage)
-		if err != nil {
-			common.ErrorWithCode(c, common.CodeArgumentError, "page must be an integer")
-			return
-		}
-		page = parsedPage
-	}
-
-	pageSize := 15
-	if rawPageSize := strings.TrimSpace(c.DefaultQuery("page_size", "15")); rawPageSize != "" {
-		parsedPageSize, err := strconv.Atoi(rawPageSize)
-		if err != nil {
-			common.ErrorWithCode(c, common.CodeArgumentError, "page_size must be an integer")
-			return
-		}
-		pageSize = parsedPageSize
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
 	}
 
 	logs, total, code, err := h.connectorService.ListLog(c.Request.Context(), c.Param("connector_id"), user.ID, page, pageSize)

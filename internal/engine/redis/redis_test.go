@@ -18,6 +18,8 @@ package redis
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -104,4 +106,52 @@ func TestEvalTokenBucketStrict_NilClient(t *testing.T) {
 	if ok {
 		t.Fatalf("expected allowed=false on nil client (fail-closed)")
 	}
+}
+
+type wrapMissingHook struct{}
+
+func (wrapMissingHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (wrapMissingHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (wrapMissingHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if errors.Is(err, redis.Nil) {
+			return fmt.Errorf("instrumented command: %w", err)
+		}
+		return err
+	}
+}
+
+func TestWrappedMissingKeyAndWrongType(t *testing.T) {
+	server, journal := newRegisteredRedis(t)
+	db := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = db.Close() })
+	db.AddHook(wrapMissingHook{})
+	c := &Client{client: db}
+	ctx := t.Context()
+	journal.Event("reserve-wrapped-miss", map[string]any{"keys": []string{"missing", "list", "id:counter"}})
+	if err := db.Get(ctx, "missing").Err(); err == redis.Nil || !errors.Is(err, redis.Nil) {
+		t.Fatalf("fixture did not wrap missing-key error: %v", err)
+	}
+	if got, err := c.Get(ctx, "missing"); err != nil || got != "" {
+		t.Fatalf("missing key returned %q, %v", got, err)
+	}
+	floor := int64(17)
+	if got := c.GenerateAutoIncrementID(ctx, "id", "counter", 1, &floor); got != floor {
+		t.Fatalf("wrapped miss did not initialize counter at %d: %d", floor, got)
+	}
+	if err := db.RPush(ctx, "list", "value").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(ctx, "list"); err == nil || errors.Is(err, redis.Nil) {
+		t.Fatalf("wrong-type error became a cache miss: %v", err)
+	}
+	if err := db.Del(ctx, "id:counter", "list").Err(); err != nil || len(server.Keys()) != 0 {
+		t.Fatal("cleanup", err, server.Keys())
+	}
+	journal.Event("cleaned-wrapped-miss", map[string]any{"absent": true})
 }

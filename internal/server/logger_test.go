@@ -12,7 +12,7 @@ import (
 
 func TestConfigLogsBeforeLoggerInit(t *testing.T) {
 	if os.Getenv("MULTIRAG_CONFIG_LOG_CHILD") == "1" {
-		if err := FromConfigFile(""); err != nil {
+		if err := Init(""); err != nil {
 			t.Fatal(err)
 		}
 		common.SyncLog()

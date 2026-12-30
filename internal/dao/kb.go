@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -102,6 +103,24 @@ func (dao *KnowledgebaseDAO) GetExistingIDs(ctx context.Context, db *gorm.DB, id
 	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("id IN ? AND status = ?", ids, string(entity.StatusValid)).Pluck("id", &existing).Error
 	return existing, err
+}
+
+// NameSuffixes finds active suffixes using the database's case folding.
+func (dao *KnowledgebaseDAO) NameSuffixes(ctx context.Context, db *gorm.DB, name, tenantID string) (map[string]bool, error) {
+	n := utf8.RuneCountInString(name)
+	var suffixes []string
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
+		Select("substr(name, ?)", n+1).
+		Where("tenant_id = ? AND status = ? AND lower(substr(name, 1, ?)) = lower(?)", tenantID, string(entity.StatusValid), n, name).
+		Scan(&suffixes).Error
+	if err != nil {
+		return nil, err
+	}
+	used := make(map[string]bool, len(suffixes))
+	for _, suffix := range suffixes {
+		used[suffix] = true
+	}
+	return used, nil
 }
 
 // GetByName retrieves a knowledge base by name and tenant ID
@@ -187,8 +206,15 @@ func (dao *KnowledgebaseDAO) GetOwnerFilter(ctx context.Context, db *gorm.DB, us
 	return owners, err
 }
 
+// CanListAll checks the requested IDs before display filters and pagination.
+func (dao *KnowledgebaseDAO) CanListAll(ctx context.Context, db *gorm.DB, userID string, ids []string) (bool, error) {
+	var count int64
+	err := readableKnowledgebases(ctx, db, userID).Where("id IN ?", ids).Count(&count).Error
+	return len(ids) > 0 && count == int64(len(ids)), err
+}
+
 // GetByTenantIDs limits readable datasets to any explicit owners before pagination.
-func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
+func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, ids []string, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
 	var kbs []*entity.KnowledgebaseListItem
 	var total int64
 
@@ -196,14 +222,15 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, te
 		Select(`t_ai_knowledgebases.id, t_ai_knowledgebases.avatar, t_ai_knowledgebases.name,
 			t_ai_knowledgebases.language, t_ai_knowledgebases.description, t_ai_knowledgebases.tenant_id,
 			t_ai_knowledgebases.permission, t_ai_knowledgebases.doc_num, t_ai_knowledgebases.token_num,
-			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.embd_id, t_ai_knowledgebases.tenant_embd_id,
+			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.parser_config, t_ai_knowledgebases.pagerank,
+            t_ai_knowledgebases.embd_id, t_ai_knowledgebases.tenant_embd_id,
 			t_ai_users.nickname, t_ai_users.avatar as tenant_avatar, t_ai_knowledgebases.update_time`)
 	if len(tenantIDs) > 0 {
 		query = query.Where("t_ai_knowledgebases.tenant_id IN ?", tenantIDs)
 	}
 
-	if id != "" {
-		query = query.Where("t_ai_knowledgebases.id = ?", id)
+	if ids != nil {
+		query = query.Where("t_ai_knowledgebases.id IN ?", ids)
 	}
 	if name != "" {
 		query = query.Where("t_ai_knowledgebases.name = ?", name)
@@ -226,17 +253,10 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, te
 		return nil, 0, err
 	}
 
-	if pageNumber > 0 && itemsPerPage > 0 {
-		offset := (pageNumber - 1) * itemsPerPage
-		if err := query.Offset(offset).Limit(itemsPerPage).Scan(&kbs).Error; err != nil {
-			return nil, 0, err
-		}
-	} else {
-		if err := query.Scan(&kbs).Error; err != nil {
-			return nil, 0, err
-		}
+	offset := (pageNumber - 1) * itemsPerPage
+	if err := query.Offset(offset).Limit(itemsPerPage).Scan(&kbs).Error; err != nil {
+		return nil, 0, err
 	}
-
 	return kbs, total, nil
 }
 
@@ -268,7 +288,7 @@ func (dao *KnowledgebaseDAO) GetDetail(ctx context.Context, db *gorm.DB, kbID st
 			t_ai_knowledgebases.graphrag_task_id, t_ai_knowledgebases.graphrag_task_finish_at,
 			t_ai_knowledgebases.raptor_task_id, t_ai_knowledgebases.raptor_task_finish_at,
 			t_ai_knowledgebases.mindmap_task_id, t_ai_knowledgebases.mindmap_task_finish_at,
-			t_ai_knowledgebases.artifact_task_id, t_ai_knowledgebases.artifact_task_finish_at,
+			t_ai_knowledgebases.wiki_task_id, t_ai_knowledgebases.wiki_task_finish_at,
 			t_ai_knowledgebases.skill_task_id, t_ai_knowledgebases.skill_task_finish_at,
 			t_ai_knowledgebases.create_time, t_ai_knowledgebases.update_time`).
 		Joins("LEFT JOIN t_ai_user_canvases ON t_ai_knowledgebases.pipeline_id = t_ai_user_canvases.id").
@@ -545,18 +565,24 @@ func (dao *KnowledgebaseDAO) ReadableIDByName(ctx context.Context, db *gorm.DB, 
 	return ids[0], nil
 }
 
-// CheckReadableIDs checks the entire saved or supplied selection before a stream starts.
-func (dao *KnowledgebaseDAO) CheckReadableIDs(ctx context.Context, db *gorm.DB, ids []string, actor string) error {
-	unique := make(map[string]struct{}, len(ids))
+// FirstUnreadableID checks the entire selection once, in the caller's order.
+// Missing and inaccessible IDs intentionally have the same result.
+func (dao *KnowledgebaseDAO) FirstUnreadableID(ctx context.Context, db *gorm.DB, ids []string, actor string) (string, error) {
+	var allowed []string
+	if err := readableKnowledgebases(ctx, db, actor).Where("id IN ?", ids).Pluck("id", &allowed).Error; err != nil {
+		return "", err
+	}
+	readable := make(map[string]bool, len(allowed))
+	for _, id := range allowed {
+		readable[id] = true
+	}
 	for _, id := range ids {
-		unique[id] = struct{}{}
+		if !readable[id] {
+			return id, gorm.ErrRecordNotFound
+		}
 	}
-	var count int64
-	if err := readableKnowledgebases(ctx, db, actor).Where("id IN ?", ids).Count(&count).Error; err != nil {
-		return err
+	if len(ids) == 0 {
+		return "", gorm.ErrRecordNotFound
 	}
-	if count == 0 || count != int64(len(unique)) {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return "", nil
 }

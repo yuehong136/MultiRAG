@@ -28,6 +28,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	componentpkg "multirag/internal/ingestion/component"
+	"multirag/internal/ingestion/task/indexdoc"
 	"multirag/internal/service"
 	"multirag/internal/tokenizer"
 )
@@ -107,7 +108,7 @@ func encodeTexts(ctx context.Context, model *models.EmbeddingModel, texts []stri
 		return nil, 0, fmt.Errorf("embedding model unavailable")
 	}
 	if model.MaxTokens > 0 {
-		texts = TruncateTexts(texts, model.MaxTokens)
+		texts = indexdoc.TruncateTexts(texts, model.MaxTokens)
 	}
 	embeds, err := model.Embed(ctx, texts)
 	if err != nil {

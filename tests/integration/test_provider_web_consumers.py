@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -27,7 +28,7 @@ from tests.support.rest_document_contract import snapshot
 from tests.support.web_consumer import pinned_web_checkout as _pinned_checkout
 from tests.support.web_consumer import private_consumer_file as _private_file
 
-pytestmark = pytest.mark.external_consumer
+pytestmark = [pytest.mark.external_consumer, pytest.mark.usefixtures("owned_model_http")]
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -399,6 +400,10 @@ def provider_form_http() -> Iterator[tuple[str, list[dict[str, Any]]]]:
             if self.path == "/somark/parse/async":
                 assert b"%PDF" in body
                 assert b'name="api_key"' not in body and b"enable_text_cross_page" in body
+                for field in ("element_formats", "feature_config"):
+                    match = re.search(rb'name="' + field.encode() + rb'"\r\n\r\n([^\r\n]+)', body)
+                    assert match
+                    calls[-1][field] = json.loads(match[1])
                 value = {"code": 0, "data": {"task_id": "probe"}}
             elif self.path == "/somark/parse/async_check":
                 assert body == b"task_id=probe"
@@ -468,6 +473,11 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
     paths = {name: private / name for name in ("owner.token", "foreign.token", "forms.json", "readback.json", "descriptor.json")}
     forms = [
         {
+            "provider": "XunFei Spark",
+            "instanceName": "form-spark",
+            "values": {"apiKey": "controlled-spark", "baseUrl": base + "/spark/v2"},
+        },
+        {
             "provider": "VolcEngine",
             "instanceName": "form-volc-first",
             "values": {
@@ -496,7 +506,22 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
         {
             "provider": "SoMark",
             "instanceName": "form-somark",
-            "values": {"baseUrl": base + "/somark", "modelName": "SoMark"},
+            "values": {
+                "baseUrl": base + "/somark",
+                "modelName": "SoMark",
+                "somark": {
+                    "somark_image_format": "base64",
+                    "somark_formula_format": "ascii",
+                    "somark_table_format": "markdown",
+                    "somark_enable_image_understanding": False,
+                    "somark_enable_table_image": False,
+                    "somark_keep_header_footer": True,
+                    "somark_enable_inline_image": False,
+                    "somark_enable_title_level_recognition": True,
+                    "somark_enable_table_cross_page": True,
+                    "somark_enable_text_cross_page": False,
+                },
+            },
         },
         {
             "provider": "PaddleOCR",
@@ -539,8 +564,23 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
         owned.append(paths["readback.json"])
         result = _consumer(checkout, paths["descriptor.json"], "owner", evidence, journal, script)
         assert result["emptyCandidateStatuses"] == [400, 400]
-        assert len(calls) == 12
+        assert len(calls) == 14
+        spark = [call for call in calls if call["path"] == "/spark/v2/chat/completions"]
+        assert len(spark) == 2 and {call["model"] for call in spark} == {"spark-x2.5-1.7b"}
+        assert {call["authSHA256"] for call in spark} == {hashlib.sha256(b"Bearer controlled-spark").hexdigest()}
         assert [call["path"] for call in calls if call["path"].startswith("/somark/")] == ["/somark/parse/async", "/somark/parse/async_check"] * 2
+        for call in calls:
+            if call["path"] == "/somark/parse/async":
+                assert call["element_formats"] == {"image": "base64", "formula": "ascii", "table": "markdown", "cs": "image"}
+                assert call["feature_config"] == {
+                    "enable_image_understanding": False,
+                    "enable_table_image": False,
+                    "keep_header_footer": True,
+                    "enable_inline_image": False,
+                    "enable_title_level_recognition": True,
+                    "enable_table_cross_page": True,
+                    "enable_text_cross_page": False,
+                }
         assert len([call for call in calls if call["path"] == "/paddle/layout-parsing"]) == 2
         for lane in ("first", "second"):
             selected = [call for call in calls if call["path"] == f"/{lane}/v3/chat/completions"]
@@ -555,13 +595,20 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
                 instance = reader.get(TenantModelInstance, model.instance_id)
                 provider = reader.get(TenantModelProvider, model.provider_id)
                 assert provider is not None and provider.tenant_id == env["owners"][0]
-                assert model.max_tokens == 0 and model.is_tools is False
+                if form["provider"] == "XunFei Spark":
+                    assert instance.api_key == "controlled-spark" and instance.base_url == base + "/spark/v2"
+                    assert model.max_tokens == 128000 and model.is_tools is True and model.model_name == "spark-x2.5-1.7b"
+                else:
+                    assert model.max_tokens == 0 and model.is_tools is False
                 assert model.model_types == form["candidate"]["custom_model"]["model_types"]
                 assert hashlib.sha256(instance.api_key.encode()).hexdigest() == form["credentialSHA256"]
                 if form["provider"] == "SoMark":
                     config = get_model_config_by_id(reader, identifier, tenant_id=env["owners"][0], model_type="ocr")
                     assert config["api_base"] == base + "/somark"
-                    credential = json.loads(instance.api_key)
+                    assert instance.api_key == ""
+                    credential = json.loads(config["api_key"])
+                    for name, value in form["candidate"]["custom_model"]["extra"].items():
+                        assert model.extra[name] == value == credential[name]
                     assert credential["somark_base_url"] == config["api_base"] and not credential.get("somark_api_key")
                 if form["provider"] == "VolcEngine":
                     credential = json.loads(instance.api_key)

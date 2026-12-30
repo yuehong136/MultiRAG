@@ -19,12 +19,12 @@ func TestCompilationListsInfinityScratch(t *testing.T) {
 	j := testsupport.NewCase(t)
 	ctx := t.Context()
 	t.Chdir("../../..")
-	engine, err := NewEngine(&cfg)
+	engine, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { engine.Close() })
-	reader, err := NewEngine(&cfg)
+	reader, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

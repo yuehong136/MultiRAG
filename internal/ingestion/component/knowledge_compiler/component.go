@@ -1,7 +1,7 @@
 // Package knowledgecompiler implements the KnowledgeCompiler ingestion
 // component: a single runtime.Component that dispatches to one of the
-// knowledge-compile variants (structure / wiki / raptor / mindmap / datasetnav)
-// based on the `variant` param.
+// knowledge-compile variants (structure / wiki / tree / mindmap)
+// based on the selected template kind.
 package knowledgecompiler
 
 import (
@@ -13,10 +13,9 @@ import (
 	"multirag/internal/agent/runtime"
 	base "multirag/internal/common"
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
-	"multirag/internal/ingestion/component/knowledge_compiler/datasetnav"
 	"multirag/internal/ingestion/component/knowledge_compiler/mindmap"
-	"multirag/internal/ingestion/component/knowledge_compiler/raptor"
 	"multirag/internal/ingestion/component/knowledge_compiler/structure"
+	"multirag/internal/ingestion/component/knowledge_compiler/tree"
 	"multirag/internal/ingestion/component/knowledge_compiler/wiki"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
@@ -47,17 +46,13 @@ type KnowledgeCompilerComponent struct {
 }
 
 // NewKnowledgeCompilerComponent builds the component from a DSL params map.
-// Compiler is the existing canvas node. KnowledgeCompiler also accepts
-// explicit variant configurations in pipelines built without a saved group.
+// Both registry entries use the same selector contract.
 func NewKnowledgeCompilerComponent(name string, params map[string]any) (runtime.Component, error) {
 	p, err := common.ParseParam(params)
 	if err != nil {
 		return nil, err
 	}
 	documentGroups := name == "Compiler"
-	if documentGroups && len(p.GroupIDs) == 0 {
-		return nil, fmt.Errorf("Compiler requires a compilation template group")
-	}
 	if v, ok := params["llm_id"]; ok {
 		id, valid := v.(string)
 		if !valid || (id != "" && strings.TrimSpace(id) == "") {
@@ -70,7 +65,12 @@ func NewKnowledgeCompilerComponent(name string, params map[string]any) (runtime.
 // Inputs documents the component's input surface for the catalog.
 func (c *KnowledgeCompilerComponent) Inputs() map[string]string {
 	return map[string]string{
-		"chunks":                "List of map[string]any from upstream chunker/parser; each must carry id + text/content_with_weight.",
+		"output_format":         "Declared parser output: chunks, json, text, markdown or html.",
+		"chunks":                "Upstream chunk rows with text or content_with_weight.",
+		"json":                  "Structured parser records.",
+		"text":                  "Plain text parser output.",
+		"markdown":              "Markdown parser output.",
+		"html":                  "HTML parser output.",
 		"llm_id":                "LLM override for offline runs.",
 		"embedding_model":       "Embedding override for offline runs.",
 		"tenant_id":             "Worker-authorized tenant in production.",
@@ -102,16 +102,10 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		return nil, fmt.Errorf("knowledge_compiler: missing authorized document scope")
 	}
 	param := c.Param
-	rows, err := inputRows(inputs["chunks"])
-	if err != nil {
-		return nil, err
-	}
+	sourceInputs := inputs
 	// Never carry a caller-supplied model, document, credentials or history
 	// across the production boundary. Only the worker binds these to the run.
 	if bound {
-		if len(param.TemplateIDs) > 0 {
-			return nil, fmt.Errorf("knowledge_compiler: resolve template IDs through a group")
-		}
 		param.LLMID = common.FirstNonEmpty(param.LLMID, scope.LLMID)
 		param.EmbeddingModel = scope.EmbeddingModel
 		inputs = map[string]any{"name": inputs["name"], "tenant_id": scope.TenantID, "dataset_id": scope.DatasetID, "kb_id": scope.DatasetID, "doc_id": scope.DocID}
@@ -129,63 +123,84 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 			inputs = map[string]any{}
 		}
 	}
-	inputs["chunks"] = rows
-	if param.Variant != "" {
-		if _, ok := variantCompileKWD[param.Variant]; !ok {
-			return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
-		}
-	}
-	templates, err := common.ResolveGroupTemplates(ctx, db, scope.TenantID, param.GroupIDs)
+	templates, err := common.ResolveTemplates(ctx, db, scope.TenantID, param.Selector)
 	if err != nil {
 		return nil, err
 	}
-	if len(param.GroupIDs) > 0 && len(templates) == 0 {
+	if len(templates) == 0 {
 		return nil, fmt.Errorf("knowledge_compiler: no active templates")
 	}
-	// The offline variant API accepts a list of explicit provenance labels.
-	// Saved canvas groups, in contrast, run once per actual template.
-	if len(templates) == 0 || (!bound && !c.documentGroups && param.Variant != "") {
-		for _, t := range templates {
-			param.TemplateIDs = append(param.TemplateIDs, t.ID)
-		}
-		templates = []common.Template{{Variant: param.Variant}}
+	first, err := groupingTemplate(templates)
+	if err != nil {
+		return nil, err
 	}
-	compiled := []schema.ChunkDoc{}
+	rows, err := compilerRows(sourceInputs, first >= 0)
+	if err != nil {
+		return nil, err
+	}
+	inputs["chunks"] = rows
+	// Only the first requesting template may change the boundaries. Compute
+	// it before any other extraction but emit results in the saved order.
+	order := make([]int, 0, len(templates))
+	if first >= 0 {
+		order = append(order, first)
+	}
+	for i := range templates {
+		if i != first {
+			order = append(order, i)
+		}
+	}
+	byTemplate := make([][]schema.ChunkDoc, len(templates))
 	seen := make(map[string]bool)
-	for _, tpl := range templates {
-		if c.documentGroups && tpl.Variant == common.VariantWiki {
-			continue
-		} // published separately at KB scope
+	for _, i := range order {
+		tpl := templates[i]
+		if i != first && tpl.ParserConfig["rechunk"] == true {
+			tpl.ParserConfig = maps.Clone(tpl.ParserConfig)
+			tpl.ParserConfig["rechunk"] = false
+		}
+		if tpl.Variant == common.VariantWiki {
+			if _, err := common.TemplateMode(tpl.ParserConfig); err != nil {
+				return nil, err
+			}
+			if c.documentGroups {
+				continue
+			} // Published separately at dataset scope.
+		}
 		if _, ok := variantCompileKWD[tpl.Variant]; !ok {
 			return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, tpl.Variant)
 		}
-		if tpl.ID == "" && len(param.GroupIDs) > 0 && (bound || c.documentGroups) {
+		if tpl.ID == "" {
 			return nil, fmt.Errorf("knowledge_compiler: missing template ID")
 		}
 		if seen[tpl.ID] {
-			continue
+			return nil, fmt.Errorf("knowledge_compiler: duplicate template ID")
 		}
 		seen[tpl.ID] = true
 		plan := param
 		plan.Variant = tpl.Variant
-		if tpl.ID != "" {
-			plan.TemplateIDs = []string{tpl.ID}
-			if raw, ok := tpl.ParserConfig["llm_id"]; ok && raw != nil {
-				model, valid := raw.(string)
-				if !valid || (model != "" && strings.TrimSpace(model) == "") {
-					return nil, fmt.Errorf("invalid template model reference")
-				}
-				plan.LLMID = common.FirstNonEmpty(model, plan.LLMID)
+		plan.Selector = common.Selector{TemplateID: tpl.ID}
+		if raw, ok := tpl.ParserConfig["llm_id"]; ok && raw != nil {
+			model, valid := raw.(string)
+			if !valid || (model != "" && strings.TrimSpace(model) == "") {
+				return nil, fmt.Errorf("invalid template model reference")
 			}
-			if cfg, ok := tpl.ParserConfig["raptor"].(map[string]any); ok && tpl.Variant == common.VariantRaptor {
-				plan.Extra = maps.Clone(plan.Extra)
-				maps.Copy(plan.Extra, cfg)
-			}
+			plan.LLMID = common.FirstNonEmpty(model, plan.LLMID)
 		}
-		docs, err := compileTemplate(ctx, db, scope, plan, inputs, tpl)
+		if cfg, ok := tpl.ParserConfig["raptor"].(map[string]any); ok && tpl.Variant == common.VariantTree {
+			plan.Extra = maps.Clone(plan.Extra)
+			maps.Copy(plan.Extra, cfg)
+		}
+		docs, sources, err := compileTemplate(ctx, db, scope, plan, inputs, tpl)
 		if err != nil {
 			return nil, err
 		}
+		if len(sources) > 0 {
+			inputs["chunks"] = formalRows(rows, sources)
+		}
+		byTemplate[i] = docs
+	}
+	var compiled []schema.ChunkDoc
+	for _, docs := range byTemplate {
 		compiled = append(compiled, docs...)
 	}
 	if scope.Record != nil {
@@ -220,64 +235,67 @@ func inputRows(value any) ([]any, error) {
 	}
 }
 
-func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param common.Param, inputs map[string]any, tpl common.Template) ([]schema.ChunkDoc, error) {
-	templateIDs := param.TemplateIDs
+func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param common.Param, inputs map[string]any, tpl common.Template) ([]schema.ChunkDoc, []common.Chunk, error) {
+	templateIDs := []string{tpl.ID}
 	in, err := buildInputs(inputs, param, scope.DocID != "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if len(in.Chunks) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if tpl.ID != "" {
+	if tpl.ParserConfig != nil {
 		in.VariantSpecific["parser_config"] = tpl.ParserConfig
 	}
 	if scope.DocID != "" {
+		scope.Variant = param.Variant
 		scope.TemplateIDs = append([]string(nil), templateIDs...)
 		ctx = common.WithScope(ctx, scope)
 	}
 	deps, err := common.ResolveDeps(ctx, db, scope.TenantID, param.LLMID, param.EmbeddingModel)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	deps.TenantID = scope.TenantID
 	deps.DatasetID = scope.DatasetID
 
-	// Stamp the resolved template ids onto every product as it leaves the
-	// variant — including products streamed out through a sink under
-	// ExceedFlush — so they are not skipped by the post-Run stamping below
-	// (which only sees the buffered remainder in out.Products). The post-Run
-	// loop still covers that buffered remainder (M1).
-	// Only wrap a real sink. When no sink is supplied (in.Sink == nil) we must
-	// leave it nil so the product buffer is preserved under ExceedFlush; wrapping
-	// a nil sink would route flushed products into a delegate-less stamping sink
-	// that silently discards them (data loss).
-	if len(templateIDs) > 0 && in.Sink != nil {
-		in.Sink = &templateIDStampingSink{delegate: in.Sink, ids: templateIDs}
+	semantic := tpl.ParserConfig["rechunk"] == true
+	if semantic {
+		for i := range in.Chunks {
+			ch := &in.Chunks[i]
+			ch.ID = fmt.Sprintf("t%d", ch.Ordinal+1)
+			ch.Atomic = atomicSource(ch.Meta, ch.Text)
+		}
 	}
-
 	var out common.Outputs
 	switch param.Variant {
 	case common.VariantStructure:
 		out, err = structure.Run(ctx, deps, param, in)
 	case common.VariantWiki:
 		out, err = wiki.Run(ctx, deps, param, in)
-	case common.VariantRaptor:
-		out, err = raptor.Run(ctx, deps, param, in)
+	case common.VariantTree:
+		out, err = tree.Run(ctx, deps, param, in)
 	case common.VariantMindmap:
+		if semantic {
+			in.Chunks, err = structure.GroupForMindmap(ctx, deps, param, in)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		out, err = mindmap.Run(ctx, deps, param, in)
-	case common.VariantDatasetnav:
-		out, err = datasetnav.Run(ctx, deps, param, in)
+		if semantic {
+			out.RechunkedChunks = in.Chunks
+		}
 	default:
-		return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
+		return nil, nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Product IDs and parent links must remain distinct when two templates
 	// compile the same text. Preserve links to original chunks.
@@ -286,6 +304,9 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		for _, p := range out.Products {
 			ids[p.ID] = common.StableRowID(scope.TenantID, scope.DatasetID, in.DocID, tpl.ID, p.ID)
 		}
+	}
+	if len(out.RechunkedChunks) > 0 {
+		in.Chunks = out.RechunkedChunks
 	}
 	sourceIDs := make([]string, 0, len(in.Chunks))
 	for _, chunk := range in.Chunks {
@@ -302,33 +323,32 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		if id, ok := ids[p.ParentID]; ok && p.ParentID != "" {
 			p.ParentID = id
 		}
-		if len(templateIDs) > 0 {
-			p.Meta["compilation_template_ids"] = templateIDs
-		}
+		p.Meta["compilation_template_ids"] = templateIDs
+		p.TemplateKind = tpl.Kind
 		if scope.TenantID != "" {
 			p.TenantID = scope.TenantID
 		}
 		if in.DocID != "" {
 			p.DocID = in.DocID
 			p.Meta["source_doc_ids"] = []string{in.DocID}
-			if len(metaStringSlice(p.Meta, "source_chunk_ids")) == 0 {
+			if _, explicit := p.Meta["source_chunk_ids"]; len(metaStringSlice(p.Meta, "source_chunk_ids")) == 0 && (!semantic || !explicit) {
 				p.Meta["source_chunk_ids"] = sourceIDs
 			}
 		}
 	}
-	return productsToChunkDocs(out.Products)
+	docs, err := productsToChunkDocs(out.Products)
+	return docs, out.RechunkedChunks, err
 }
 
 // variantCompileKWD maps each Go variant to the compile_kwd discriminator value
 // Python writes into ES (core/advanced_rag/knowlege_compile). It is the primary
 // key that distinguishes compiled knowledge units from ordinary chunks and
-// routes retrieval-side filters (e.g. "compile_kwd": ["artifact_page"]).
+// routes retrieval-side filters (e.g. "compile_kwd": ["wiki_page"]).
 var variantCompileKWD = map[common.Variant]string{
-	common.VariantStructure:  "structure",
-	common.VariantWiki:       "artifact_page",
-	common.VariantRaptor:     "raptor",
-	common.VariantMindmap:    "mindmap",
-	common.VariantDatasetnav: "dataset_nav",
+	common.VariantStructure: "structure",
+	common.VariantWiki:      "wiki_page",
+	common.VariantTree:      "tree",
+	common.VariantMindmap:   "mindmap",
 }
 
 // ProductRows shares the component's column mapping with dataset publishers.
@@ -400,7 +420,7 @@ func productsToChunkDocs(products []common.Product) ([]schema.ChunkDoc, error) {
 		if err := doc.SetExtraValue("compile_kwd", compileKWD); err != nil {
 			return nil, err
 		}
-		if err := doc.SetExtraValue("compilation_template_kind_kwd", string(p.Variant)); err != nil {
+		if err := doc.SetExtraValue("compilation_template_kind_kwd", common.FirstNonEmpty(p.TemplateKind, string(p.Variant))); err != nil {
 			return nil, err
 		}
 		if p.ParentID != "" {
@@ -496,13 +516,13 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 		}
 
 	case common.VariantWiki:
-		// One artifact_page row per wiki page; section rows reuse the same
+		// One wiki_page row per wiki page; section rows reuse the same
 		// page-level columns so retrieval-side filters work uniformly.
 		if v := metaString(p.Meta, "slug"); v != "" {
 			if err := doc.SetExtraValue("slug_kwd", v); err != nil {
 				return err
 			}
-			if err := doc.SetExtraValue("artifact_slug_kwd", v); err != nil {
+			if err := doc.SetExtraValue("wiki_slug_kwd", v); err != nil {
 				return err
 			}
 		}
@@ -561,7 +581,13 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 			}
 		}
 
-	case common.VariantRaptor:
+	case common.VariantTree:
+		if title := metaString(p.Meta, "title"); title != "" {
+			if err := doc.SetExtraValue("title_kwd", title); err != nil {
+				return err
+			}
+			setTitleTokens(doc, title)
+		}
 		// raptor_kwd tags summary/root nodes; raptor_layer_int records tree depth.
 		if kind != "" {
 			if err := doc.SetExtraValue("raptor_kwd", kind); err != nil {
@@ -601,34 +627,6 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 			}
 		}
 
-	case common.VariantDatasetnav:
-		// nav_cluster / nav_doc rows: type_kwd discriminates the row kind.
-		if v := metaString(p.Meta, "type"); v != "" {
-			if err := doc.SetExtraValue("type_kwd", v); err != nil {
-				return err
-			}
-		}
-		if v := metaString(p.Meta, "name"); v != "" {
-			if err := doc.SetExtraValue("title_kwd", v); err != nil {
-				return err
-			}
-			setTitleTokens(doc, v)
-		}
-		if v, ok := metaInt(p.Meta, "depth"); ok {
-			if err := doc.SetExtraValue("depth_int", v); err != nil {
-				return err
-			}
-		}
-		if v, ok := metaInt(p.Meta, "size"); ok {
-			if err := doc.SetExtraValue("doc_count_int", v); err != nil {
-				return err
-			}
-		}
-		if v := metaStringSlice(p.Meta, "doc_ids"); p.DocID == "" && len(v) > 0 {
-			if err := doc.SetExtraValue("doc_ids_kwd", v); err != nil {
-				return err
-			}
-		}
 	}
 
 	return nil
@@ -744,7 +742,7 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 		in.DocID = d
 	}
 	if raw, ok := inputs["chunks"].([]any); ok {
-		for _, r := range raw {
+		for ordinal, r := range raw {
 			m, ok := r.(map[string]any)
 			if !ok {
 				continue
@@ -752,7 +750,7 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 			if !eligibleSource(m) {
 				continue
 			}
-			ch := common.Chunk{Meta: m}
+			ch := common.Chunk{Meta: m, Ordinal: ordinal}
 			if id, ok := m["id"].(string); ok {
 				ch.ID = id
 			}
@@ -762,13 +760,21 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 			if cw, ok := m["content_with_weight"].(string); ok {
 				ch.Content = cw
 			}
-			if text := common.FirstNonEmpty(ch.Text, ch.Content); text != "" {
+			if strings.TrimSpace(ch.Text) == "" {
+				ch.Text = ""
+			}
+			if text := common.FirstNonEmpty(ch.Text, ch.Content); strings.TrimSpace(text) != "" {
 				if ch.ID == "" || bound {
 					if key, ok := m["__table_row_key__"].(string); ok && key != "" {
 						text = "\x00table:" + key + "\x00" + text
 					}
 					ch.ID = base.ChunkID(in.DocID, text)
 				}
+				vector, err := common.VectorFromChunkMap(m, 0)
+				if err != nil {
+					return in, err
+				}
+				ch.Vector = vector
 				in.Chunks = append(in.Chunks, ch)
 			}
 		}
@@ -776,11 +782,8 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 	if hc, ok := inputs["historical_candidates"].([]common.Candidate); ok {
 		in.HistoricalCandidates = hc
 	}
-	if sink, ok := inputs["sink"].(common.ChunkedSink); ok {
-		in.Sink = sink
-	}
 	known := map[string]bool{
-		"doc_id": true, "chunks": true, "historical_candidates": true, "sink": true,
+		"doc_id": true, "chunks": true, "historical_candidates": true,
 		"llm_id": true, "embedding_model": true, "tenant_id": true, "dataset_id": true,
 	}
 	for k, v := range inputs {
@@ -789,31 +792,6 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 		}
 	}
 	return in, nil
-}
-
-// templateIDStampingSink wraps a ChunkedSink so every emitted product carries
-// the resolved compilation template ids. It is used to stamp products that
-// leave the variant through a streaming sink (ExceedFlush) — those never reach
-// the buffered out.Products and would otherwise skip the template-id stamping
-// (M1).
-type templateIDStampingSink struct {
-	delegate common.ChunkedSink
-	ids      []string
-}
-
-// Emit stamps the template ids onto each product before delegating (a nil
-// delegate is treated as a no-op drain).
-func (s *templateIDStampingSink) Emit(ctx context.Context, items []common.Product) error {
-	for i := range items {
-		if items[i].Meta == nil {
-			items[i].Meta = map[string]any{}
-		}
-		items[i].Meta["compilation_template_ids"] = s.ids
-	}
-	if s.delegate == nil {
-		return nil
-	}
-	return s.delegate.Emit(ctx, items)
 }
 
 func init() {

@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 	docsvc "multirag/internal/service/document"
 
@@ -37,28 +38,30 @@ import (
 
 type liveDocumentStatusConfig struct {
 	SecretKey     string
-	Database      server.DatabaseConfig
+	Database      serverconfig.DatabaseConfig
 	InfinityURI   string
 	InfinityDB    string
-	EngineType    server.EngineType
-	Milvus        server.MilvusConfig
-	Elasticsearch server.ElasticsearchConfig
+	EngineType    serverconfig.EngineType
+	Milvus        serverconfig.MilvusConfig
+	Elasticsearch serverconfig.ElasticsearchConfig
 }
 
 // This private signing key avoids writing the global system Redis secret.
 // Requests below still use the real SQL API-token authentication fallback.
 type statusSigningStore struct{ secret string }
 
-func (s statusSigningStore) Get(string) (string, error)             { return s.secret, nil }
-func (statusSigningStore) Set(string, string, time.Duration) bool   { return true }
-func (statusSigningStore) SetNX(string, string, time.Duration) bool { return true }
+func (s statusSigningStore) Get(context.Context, string) (string, error)           { return s.secret, nil }
+func (statusSigningStore) Set(context.Context, string, string, time.Duration) bool { return true }
+func (statusSigningStore) SetNX(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 func TestDocumentStatusLiveServer(t *testing.T) {
 	configPath := os.Getenv("MULTIRAG_STATUS_LIVE_CONFIG")
 	if configPath == "" {
 		t.Skip("live harness is driven by the Python scratch integration fixture")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(configPath)
@@ -101,16 +104,16 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	t.Log("three concurrently held PostgreSQL connections resolve usr_ai")
 	var store engine.DocEngine
 	switch cfg.EngineType {
-	case server.EngineElasticsearch:
-		store, err = esengine.NewEngine(&cfg.Elasticsearch)
+	case serverconfig.EngineElasticsearch:
+		store, err = esengine.NewEngine(cfg.Elasticsearch)
 		if err == nil && os.Getenv("RAG_DICT_PATH") != "" {
 			err = tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1, DictPath: os.Getenv("RAG_DICT_PATH")})
 			defer tokenizer.Close()
 		}
-	case server.EngineInfinity:
-		store, err = infengine.NewEngine(&server.InfinityConfig{URI: cfg.InfinityURI, DBName: cfg.InfinityDB})
-	case server.EngineMilvus:
-		store, err = milvusengine.NewEngine(&cfg.Milvus)
+	case serverconfig.EngineInfinity:
+		store, err = infengine.NewEngine(serverconfig.InfinityConfig{URI: cfg.InfinityURI, DBName: cfg.InfinityDB})
+	case serverconfig.EngineMilvus:
+		store, err = milvusengine.NewEngine(cfg.Milvus)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +121,7 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	if store != nil {
 		defer store.Close()
 	}
-	if err := server.InitVariables(statusSigningStore{secret: cfg.SecretKey}); err != nil {
+	if err := server.InitVariables(t.Context(), statusSigningStore{secret: cfg.SecretKey}); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "isolated task acceptance")

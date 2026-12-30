@@ -10,15 +10,44 @@ import sqlalchemy as sa
 import uvicorn  # noqa: F401 -- load before Canvas patches asyncio
 from sqlalchemy.orm import Session
 
-from api.db.db_models import PipelineOperationLog, Task, UserCanvas
+from api.db import CanvasCategory
+from api.db.db_models import API4Conversation, PipelineOperationLog, Task, UserCanvas
 from common import settings
 from common.constants import SVR_CONSUMER_GROUP_NAME
+from core.flow.parser.parser import Parser
 from core.svr import task_executor
 from core.utils.redis_conn import REDIS_CONN
 from core.utils.task_runtime import read_binding
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.pipeline_dataflow import pipeline_api as pipeline_api
 from tests.support.pipeline_dataflow import pipeline_dsl
+
+
+def test_ingestion_only_runs_through_preview(pipeline_api: dict[str, Any]) -> None:
+    env = pipeline_api
+    client, flow_id = env["client"], env["flow_id"]
+    base = env["base"] + "/api/v1/agents"
+    url = f"{base}/{flow_id}"
+    for category in (CanvasCategory.DataFlow, CanvasCategory.Agent):
+        if category == CanvasCategory.Agent:
+            # An ordinary Agent category must not unlock ingestion components.
+            with Session(env["engine"]) as writer:
+                writer.execute(sa.update(UserCanvas).where(UserCanvas.id == flow_id).values(canvas_category=category))
+                writer.commit()
+            forged = client.post(base + "/chat/completions", json={"agent_id": flow_id, "canvas_category": CanvasCategory.DataFlow, "stream": True}, timeout=30)
+            assert forged.json()["retcode"] != 0 and "dataflow preview" in forged.json()["retmsg"]
+        webhook = client.post(url + "/webhook", json={}, timeout=30)
+        assert webhook.json()["retcode"] != 0 and "Dataflow" in webhook.json()["retmsg"]
+        debug = client.post(url + "/components/File/debug", json={"params": {}}, timeout=30)
+        assert debug.json()["retcode"] != 0 and "dataflow preview" in debug.json()["retmsg"]
+        openai = {"agent_id": flow_id, "openai-compatible": True, "messages": [{"role": "user", "content": "test"}]}
+        for path, body in ((url + "/sessions", {}), (base + "/chat/completions", openai)):
+            response = client.post(path, json=body, timeout=30)
+            assert response.status_code == 403 and "dataflow preview" in response.json()["retmsg"], response.text
+    assert not REDIS_CONN.REDIS.exists(env["queue"])
+    with Session(env["engine"]) as reader:
+        assert not reader.scalar(sa.select(API4Conversation.id).where(API4Conversation.dialog_id == flow_id))
+        assert not reader.scalar(sa.select(Task.id).where(Task.doc_id == "dataflow_x"))
 
 
 def test_dataflow_response_and_terminal(pipeline_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -49,10 +78,24 @@ def test_dataflow_response_and_terminal(pipeline_api: dict[str, Any], monkeypatc
         rejected_task = reader.scalars(sa.select(Task).where(Task.doc_id == "dataflow_x")).one()
         assert rejected_task.progress == -1 and read_binding(rejected_task.id)[1]["state"] == "finished"
     assert not redis.exists(env["queue"])
+    # Exercise a vector-bearing final component without requiring a live encoder.
+    invoke = Parser._invoke
+    rows: list[dict[str, Any]] = []
+
+    async def parse_with_vectors(parser: Parser, **kwargs: Any) -> None:
+        await invoke(parser, **kwargs)
+        if parser.error():
+            return
+        row = parser.output("json")[0]
+        row.update(q_4_vec=[0.1, 0.2, 0.3, 0.4], metadata=[{"vector": [1.5], "feature": "label", "person": {"type": "person_data", "value": "private-input"}}])
+        rows.append(row)
+
+    monkeypatch.setattr(Parser, "_invoke", parse_with_vectors)
     for case in ["success", "cancel", "failure"]:
         accepted = submit([] if case == "failure" else [{**file, "name": "wrong.pdf", "created_by": env["owners"][1]}])
-        assert accepted["retcode"] == 0, accepted
         task_id = accepted["data"]["message_id"]
+        assert accepted == {"retcode": 0, "retmsg": "success", "data": {"message_id": task_id}}
+        assert isinstance(task_id, str) and task_id
         key = f"{flow_id}-{task_id}-logs"
         logs = f"{base}/agents/{flow_id}/logs/{task_id}"
         assert client.get(logs, timeout=30).json()["data"] == {}
@@ -75,10 +118,28 @@ def test_dataflow_response_and_terminal(pipeline_api: dict[str, Any], monkeypatc
             assert [item["component_id"] for item in trace] == ["File", "Parser:initial", "END"]
             output = json.loads(end["message"])
             assert output["json"][0]["text"] == payload.decode()
+            assert rows[0]["q_4_vec"] == [0.1, 0.2, 0.3, 0.4] and rows[0]["metadata"][0]["vector"] == [1.5]
+            assert "private-input" not in json.dumps(end) and "q_4_vec" not in json.dumps(end)
+            metadata = output["json"][0]["metadata"][0]
+            assert "vector" not in metadata and metadata["feature"] == "label"
             assert end["dsl"]["components"]["Parser:initial"]["obj"]["params"]["outputs"]["json"]["value"] == output["json"]
             assert client.post(f"{base}/tasks/{task_id}/cancel", timeout=30).json()["retcode"] == 0
             assert not redis.exists(task_id + "-cancel")
         assert not client.get(logs, headers={"Authorization": "Bearer " + env["foreign_jwt"]}, timeout=30).json().get("data")
+        assert redis.expire(key, 0)
+        expired = client.get(logs, timeout=30)
+        assert expired.json()["retcode"] == 0 and expired.json()["data"] == {} and expired.headers["Cache-Control"] == "no-store"
+        with monkeypatch.context() as failure:
+            original_get = redis.get
+
+            def fail_read(name: str) -> Any:
+                if name == key:
+                    raise ConnectionError("private diagnostic")
+                return original_get(name)
+
+            failure.setattr(redis, "get", fail_read)
+            unavailable = client.get(logs, timeout=30)
+            assert unavailable.json()["retcode"] != 0 and "private diagnostic" not in unavailable.text
         with Session(env["engine"]) as reader:
             task = reader.get(Task, task_id)
             assert task.progress == end["progress"] and payload.decode() not in task.progress_msg

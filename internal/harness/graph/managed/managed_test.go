@@ -311,3 +311,13 @@ func TestExtractManagedValueSpecs(t *testing.T) {
 		t.Errorf("Expected name 'test', got %s", specs[0].Name)
 	}
 }
+
+func TestFormatDurationUnits(t *testing.T) {
+	for millis, want := range map[int64]string{
+		999: "999ms", 1000: "1.0s", 60000: "1.0m", 3600000: "1.0h", 5400000: "1.5h",
+	} {
+		if got := FormatDuration(millis); got != want {
+			t.Errorf("FormatDuration(%d) = %q, want %q", millis, got, want)
+		}
+	}
+}

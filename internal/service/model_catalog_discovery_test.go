@@ -152,11 +152,13 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	var catalog []struct {
 		modelModule.SupportedModel
-		Alias []string `json:"alias"`
+		Output *int     `json:"max_completion_tokens"`
+		Alias  []string `json:"alias"`
 	}
 	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
+	presets := giteeDiscoveryLimits(t)
 	var ids []string
 	var expected []modelModule.SupportedModel
 	seen := map[string]bool{}
@@ -175,6 +177,15 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				ids = append(ids, rawID)
 				row := model.SupportedModel
 				row.Name = rawID
+				row.MaxOutput = model.Output
+				if preset, ok := presets[rawID]; ok {
+					if preset.Window != nil {
+						row.MaxTokens = preset.Window
+					}
+					if preset.Output != nil {
+						row.MaxOutput = preset.Output
+					}
+				}
 				expected = append(expected, row)
 			}
 		}
@@ -291,7 +302,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail, ok := shown.(*cli.CommonDataResponse)
-	if !ok || detail.Data["name"] != "deepseek-ai/deepseek-ocr-2" || detail.Data["max_tokens"] != float64(8192) {
+	if !ok || detail.Data["name"] != "deepseek-ai/deepseek-ocr-2" || detail.Data["context_length"] != float64(8192) {
 		t.Fatal("SHOW MODEL failed mixed-case catalog alias")
 	}
 	remoteBefore := calls.Load()
@@ -318,5 +329,40 @@ func sameDiscoveryRows(t *testing.T, got []map[string]interface{}, want []modelM
 	if err := json.Unmarshal(encoded, &rows); err != nil {
 		t.Fatal(err)
 	}
-	return reflect.DeepEqual(rows, want)
+	if len(rows) != len(want) {
+		return false
+	}
+	for i := range rows {
+		if !reflect.DeepEqual(rows[i], want[i]) {
+			t.Logf("first differing discovery entry at %d (%s)", i, want[i].Name)
+			return false
+		}
+	}
+	return true
+}
+
+type discoveryLimits struct {
+	Name   string `json:"name"`
+	Window *int   `json:"max_tokens"`
+	Output *int   `json:"max_completion_tokens"`
+}
+
+// Read the raw declaration separately. An omitted provider window is distinct from zero.
+func giteeDiscoveryLimits(t *testing.T) map[string]discoveryLimits {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "configs", "models", "gitee.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Models []discoveryLimits `json:"models"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	limits := make(map[string]discoveryLimits, len(config.Models))
+	for _, entry := range config.Models {
+		limits[entry.Name] = entry
+	}
+	return limits
 }

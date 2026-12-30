@@ -31,13 +31,13 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 		t.Skip("requires owned model-class scratch database config")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal("read owned config failed")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_model_class_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_model_class_") {
 		t.Fatal("requires an owned model-class scratch DB")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -48,7 +48,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}

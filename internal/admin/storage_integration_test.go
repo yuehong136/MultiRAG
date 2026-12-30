@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"gorm.io/driver/postgres"
@@ -31,6 +33,7 @@ import (
 	"multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
 	"multirag/internal/utility"
@@ -48,15 +51,20 @@ func TestAdminStorageCommands(t *testing.T) {
 		t.Skip("requires private admin storage fixture")
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &cfg) != nil || !strings.HasPrefix(cfg.DSN, "postgres://127.0.0.1:5432/multirag_batch_g_") {
+	if err != nil || json.Unmarshal(data, &cfg) != nil || cfg.DSN == "" ||
+		cfg.Redis <= 0 || cfg.Redis > 65535 || cfg.Nats <= 0 || cfg.Nats > 65535 {
 		t.Fatal("dedicated loopback fixture required")
 	}
-	db, err := gorm.Open(postgres.Open(cfg.DSN), &gorm.Config{})
+	pg, err := pgx.ParseConfig(cfg.DSN)
+	if err != nil || pg.Host != "127.0.0.1" || pg.Port == 0 || len(pg.Fallbacks) != 0 || !strings.HasPrefix(pg.Database, "multirag_batch_g_") {
+		t.Fatal("dedicated loopback PostgreSQL database required")
+	}
+	pool := stdlib.OpenDB(*pg)
+	defer pool.Close()
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, _ := db.DB()
-	defer pool.Close()
 	previous := dao.DB
 	dao.DB = db
 	defer func() { dao.DB = previous }()
@@ -78,7 +86,7 @@ func TestAdminStorageCommands(t *testing.T) {
 		fmt.Fprint(w, `{"name":"test"}`)
 	}))
 	defer es.Close()
-	if _, err = elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: es.URL}); err == nil {
+	if _, err = elasticsearch.NewEngine(serverconfig.ElasticsearchConfig{Hosts: es.URL}); err == nil {
 		t.Fatal("default TLS trusted private CA")
 	}
 	dir := t.TempDir()
@@ -87,24 +95,24 @@ func TestAdminStorageCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := filepath.Join(dir, "config.yaml")
-	if err = os.WriteFile(settings, []byte(fmt.Sprintf("multirag:\n  secret_key: %s\nes:\n  hosts: %s\n  ca_certs: %s\nnats:\n  host: 127.0.0.1\n  port: %d\n", strings.Repeat("t", 44), es.URL, ca, cfg.Nats)), 0600); err != nil {
+	if err = os.WriteFile(settings, []byte(fmt.Sprintf("multirag:\n  secret_key: %s\nes:\n  hosts: %s\n  ca_certs: %s\ningestor: {mq_type: nats}\nnats:\n  host: 127.0.0.1\n  port: %d\n", strings.Repeat("t", 44), es.URL, ca, cfg.Nats)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = server.FromConfigFile(settings); err != nil {
+	if err = server.Init(settings); err != nil {
 		t.Fatal(err)
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = engine.Init(&server.GetConfig().DocEngine); err != nil {
+	if err = engine.Init(); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	if err = redis.Init(&server.RedisConfig{Host: "127.0.0.1", Port: cfg.Redis}); err != nil {
+	if err = redis.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: "127.0.0.1", Port: cfg.Redis}); err != nil {
 		t.Fatal(err)
 	}
 	defer redis.Close()
-	if err = engine.InitMessageQueueEngine("nats"); err != nil {
+	if err = engine.InitMessageQueueEngine(); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()
@@ -113,7 +121,7 @@ func TestAdminStorageCommands(t *testing.T) {
 	storage.GetStorageFactory().SetStorage(store)
 	defer storage.CloseStorage()
 	for bucket, key := range map[string]string{"private": "a/nested", "private2": "foreign"} {
-		if err = store.Put(bucket, key, []byte("x")); err != nil {
+		if err = store.Put(t.Context(), bucket, key, []byte("x")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -212,7 +220,7 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put("private", "canary", []byte("stable")); err != nil {
+	if err := f.Store.Put(t.Context(), "private", "canary", []byte("stable")); err != nil {
 		t.Fatal(err)
 	}
 	before := f.ObjectKeys(t)
@@ -248,14 +256,14 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 	if err := server.Init(path); err != nil {
 		t.Fatal("server configuration failed")
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	cfg := server.GetConfig().StorageEngine.S3
-	if cfg == nil || cfg.EndpointURL != address || cfg.Bucket != f.Bucket || server.GetConfig().StorageEngine.Type != server.StorageS3 {
+	cfg := server.GetConfig().StorageEngine().S3
+	if cfg == nil || cfg.EndpointURL != address || cfg.Bucket != f.Bucket || server.GetConfig().StorageEngine().Type != serverconfig.StorageS3 {
 		t.Fatal("active S3 settings mismatch")
 	}
-	store, err := storage.NewS3Storage(cfg)
+	store, err := storage.NewS3Storage(t.Context(), *cfg)
 	if err != nil {
 		t.Fatal("create S3 storage")
 	}
@@ -269,12 +277,12 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 	}{{f.Bucket, true}, {"", true}, {f.Bucket + "-missing", false}} {
 		copyCfg := *cfg
 		copyCfg.Bucket = tc.bucket
-		probe, err := storage.NewS3Storage(&copyCfg)
+		probe, err := storage.NewS3Storage(t.Context(), copyCfg)
 		if err != nil {
 			t.Fatal("create S3 probe")
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		ok := probe.Probe(ctx)
+		ok := probe.Health(ctx)
 		cancel()
 		_ = probe.Close()
 		if ok != tc.ok {
@@ -308,13 +316,13 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 			}
 		}
 		client.AdminServerClient.LoginToken = token
-		for _, route := range []string{"services", "service_types/file_store", "services/0", "services/9999"} {
+		for _, route := range []string{"configs", "services", "service_types/storage_engine", "services/s3", "services/0", "services/9999", "services/inactive", "services/s3%2Fextra"} {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/"+route, nil)
 			req.Header.Set("Authorization", token)
 			out := httptest.NewRecorder()
 			r.ServeHTTP(out, req)
 			want := map[string]int{"": 401, "false": 403, "true": 200}[actor]
-			if want == 200 && route == "services/9999" {
+			if want == 200 && strings.HasPrefix(route, "services/") && route != "services/s3" {
 				want = 404
 			}
 			if out.Code != want {
@@ -327,14 +335,38 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 			if want != 200 {
 				continue
 			}
+			if out.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("inventory must not be cached", route)
+			}
+			if route == "configs" {
+				if !strings.Contains(body, "\"s3\"") || strings.Contains(body, "secret_key") || strings.Contains(body, "access_key") || strings.Contains(body, "password") {
+					t.Fatal("invalid configuration output")
+				}
+				continue
+			}
 			if !strings.Contains(body, "\"s3\"") || !strings.Contains(body, "\"alive\"") {
 				t.Fatalf("unexpected active service on %s", route)
 			}
-			if !strings.Contains(body, "\"id\":0") {
-				t.Fatal("missing public ID")
+			if strings.Contains(body, "\"id\":") || strings.Contains(body, "\"extra\":") || !strings.Contains(body, "\"type\":\"storage_engine\"") || !strings.Contains(body, "\"elapsed\":\"") {
+				t.Fatal("invalid status projection")
 			}
 		}
-		for _, statement := range []string{"LIST SERVICES;", "SHOW SERVICE 0;"} {
+		for _, method := range []string{http.MethodDelete, http.MethodPut, http.MethodPost} {
+			for _, name := range []string{"s3", "0", "unknown"} {
+				req := httptest.NewRequest(method, "/api/v1/admin/services/"+name, nil)
+				req.Header.Set("Authorization", token)
+				out := httptest.NewRecorder()
+				r.ServeHTTP(out, req)
+				want := map[string]int{"": 401, "false": 403, "true": 501}[actor]
+				if actor == "true" && name != "s3" {
+					want = 404
+				}
+				if out.Code != want {
+					t.Fatalf("method %s service %s actor %q HTTP %d", method, name, actor, out.Code)
+				}
+			}
+		}
+		for _, statement := range []string{"LIST SERVICES;", "SHOW SERVICE 's3';"} {
 			cmd, err := cli.NewParser(statement).Parse(true)
 			if err != nil {
 				t.Fatal(err)
@@ -374,17 +406,17 @@ func TestS3ProbeUsesHeadAndStopsOnCancellation(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer endpoint.Close()
-	store, err := storage.NewS3Storage(&server.S3Config{AccessKey: "test", SecretKey: "test", Region: "us-east-1", EndpointURL: endpoint.URL, AddressingStyle: "path", Bucket: "restricted"})
+	store, err := storage.NewS3Storage(t.Context(), serverconfig.S3Config{AccessKey: "test", SecretKey: "test", Region: "us-east-1", EndpointURL: endpoint.URL, AddressingStyle: "path", Bucket: "restricted"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if store.Probe(ctx) || calls.Load() != 0 {
+	if store.Health(ctx) || calls.Load() != 0 {
 		t.Fatal("cancelled probe was sent")
 	}
-	if store.Probe(t.Context()) || calls.Load() != 1 {
+	if store.Health(t.Context()) || calls.Load() != 1 {
 		t.Fatalf("transient response retried or accepted, calls=%d", calls.Load())
 	}
 }

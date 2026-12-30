@@ -12,9 +12,10 @@
 | `make integration INTEGRATION_WORKERS=0` | 串行调试；显式 pytest `-n 0` 也会覆盖默认并行数 |
 | `make integration-system` | 数据库进程事务恢复，以及真实 worker 被终止后的消息重投、取消恢复 |
 | `make integration-infinity` | Infinity 真库契约；可用 `INFINITY_TEST_URI` 明确选择实例 |
+| `make integration-serenedb` | SereneDB 真库、检索与业务链路，另需隔离 PostgreSQL、Redis 和 MinIO |
 | `make integration-elasticsearch` | Elasticsearch 真库的 ID、排序与 RAPTOR 替换契约；可用 `METADATA_TEST_ES_URL` 选择隔离实例 |
 | `make integration-consumer` | 独立 Web 检索、导入日志、模型配置与生成文档下载客户端；需要已安装依赖的 `WEB_DATASET_CHECKOUT` / `WEB_COMPLETION_CHECKOUT` |
-| `make integration-all` | 核心、Infinity、Elasticsearch 和 Web 消费者全部执行 |
+| `make integration-all` | 核心、Infinity、SereneDB、Elasticsearch 和 Web 消费者全部执行 |
 | `make eval` | 固定版本本地 OCR、中文向量模型、解析与真实 Milvus 检索回归 |
 | `make eval-generation` | 显式真实模型回答、引用、拒答和工具选择评测 |
 
@@ -85,6 +86,43 @@ Linux，Windows 上 `uv run --no-sync mypy` 仍检查该脚本，结果与 CI �
 严格取证入口 [`run_registered.py`](../scripts/run_registered.py) 依赖 POSIX 会话、信号屏蔽和保持 PID 的
 exec，在 Windows 上登记任何内容前即拒绝；其单测与经它运行的 `test_provider_web_consumers.py` 只在 POSIX 上有效。
 
+### SereneDB 独立验收
+
+`uv run --no-sync python scripts/run_integration.py --suite serenedb --workers 0 -- -q`
+按所选文件准备依赖。默认启动带随机密码的临时容器，退出时回收。也可提供独占且可销毁的
+`SERENEDB_TEST_DSN`。显式指定的服务不可用会直接失败。探针只读验证原生 JSON 提取，
+不会选择应用的 `SERENEDB_DSN` 或用关系库充当文档库。
+
+Go 使用同一测试变量，文档状态测试另需 `MULTIRAG_AFTERDCF_G_CONFIG` 指向隔离的
+PostgreSQL、Redis、MinIO 配置。运行 `REQUIRE_SERVICES=1 go test -race -tags integration -count=1 ./internal/engine ./internal/engine/serenedb ./internal/service/document -run '^TestSereneDB'`。
+检查工厂、引擎、文档状态和故障补偿均实际执行，缺少测试连接时的跳过不构成验收。
+
+## Go 测试分层
+
+[构建脚本](../build.sh) 会启用 CGO 并将包名和参数传给 `go test -count=1`。可以在参数前加 `--`。
+不传参数时先测试服务入口，再发现 `internal`、`tools` 和 `tests` 下的所有包。
+Go 的标签会增加可见文件，各层都包含同包的无标签用例。请先按目标准备原生库、隔离服务和凭据。
+
+| 命令 | 增加的标签 | 范围和运行条件 |
+|---|---|---|
+| `bash build.sh --test` 或 `-t` | 无 | 默认回归，包括 Elasticsearch 查询的受控 HTTP、知识编译模板、简历抽取的受控模型及 MinIO 配置隔离。其他包已有数据库等服务依赖，见下方 CI 说明。 |
+| `bash build.sh --test-integration -- -race ./internal/storage` | `integration` | 示例运行 MinIO 真库读写。其他包还可能访问本机浏览器、数据库或收费模型。 |
+| `bash build.sh --test-e2e -run TestIngestorJetStreamDocument ./internal/ingestion/service` | `e2e,pdf_native` | 真实文档摄取，需要 PDFium、PDF Oxide、独占 PostgreSQL、JetStream、MinIO 和 Elasticsearch。 |
+| `bash build.sh --test-manual` | `manual` | 本地按需执行的慢速渲染、快照等，CI 禁用。 |
+| `bash build.sh --test-all` | `integration,e2e,pdf_native` | 合并集成与端到端用例，不包含手动测试。可能调用真实付费服务。 |
+
+- 指定分层时用 `MULTIRAG_GO_BUILD_TAGS` 添加原生标签，例如 `office_oxide`。不要额外传 `-tags` 覆盖所选层。
+  端到端入口自动启用实际文档测试依赖的 `pdf_native`，缺少静态库会在运行前失败。
+- [MinIO 集成测试](../internal/storage/minio_integration_test.go) 只读取 `MULTIRAG_GO_TEST_MINIO_CONFIG`
+  指向的私有 JSON 文件，须提供专属实例的 `Host`、`User` 和 `Password`，不得设置共享桶或路径前缀。
+  CI 单独运行全部真库用例并将结果追加到 Go 报告，漏跑、失败和跳过都会被审计拒绝。
+- [Stagehand](../internal/agent/component/stagehand_runtime_integration_test.go) 需要 `STAGEHAND_SERVER_BINARY` 和 Chromium。
+  运行[付费简历抽取](../internal/ingestion/pipeline/template_resume_integration_test.go) 前，请先确认允许调用，再设置 `MULTIRAG_GO_LIVE_RESUME=1`、
+  `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL`。默认简历抽取回归只访问本机受控端点。
+  专项验收须设置 `REQUIRE_SERVICES=1`，此时缺少浏览器服务或付费模型授权会失败。未选择的外部用例跳过不计为通过。
+- [端到端摄取](../internal/ingestion/service/real_consumer_dataflow_test.go) 读取 `MULTIRAG_GO_INGESTOR_CONFIG` 和
+  `MULTIRAG_GO_INGESTOR_ES`，要求 loopback 上的空白隔离数据库和独占服务。设置 `MULTIRAG_GO_INGESTOR_REDIS=1` 时另需独占 Redis。
+
 ## CI 分层与证据
 
 本地验证范围与证据复用以 [AGENTS.md](../AGENTS.md#验证) 为准。CI 入口为
@@ -94,7 +132,7 @@ PR 后续更新取消尚未结束的旧运行；已有同一提交的适用通�
 手动 dispatch 表示明确重验，仍执行完整运行时检查。
 
 - `changes` 仅对明确的纯文档路径省去运行时；未知基线、空差异、workflow/工具链/锁文件及测试语料变化均保守执行。lint/security 始终运行。
-- 运行时 PR 的 Go 格式检查比较基线与实际 checkout，仅在有变更的 Go 文件时准备 Go。同一锁定的 Python setup 为 typecheck、unit 和后端分片各准备本 runner 的环境。测试 job 在收集前预取 `cl100k_base`，unit 与 core 另装创作台用例真实调用的 ffmpeg。core、Go、Infinity、Elasticsearch、smoke 和 consumer 在范围、lint 与两版 unit 成功后并行启动。
+- 运行时 PR 的 Go 格式检查比较基线与实际 checkout，仅在有变更的 Go 文件时准备 Go。同一锁定的 Python setup 为 typecheck、unit 和后端分片各准备本 runner 的环境。Python 测试和 Go 原生任务在收集前运行 [离线词表准备](../docs/development.md#离线词表)，完整执行词元计数和原生并发测试，unit 与 core 另装创作台用例真实调用的 ffmpeg。core、Go、Infinity、Elasticsearch、smoke 和 consumer 在范围、lint 与两版 unit 成功后并行启动。
 - core 按各文件在 CI 的用时切成四片，每片独立 runner 和服务，在片内串行运行。用时记录在
   [core_durations.json](support/core_durations.json)：从最慢的文件排起，依次放进当前最轻的分片；没有记录的新增文件按平均用时计，
   最后放入，不改变已有文件的分片。全绿运行会在 `ci-required` 的日志里用一行 JSON 打印各文件的实测用时；

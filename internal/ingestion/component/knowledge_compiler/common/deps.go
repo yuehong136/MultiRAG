@@ -7,7 +7,12 @@ import (
 	"sync"
 
 	"gorm.io/gorm"
+
+	compilationtemplates "multirag/api/db/init_data/compilation_templates"
 )
+
+// DefaultLLMContextLength is used only for a model without a declared context window.
+const DefaultLLMContextLength = 8192
 
 // ChatRequest is the minimal surface a variant needs to dispatch one LLM call.
 type ChatRequest struct {
@@ -19,6 +24,7 @@ type ChatRequest struct {
 	// knowledge compilation pins extraction at 0.1 and merge judging at 0.0,
 	// so variants set it per call site.
 	Temperature *float64
+	MaxTokens   *int
 	APIKey      string
 	BaseURL     string
 }
@@ -133,28 +139,24 @@ type WikiPageCandidate struct {
 }
 
 // WikiPageStore is the read-only storage seam the wiki variant uses to
-// reconcile against existing artifact_page rows and to load the current page
+// reconcile against existing wiki_page rows and to load the current page
 // body for UPDATE merges.
 type WikiPageStore interface {
 	FindSimilarPages(ctx context.Context, tenantID, datasetID string, queryVec []float32, k int) ([]WikiPageCandidate, error)
 	GetPageBySlug(ctx context.Context, tenantID, datasetID, slug string) (*WikiPageCandidate, error)
 }
 
-// RedisClient is injected only for the datasetnav variant (M8).
-type RedisClient interface {
-	// Minimal lock surface; full API added in M8.
-}
-
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
 // internal/ingestion/task.
 type Deps struct {
+	LLMMaxLength  int
+	LLMMaxOutput  int
 	Chat          ChatInvoker
 	Embed         Embedder
 	Tokenizer     Tokenizer
 	HistoricalKNN HistoricalKNN // optional (wiki)
 	WikiPages     WikiPageStore // optional (wiki)
-	Redis         RedisClient   // optional (datasetnav)
 	TenantID      string
 	DatasetID     string
 }
@@ -196,53 +198,52 @@ func ResolveDeps(ctx context.Context, db *gorm.DB, tenantID, llmID, embeddingMod
 	return r(ctx, db, tenantID, llmID, embeddingModel)
 }
 
-// GroupResolver resolves compilation-template-group ids to the concrete
-// compilation_template ids they contain. It is a DB-backed seam installed by
-// production wiring in internal/ingestion/task; the knowledge_compiler package
-// itself stays DB-independent. When a component is configured with
-// compilation_template_group_ids but no GroupResolver is installed, the
-// component fails loudly instead of silently emitting rows that miss
-// compilation_template_ids (a data-loss path).
-type GroupResolver func(ctx context.Context, db *gorm.DB, tenantID string, groupIDs []string) ([]Template, error)
+// TemplateResolver resolves one saved group or child under the worker's tenant.
+type TemplateResolver func(ctx context.Context, db *gorm.DB, tenantID string, selector Selector) ([]Template, error)
 
 var (
-	groupResolverMu sync.RWMutex
-	groupResolver   GroupResolver
+	templateResolverMu sync.RWMutex
+	templateResolver   TemplateResolver
 )
 
-// SetGroupResolver installs the production (or test) GroupResolver. Production
-// wiring calls this from an init() in internal/ingestion/task; tests may inject
-// a stub.
-func SetGroupResolver(r GroupResolver) {
-	groupResolverMu.Lock()
-	defer groupResolverMu.Unlock()
-	groupResolver = r
+func SetTemplateResolver(r TemplateResolver) {
+	templateResolverMu.Lock()
+	defer templateResolverMu.Unlock()
+	templateResolver = r
 }
 
-// ResolveGroupTemplates resolves the given group ids to template ids via the
-// installed resolver. Returns (nil, nil) when there are no group ids to
-// resolve. Returns an error if group ids are requested but no resolver is
-// installed, surfacing the misconfiguration instead of silently dropping the
-// compilation_template_ids stamp.
-func ResolveGroupTemplates(ctx context.Context, db *gorm.DB, tenantID string, groupIDs []string) ([]Template, error) {
-	if len(groupIDs) == 0 {
-		return nil, nil
-	}
+// ResolveTemplates uses the embedded catalog for builtins and never sends a
+// catalog key to a tenant database.
+func ResolveTemplates(ctx context.Context, db *gorm.DB, tenantID string, selector Selector) ([]Template, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	groupResolverMu.RLock()
-	r := groupResolver
-	groupResolverMu.RUnlock()
-	if r == nil {
-		return nil, fmt.Errorf("knowledge_compiler: compilation_template_group_ids provided but no GroupResolver installed (production wiring must call common.SetGroupResolver)")
+	if selector.BuiltinCompilerID != "" {
+		if selector.GroupID != "" || selector.TemplateID != "" {
+			return nil, fmt.Errorf("conflicting compiler selections")
+		}
+		entry, err := compilationtemplates.Lookup(selector.BuiltinCompilerID)
+		if err != nil {
+			return nil, err
+		}
+		return SavedTemplates([]map[string]any{entry})
 	}
-	return r(ctx, db, tenantID, groupIDs)
+	if (selector.GroupID == "") == (selector.TemplateID == "") {
+		return nil, fmt.Errorf("expected one saved compiler selection")
+	}
+	templateResolverMu.RLock()
+	r := templateResolver
+	templateResolverMu.RUnlock()
+	if r == nil {
+		return nil, fmt.Errorf("knowledge_compiler: no TemplateResolver installed")
+	}
+	return r(ctx, db, tenantID, selector)
 }
 
 // Scope is set by the worker after resolving the document, KB, and models.
 // A canvas must never supply its own authorization scope.
 type Scope struct {
+	Variant        Variant
 	TenantID       string
 	DatasetID      string
 	DocID          string
@@ -268,6 +269,7 @@ func ScopeFromContext(ctx context.Context) (Scope, bool) {
 
 // Template is one active template resolved from an authorized group.
 type Template struct {
+	Kind         string
 	ParserConfig map[string]any
 	ID           string
 	Variant      Variant

@@ -62,7 +62,7 @@ func flattenMetadataSummaryValues(value interface{}) []interface{} {
 }
 
 // MetadataUpdate is one update item: set key to value.
-type DocumentMetadataUpdate struct {
+type MetadataUpdate struct {
 	Key       string      `json:"key"`
 	Value     interface{} `json:"value"`
 	Match     interface{} `json:"match,omitempty"`
@@ -70,25 +70,25 @@ type DocumentMetadataUpdate struct {
 }
 
 // MetadataDelete removes a whole key, or a specific value from a list field.
-type DocumentMetadataDelete struct {
+type MetadataDelete struct {
 	Key   string      `json:"key"`
 	Value interface{} `json:"value,omitempty"`
 }
 
 // MetadataSelector selects which documents to target.
-type DocumentMetadataSelector struct {
+type MetadataSelector struct {
 	DocumentIDs       []string               `json:"document_ids"`
 	MetadataCondition map[string]interface{} `json:"metadata_condition"`
 }
 
 // UnmarshalJSON distinguishes omitted restrictions (all documents) from
 // explicit nulls and rejects duplicate fields before they can widen a write.
-func (s *DocumentMetadataSelector) UnmarshalJSON(raw []byte) error {
+func (s *MetadataSelector) UnmarshalJSON(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
 		return errors.New("selector must be an object")
 	}
-	var parsed DocumentMetadataSelector
+	var parsed MetadataSelector
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
@@ -117,7 +117,7 @@ func (s *DocumentMetadataSelector) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (s *DocumentMetadataSelector) validate() error {
+func (s *MetadataSelector) validate() error {
 	for _, id := range s.DocumentIDs {
 		if strings.TrimSpace(id) == "" {
 			return errors.New("document_ids must contain nonempty strings")
@@ -140,8 +140,8 @@ func (s *DocumentMetadataSelector) validate() error {
 	return nil
 }
 
-// BatchUpdateDocumentMetadatasResponse summarises the operation.
-type BatchUpdateDocumentMetadatasResponse struct {
+// BatchUpdateMetadatasResponse summarises the operation.
+type BatchUpdateMetadatasResponse struct {
 	Updated     int `json:"updated"`
 	MatchedDocs int `json:"matched_docs"`
 }
@@ -152,12 +152,12 @@ type BatchUpdateDocumentMetadatasResponse struct {
 func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	ctx context.Context, userID string,
 	datasetID string,
-	selector *DocumentMetadataSelector,
-	updates []DocumentMetadataUpdate,
-	deletes []DocumentMetadataDelete,
-) (*BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error) {
+	selector *MetadataSelector,
+	updates []MetadataUpdate,
+	deletes []MetadataDelete,
+) (*BatchUpdateMetadatasResponse, common.ErrorCode, error) {
 	if selector == nil {
-		selector = &DocumentMetadataSelector{}
+		selector = &MetadataSelector{}
 	}
 	if code, err := validateBatchUpdateDocumentMetadatasRequest(selector, updates, deletes); err != nil {
 		return nil, code, err
@@ -175,7 +175,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	}
 	ids := slices.Clone(selector.DocumentIDs)
 	if ids != nil && len(ids) == 0 {
-		return &BatchUpdateDocumentMetadatasResponse{}, common.CodeSuccess, nil
+		return &BatchUpdateMetadatasResponse{}, common.CodeSuccess, nil
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
@@ -188,10 +188,10 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		return nil, common.CodeServerError, errors.New("Document lookup failed.")
 	}
 	if ids != nil && !slices.Equal(ids, documents) {
-		return nil, common.CodeDataError, fmt.Errorf("These documents do not belong to dataset %s.", datasetID)
+		return nil, common.CodeDataError, fmt.Errorf("these documents do not belong to dataset %s", datasetID)
 	}
 	if len(documents) == 0 {
-		return &BatchUpdateDocumentMetadatasResponse{}, common.CodeSuccess, nil
+		return &BatchUpdateMetadatasResponse{}, common.CodeSuccess, nil
 	}
 
 	current := make(map[string]map[string]any, len(documents))
@@ -221,7 +221,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		}
 		documents = common.MetaFilter(directory, common.ParseAndConvert(selector.MetadataCondition))
 	}
-	response := &BatchUpdateDocumentMetadatasResponse{MatchedDocs: len(documents)}
+	response := &BatchUpdateMetadatasResponse{MatchedDocs: len(documents)}
 	for _, id := range documents {
 		before := current[id]
 		meta := cloneDocumentMetadata(before)
@@ -239,18 +239,18 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 }
 
 func validateBatchUpdateDocumentMetadatasRequest(
-	selector *DocumentMetadataSelector,
-	updates []DocumentMetadataUpdate,
-	deletes []DocumentMetadataDelete,
+	selector *MetadataSelector,
+	updates []MetadataUpdate,
+	deletes []MetadataDelete,
 ) (common.ErrorCode, error) {
 	for _, upd := range updates {
 		if strings.TrimSpace(upd.Key) == "" || upd.Value == nil {
-			return common.CodeDataError, errors.New("Each update requires key and value.")
+			return common.CodeDataError, errors.New("each update requires key and value")
 		}
 	}
 	for _, del := range deletes {
 		if strings.TrimSpace(del.Key) == "" {
-			return common.CodeDataError, errors.New("Each delete requires key.")
+			return common.CodeDataError, errors.New("each delete requires key")
 		}
 	}
 	if selector != nil {
@@ -289,7 +289,7 @@ func cloneDocumentMetadataValue(v interface{}) interface{} {
 	}
 }
 
-func applyDocumentMetadataUpdates(meta map[string]interface{}, updates []DocumentMetadataUpdate) bool {
+func applyDocumentMetadataUpdates(meta map[string]interface{}, updates []MetadataUpdate) bool {
 	changed := false
 	for _, upd := range updates {
 		key := strings.TrimSpace(upd.Key)
@@ -365,7 +365,7 @@ func applyDocumentMetadataUpdates(meta map[string]interface{}, updates []Documen
 	return changed
 }
 
-func applyDocumentMetadataDeletes(meta map[string]interface{}, deletes []DocumentMetadataDelete) bool {
+func applyDocumentMetadataDeletes(meta map[string]interface{}, deletes []MetadataDelete) bool {
 	changed := false
 	for _, del := range deletes {
 		key := strings.TrimSpace(del.Key)

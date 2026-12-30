@@ -36,9 +36,6 @@ type attachmentRequestMetadata struct {
 func attachmentRequestMeta(c *gin.Context) attachmentRequestMetadata {
 	contentType, ext := utility.ResolveAttachmentContentType(c.Query("ext"), c.Query("mime_type"))
 	filename := strings.TrimSpace(c.Query("filename"))
-	if filename == "" {
-		filename = c.Param("attachment_id")
-	}
 	return attachmentRequestMetadata{ContentType: contentType, Ext: ext, Filename: utility.SanitizeContentDispositionFilename(filename)}
 }
 

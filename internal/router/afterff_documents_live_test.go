@@ -1,6 +1,7 @@
 package router_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"context"
@@ -89,30 +90,30 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	}
 	address := "127.0.0.1:0"
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("owned config unavailable")
 	}
-	if len(server.GetConfig().Server.SecretKey) < 32 {
+	if len(server.GetConfig().Server().SecretKey) < 32 {
 		t.Fatal("owned fixture requires a configured signing key")
 	}
 	// The configured key initializes process-local runtime variables without
 	// touching the shared Redis system secret-key namespace.
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("fixture runtime signing variables unavailable")
 	}
 	cfg := server.GetConfig()
 	// Bind the fixture to this run's disposable services before opening either connection.
 	runID := os.Getenv("MULTIRAG_RUN_ID")
 	if _, err := uuid.Parse(runID); err != nil || len(runID) != 32 ||
-		cfg.Database.Host != "127.0.0.1" || cfg.Database.Port <= 1024 || cfg.Database.Port == 5432 ||
-		cfg.Database.Database != "multirag_batch_g_afterff_"+runID || cfg.Database.Schema != "usr_ai" ||
-		cfg.Redis.Host != "127.0.0.1" || cfg.Redis.Port <= 1024 || cfg.Redis.Port == 6379 || cfg.Redis.DB != 1 {
+		cfg.Database().Host != "127.0.0.1" || cfg.Database().Port <= 1024 || cfg.Database().Port == 5432 ||
+		cfg.Database().Database != "multirag_batch_g_afterff_"+runID || cfg.Database().Schema != "usr_ai" ||
+		cfg.Redis().Host != "127.0.0.1" || cfg.Redis().Port <= 1024 || cfg.Redis().Port == 6379 || cfg.Redis().DB != 1 {
 		t.Fatal("run-specific PostgreSQL and Redis fixtures required")
 	}
-	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
+	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database().Database, "schema": cfg.Database().Schema, "host": cfg.Database().Host, "port": cfg.Database().Port})
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
@@ -121,7 +122,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +134,8 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	if err := read.PingContext(context.Background()); err != nil {
 		t.Fatal("independent SQL unavailable")
 	}
-	redisAddress := net.JoinHostPort(cfg.Redis.Host, fmt.Sprint(cfg.Redis.Port))
-	redisOptions := &redis.Options{Addr: redisAddress, Password: cfg.Redis.Password, DB: cfg.Redis.DB, DialTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second}
+	redisAddress := net.JoinHostPort(cfg.Redis().Host, fmt.Sprint(cfg.Redis().Port))
+	redisOptions := &redis.Options{Addr: redisAddress, Password: cfg.Redis().Password, DB: cfg.Redis().DB, DialTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second}
 	redisClient := redis.NewClient(redisOptions)
 	t.Cleanup(func() { _ = redisClient.Close() })
 	redisRead := redis.NewClient(redisOptions)
@@ -151,7 +152,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	kb, otherKB := runID, "gfd-okb-"+suffix
 	a, b, foreign := "gfd-a-"+suffix, "gfd-b-"+suffix, "gfd-x-"+suffix
 	leaseKey := "graphrag:writer:" + owner + ":" + kb
-	journal.Event("reserve-Redis-key", map[string]any{"address": redisAddress, "db": cfg.Redis.DB, "key": leaseKey})
+	journal.Event("reserve-Redis-key", map[string]any{"address": redisAddress, "db": cfg.Redis().DB, "key": leaseKey})
 	if exists, err := redisRead.Exists(context.Background(), leaseKey).Result(); err != nil || exists != 0 {
 		t.Fatal("owned graph lease key was not initially absent")
 	}
@@ -168,7 +169,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 			}
 		}
 		remaining, err := redisRead.Exists(ctx, leaseKey).Result()
-		journal.Event("cleanup-Redis-key-readback", map[string]any{"address": redisAddress, "db": cfg.Redis.DB, "key": leaseKey, "remaining": remaining, "confirmed": err == nil && remaining == 0})
+		journal.Event("cleanup-Redis-key-readback", map[string]any{"address": redisAddress, "db": cfg.Redis().DB, "key": leaseKey, "remaining": remaining, "confirmed": err == nil && remaining == 0})
 		if err != nil || remaining != 0 {
 			t.Error("owned graph lease remains")
 		}
@@ -288,7 +289,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
 	index := &afterFFAbsentDocumentIndex{tenant: owner, dataset: kb}
 	documents := docsvc.NewDocumentService(index)
-	documents.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(dao.DB, redisClient, index, nil, server.EngineElasticsearch))
+	documents.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(dao.DB, redisClient, index, nil, serverconfig.EngineElasticsearch))
 	app := gin.New()
 	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	found := false
@@ -438,9 +439,10 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	}
 	denied(owner, `{"ids":["unknown-`+suffix+`"]}`, common.CodeForbidden)
 	denied(owner, `{"ids":["`+a+`","`+foreign+`"]}`, common.CodeForbidden)
-	status, result := request(owner, `{"ids":["`+a+`","`+a+`"]}`)
+	denied(owner, `{"ids":["`+a+`","`+a+`"]}`, common.CodeArgumentError)
+	status, result := request(owner, `{"ids":["`+a+`"]}`)
 	if status != http.StatusOK || *result.Code != common.CodeSuccess || result.Data == nil || result.Data.Deleted != 1 {
-		t.Fatal("duplicate document ids were not deleted once")
+		t.Fatal("single selected document was not deleted")
 	}
 	assertNoLease()
 	var count, docNum int

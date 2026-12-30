@@ -220,7 +220,7 @@ type previewSource struct {
 	reads  int
 }
 
-func (s *previewSource) Get(bucket, path string, _ ...string) ([]byte, error) {
+func (s *previewSource) Get(ctx context.Context, bucket, path string, _ ...string) ([]byte, error) {
 	s.reads++
 	if bucket != "private" || path != "pages.pdf" {
 		return nil, fmt.Errorf("bad source")

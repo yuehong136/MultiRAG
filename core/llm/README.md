@@ -5,6 +5,12 @@
 [`chat_model/base.py`](./chat_model/base.py) 与 `chat_model/models/` 仍提供同步入口。
 排查模型行为时先确认实际注册和调用方，不只按模型文件名定位。
 
+## Perplexity 连接
+
+同一连接可以选择 Sonar 对话和 `pplx-embed` 向量模型。自定义地址可以保留反向代理前缀，
+末尾的 `/v1` 只使用一次。普通对话、流式对话和工具调用都使用 `/v1/sonar`。
+向量仍按模型类型使用 `/v1/embeddings` 或 `/v1/contextualizedembeddings`，并将 `base64_int8` 向量解码为浮点数。
+
 ## GreenPT 连接
 
 在模型提供商中选择 [GreenPT](https://greenpt.ai)，填写 API 密钥。默认端点是 `https://api.greenpt.ai/v1`。专有连接可以使用带前缀的根地址或 `/v1` 地址。模型发现只读取目录，展示的六个预设不代表当前账号已有权限。选择要用的模型后再验证和保存，验证会发起真实模型调用，可能产生费用。
@@ -36,7 +42,7 @@
 - 一个厂商的对话模型全部早于 2026 时，保留上游当前仍列出的那些（TokenPony、Replicate、GiteeAI、DeepInfra）；
   Azure-OpenAI 上游不再内置候选，本地同样清空，由部署名登记。
 - XunFei Spark 的历史别名继续走 v1。官方默认连接的 `spark-x` 普通聊天用 v2，工具回合用 [X2](https://www.xfyun.cn/doc/spark/X1http.html)。明确指定的 v2 和自建端点保持原地址。
-- StepFun 在中国区使用 `china`（`https://api.stepfun.com/v1`），在国际区使用 `default`（`https://api.stepfun.ai/v1`）。Python 历史连接未指定区域时继续访问中国区。私有地址优先，切换区域或更改连接地址需要重新输入目标站点的密钥。
+- StepFun 在中国区使用 `china`（`https://api.stepfun.com/v1`），在国际区使用 `default`（`https://api.stepfun.ai/v1`）。[Step Plan 订阅](https://platform.stepfun.com/docs/zh/step-plan/overview)使用 `plan`（`https://api.stepfun.com/step_plan/v1`）和订阅专用密钥。订阅与中国区按量计费共用域名，须按完整路径选择，具体模型以订阅权限为准。Python 未指定区域时继续访问中国区。自定义地址优先，切换目标或更改连接地址时需重新输入对应密钥。
 - Tencent Hunyuan 按连接所选区域访问，现有 31 个聊天模型支持登记工具能力，4 个嵌入模型保持原接口。
 - OrcaRouter 和 TokenHub 使用各自的 OpenAI 兼容聊天接口。TokenHub 的默认地址是 `https://aitok.cc/v1`，与腾讯混元隔离。这里只登记聊天模型。
 - 工具开关以连接下模型的保存值为准。能力标记用于选择模型，实际可用性仍取决于该账号、模型版本和服务端点。Cohere V2 工具流按[官方事件顺序](https://docs.cohere.com/v2/docs/tool-use-streaming)处理，显式地址使用包含 `/v2/chat` 的完整端点。
@@ -110,11 +116,20 @@ whisper-1（2027-02-26 停用）暂保留现有接口兼容。tts-1 等三个旧
 
 两种入口共用 [`ToolHistoryMixin`](./chat_model/tool_history.py)。同一轮的所有工具调用
 写入一条 assistant 消息，随后按调用 ID 写入每条 tool 结果，包括失败结果。
+只包含工具调用的 assistant 消息显式写 `"content": null`，有正文时保留正文。
+OpenAI 兼容链在 LiteLLM 清洗后恢复这个字段，避免下一轮请求遗漏必需的键。
 非流式 SDK 工具调用没有 `index`，历史写入不能要求该字段存在。
 异步流式调用按从零开始的连续 `index` 组装，整批校验通过后再执行工具。
 索引缺失或不合法时返回索引错误。未绑定的函数名或冲突的调用身份也会中止整批，
 不回放已收到的流，不执行同批中的其他工具。
 同步调用保留顺序执行，异步调用保留现有并发执行和同步 session 的线程池桥接。
+
+Qwen3 名称含 `-preview` 或 `2.4t-a95b` 时始终开启思考，其他 Qwen3 默认关闭，允许调用方显式开启。
+DashScope、通义千问和 SiliconFlow 发送顶层 `enable_thinking`，vLLM 和通用兼容端点发送 `chat_template_kwargs.enable_thinking`。
+知识编译与直接对话使用同一型号判断，单次调用的模板参数不能关闭强制思考。
+
+DeepSeek V4 的知识编译请求关闭思考并将输出上限设为 32768。普通对话沿用各次调用的配置。
+DeepSeek 驱动优先取 `max_completion_tokens`，没有提供时读取 `max_tokens`。只向模型发送一个正整数 `max_tokens`。
 
 DeepSeek 的工具调用 assistant 消息携带 `reasoning_content`，供下一轮请求使用。
 流式片段按轮累积；reasoning 与 tool_calls 同时到达也会保留。读取兼容
@@ -406,6 +421,19 @@ STS 凭据按调用获取并关闭客户端，避免持有过期 session token�
 用量按送出的查询和文档在本地估算。缺少、重复或越界的序号以及无效分数都会令请求失败。
 空查询和空文档列表不发请求。
 
+## 模型服务的出站连接
+
+`common.model_http` 按注册服务商选择连接规则。托管模型与通用 OpenAI 兼容
+服务仅访问通过校验的公网地址。HTTP 请求保留原始主机名和 TLS 证书校验名，
+连接已校验的地址，禁用环境代理和自动重定向。发现和推理使用同一服务商身份。
+自托管服务请选用对应的驱动，例如 VLLM、Ollama、Xinference、LocalAI 或
+HuggingFace 的 TGI / TEI 根地址。HuggingFace 的 `/v1` 路由沿用公网检查。
+
+Docling、OpenDataLoader、MinerU、PaddleOCR、Mistral OCR 与 SoMark
+仅对匹配其服务端部署配置的端点允许访问私有地址。腾讯云文档解析返回的
+结果链接由独立客户端下载，不携带请求识别任务时的认证信息。PaddleOCR
+跨域结果仅允许已校验的 HTTPS 地址，逐次检查跳转目的地。
+
 ## HTTP 超时与重排错误
 
 活动模型模块中的直接 HTTP 调用均有有界超时：embedding / rerank 通常 30 秒，
@@ -443,6 +471,10 @@ Redis 失败按原路径合成，损坏缓存、空音频、非法音频块及�
 
 ## 模型发现
 
+Jina 通过 `/v1/models` 读取公开目录，通义千问通过所选区域的 `/compatible-mode/v1/models` 读取账号可用的模型。
+两者按响应的 `data[].id` 登记，保留命名空间和原有版本后缀。目录中的展示名称和所有者不参与组装模型 ID。
+已知 ID 使用内置能力和上下文上限，未识别的模型可以在添加前修改声明。
+
 自建 Hugging Face TEI / TGI 时，在模型提供商中输入服务根地址，可以保留反向代理前缀。
 “查找模型”只读取该服务的 `GET /info`，不会执行推理。TEI 的 embedding 和 reranker
 分别对应嵌入、重排，TGI 对应聊天。未启用鉴权的目录可留空密钥，实际验证和保存按连接要求填写。
@@ -473,7 +505,9 @@ RAGcon 默认使用 `https://connect.ragcon.com/v1`，从远端获取候选，�
 - `GET /model-catalog` 只读连接所在区域的内置列表，返回候选、版本和是否支持远程发现。
 - `POST /model-catalog` 使用空对象，服务端用已保存的地址和凭据获取厂商声明。合并时同名保留内置声明，
   以免厂商只返回 ID 时用推断值替换能力或上下文长度。远程失败返回 502，页面可切回内置列表。
-- `POST /model-imports` 接受上次预览的 `version`、`remote` 和去重的 `model_names`。
+- `POST /model-imports` 接受上次预览的 `version`、`remote` 和 `models`。每个声明包含不可修改的 `model_name`、
+  `model_types`、`max_tokens` 和 `is_tools`，名称必须在本次目录中且不得重复。
+  编辑未勾选的候选只会产生本地草稿，勾选后确认添加才会提交。切换连接或来源时清除草稿。
   服务端按相同来源重新读取，远程模式会再次请求厂商。连接或目录变化返回 409，需刷新后重新确认。
   同一事务只新增缺少的模型，返回 `added` 与 `skipped`。已停用的同名模型也跳过，保留原 ID、参数和默认引用。
 

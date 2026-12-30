@@ -37,6 +37,8 @@ func TestTeamMemoryUpdateScope(t *testing.T) {
 	owner, member, mid := f.Prefix+"owner", f.Prefix+"member", f.Prefix+"memory"
 	active, kind, name := "1", entity.ModelTypeChat.String(), "shared-model"
 	ids := map[string]string{}
+	vectors := map[string]string{}
+	embedding, vectorName := entity.ModelTypeEmbedding.String(), "shared-embedding"
 	f.Journal.Event("reserve-memory-update", map[string]any{"tenant": owner, "actor": member, "memory": mid, "model_name": name})
 	create := func(row any) {
 		t.Helper()
@@ -50,6 +52,9 @@ func TestTeamMemoryUpdateScope(t *testing.T) {
 		model := &entity.TenantLLM{TenantID: id, LLMFactory: "fixture", ModelType: &kind, LLMName: &name, Status: active}
 		create(model)
 		ids[id] = strconv.FormatInt(model.ID, 10)
+		vector := &entity.TenantLLM{TenantID: id, LLMFactory: "fixture", ModelType: &embedding, LLMName: &vectorName, Status: active}
+		create(vector)
+		vectors[id] = strconv.FormatInt(vector.ID, 10)
 	}
 	create(&entity.UserTenant{ID: member, UserID: member, TenantID: owner, Role: "normal", Status: &active})
 	create(&entity.Memory{ID: mid, TenantID: owner, Name: "memory", Permissions: "team"})
@@ -62,6 +67,29 @@ func TestTeamMemoryUpdateScope(t *testing.T) {
 	for _, req := range []*UpdateMemoryRequest{{LLMID: &foreign, Description: &changed}, {TenantLLMID: &foreign, Description: &changed}} {
 		if _, err := s.UpdateMemory(t.Context(), member, mid, req); !errors.Is(err, ErrMemoryAccessDenied) {
 			t.Fatal("foreign ID accepted", err)
+		}
+	}
+
+	// Embedding changes additionally require an empty message index. Check
+	// the owner-scoped resolver independently of document storage here.
+	if got, err := memoryTenantModelID(t.Context(), f.DB, owner, vectorName, nil, entity.ModelTypeEmbedding); err != nil || got != vectors[owner] {
+		t.Fatal("embedding did not resolve against the owner", got, err)
+	}
+	if _, err := memoryTenantModelID(t.Context(), f.DB, owner, vectors[member], nil, entity.ModelTypeEmbedding); !errors.Is(err, errMemoryModelUnavailable) {
+		t.Fatal("foreign embedding was accepted", err)
+	}
+	ownerName, memberName, same := "owner name", "member name", " TEAM "
+	create(&entity.Memory{ID: mid + "-owner", TenantID: owner, Name: ownerName, Permissions: "me"})
+	create(&entity.Memory{ID: mid + "-member", TenantID: member, Name: memberName, Permissions: "me"})
+	for _, move := range []struct{ name, want string }{{memberName, memberName}, {ownerName, ownerName + "(1)"}} {
+		got, err := s.UpdateMemory(t.Context(), member, mid, &UpdateMemoryRequest{Name: &move.name, Permissions: &same})
+		if err != nil || got.Name != move.want || got.Permissions != "team" {
+			t.Fatal("team update used the wrong tenant or permission", got, err)
+		}
+	}
+	for _, denied := range []string{" Me ", " ", "invalid"} {
+		if _, err := s.UpdateMemory(t.Context(), member, mid, &UpdateMemoryRequest{Permissions: &denied, Description: &changed}); err == nil || denied == " Me " && !errors.Is(err, ErrMemoryAccessDenied) {
+			t.Fatal("invalid permission change", err)
 		}
 	}
 
@@ -83,7 +111,7 @@ func TestTeamMemoryUpdateScope(t *testing.T) {
 		t.Fatal("edit after revocation", err)
 	}
 	var count int
-	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_memories WHERE id=$1 AND tenant_id=$2 AND tenant_llm_id=$3 AND permissions='team' AND description IS NULL", mid, owner, ids[owner]).Scan(&count); err != nil || count != 1 {
+	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_memories WHERE id=$1 AND tenant_id=$2 AND tenant_llm_id=$3 AND permissions='team' AND name='owner name(1)' AND description IS NULL", mid, owner, ids[owner]).Scan(&count); err != nil || count != 1 {
 		t.Fatal("memory SQL readback", count, err)
 	}
 }

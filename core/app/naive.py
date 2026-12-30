@@ -56,6 +56,7 @@ from core.nlp import (
     tokenize_chunks_with_images,
     tokenize_table,
 )
+from core.nlp.delim import DelimiterPattern, compile_delimiter_pattern
 from core.utils.file_utils import extract_embed_file, extract_html, extract_links_from_docx, extract_links_from_pdf
 from deepdoc.parser import DocxParser, EpubParser, ExcelParser, HtmlParser, JsonParser, MarkdownElementExtractor, MarkdownParser, PdfParser, TxtParser
 from deepdoc.parser.docling_parser import DoclingParser
@@ -1014,18 +1015,13 @@ def load_from_xml_v2(baseURI, rels_item_xml):
     return srels
 
 
-def _child_delimiter_pattern(config: dict[str, Any]) -> str:
+def _child_delimiter_pattern(config: dict[str, Any]) -> DelimiterPattern | None:
     """Plain characters split individually. Backticks group literal sequences."""
     nested = config.get("parent_child") or {}
     if not nested.get("use_parent_child", config.get("enable_children", True)):
-        return ""
+        return None
     value = nested.get("children_delimiter", config.get("children_delimiter")) or ""
-    # Older clients persisted escaped newlines and tabs. Avoid decoding
-    # arbitrary escape sequences in multilingual user text.
-    escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-    value = re.sub(r"\\([nrt\\])", lambda m: escapes[m[1]], value)
-    parts = {group or single for group, single in re.findall(r"`([^`]+)`|(.)", value, flags=re.DOTALL)}
-    return "|".join(re.escape(item) for item in sorted(parts, key=len, reverse=True))
+    return compile_delimiter_pattern(value)
 
 
 def chunk(
@@ -1206,7 +1202,7 @@ def chunk(
 
     elif re.search(r"\.(txt|py|js|java|c|cpp|h|php|go|ts|sh|cs|kt|sql)$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
-        sections = TxtParser()(filename, binary, parser_config.get("chunk_token_num", 128), parser_config.get("delimiter", "\n!?;。；！？"))
+        sections = TxtParser()(filename, binary, chunk_token_num=0, delimiter="")
         sections = _normalize_section_text_for_rtl_presentation_forms(sections)
         callback(0.8, "Finish parsing.")
 

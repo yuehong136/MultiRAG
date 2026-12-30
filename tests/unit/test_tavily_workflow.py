@@ -26,6 +26,17 @@ def _canvas(monkeypatch: pytest.MonkeyPatch) -> Canvas:
     return canvas
 
 
+def test_registered_tavily_schemas_export_string_arrays(monkeypatch: pytest.MonkeyPatch) -> None:
+    canvas = _canvas(monkeypatch)
+    for node, fields in (("TavilySearch", ("include_domains", "exclude_domains")), ("TavilyExtract", ("urls",))):
+        params = canvas.get_component_obj(node)._param.get_meta()["function"]["parameters"]
+        for key in fields:
+            schema = params["properties"][key]
+            assert schema["type"] == "array"
+            assert schema["items"]["type"] == "string"
+            assert (key in params["required"]) == (key == "urls")
+
+
 async def test_search_and_extract_use_sdk_headers_and_references(monkeypatch: pytest.MonkeyPatch) -> None:
     canvas = _canvas(monkeypatch)
     search = canvas.get_component_obj("TavilySearch")

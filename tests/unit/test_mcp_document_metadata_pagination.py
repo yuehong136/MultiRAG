@@ -45,7 +45,7 @@ async def test_fetches_every_document_across_pages(count: int) -> None:
     first = await connector._get_document_metadata_cache(["ds"], api_key="a")
     assert {key: doc["meta_fields"]["index"] for key, doc in first[0].items()} == {f"doc-{i}": i for i in range(count)}
     assert await connector._get_document_metadata_cache(["ds"], api_key="a") == first
-    assert requests == [{"path": "/datasets/ds/documents", "page": page, "page_size": 30, "orderby": "id"} for page in range(1, count // 30 + 2)]
+    assert requests == [{"path": "/datasets/ds/documents", "page": page, "page_size": 30, "orderby": "create_time"} for page in range(1, count // 30 + 2)]
 
 
 @pytest.mark.parametrize("fields", [{}, {"total": None}, {"total": "invalid"}, {"total": -1}, {"total": 30}, {"total": 1000}])

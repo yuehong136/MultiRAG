@@ -37,9 +37,9 @@ func (s *SystemService) GetStatus(ctx context.Context) *StatusResponse {
 	}
 	var doc, store, db string
 	if cfg := server.GetConfig(); cfg != nil {
-		doc = string(cfg.DocEngine.Type)
-		store = string(cfg.StorageEngine.Type)
-		db = cfg.Database.Driver
+		doc = string(cfg.DocEngine().Type)
+		store = string(cfg.StorageEngine().Type)
+		db = cfg.Database().Driver
 	}
 	result := &StatusResponse{DocEngine: component("doc_engine", health.DocEngine, doc), Storage: component("storage", health.Storage, store), Database: component("db", health.DB, db), Redis: component("redis", health.Redis, "redis"), TaskExecutorHeartbeats: map[string][]map[string]any{}}
 	if redisengine.Get() == nil {

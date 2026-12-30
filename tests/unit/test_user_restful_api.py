@@ -210,7 +210,7 @@ def test_registration_error_messages(client: TestClient, monkeypatch: pytest.Mon
     from api.apps.restful_apis import user_api
     from common.constants import RetCode
 
-    monkeypatch.setattr(user_api.settings, "REGISTER_ENABLED", enabled)
+    monkeypatch.setattr(user_api.settings, "ENABLE_REGISTER", enabled)
     existing = Mock(return_value=[object()])
     monkeypatch.setattr(UserService, "query", existing)
     response = client.post("/api/v1/users", json={"email": address, "nickname": "Member", "password": "not-submitted"})
@@ -231,7 +231,7 @@ def test_registration_failure_does_not_echo_persistence_parameters(
     from api.utils.crypt import crypt
 
     leaked_detail = "bcrypt-hash access-token collision@example.test"
-    monkeypatch.setattr(user_api.settings, "REGISTER_ENABLED", 1)
+    monkeypatch.setattr(user_api.settings, "ENABLE_REGISTER", True)
     monkeypatch.setattr(
         UserService,
         "query",

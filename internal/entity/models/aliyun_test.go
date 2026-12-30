@@ -265,6 +265,7 @@ func TestAliyunStreamingToolResults(t *testing.T) {
 		{name: "done", wire: first + last + done, ok: true},
 		{name: "truncated", wire: first},
 		{name: "invalid arguments", wire: first + done},
+		{name: "unbound tool", wire: strings.Replace(first, `"get"`, `"other"`, 1) + last + done},
 		{name: "missing call", wire: `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" + done},
 		{name: "length", wire: first + strings.Replace(last, "tool_calls\"}]}", "length\"}]}", 1) + done},
 		{name: "cancel", wire: first + last + done, cancel: true},
@@ -289,7 +290,7 @@ func TestAliyunStreamingToolResults(t *testing.T) {
 				cancel()
 			}
 			stale := []map[string]any{{"id": "stale"}}
-			config := &ChatConfig{Tools: []any{map[string]string{"type": "function"}}, ToolCallsResult: &stale}
+			config := &ChatConfig{Tools: []any{map[string]any{"type": "function", "function": map[string]any{"name": "get"}}}, ToolCallsResult: &stale}
 			var seen []string
 			err := aliyunTestModel(srv.URL).ChatStreamlyWithSender(ctx, "qwen-flash", []Message{{Role: "user", Content: "test"}}, &APIConfig{Context: ctx, APIKey: &key}, config, nil, func(content, reason *string) error {
 				if tc.failSend {

@@ -177,7 +177,7 @@ async def list_chunk(request: ListChunkRequest, db: Session = Depends(get_db), u
         - **示例**:
             ```json
             {
-                "detail": "Document not found!"
+                "detail": "document not found"
             }
             ```
 
@@ -287,11 +287,16 @@ async def list_chunk(request: ListChunkRequest, db: Session = Depends(get_db), u
             return get_data_error_result(retmsg="Tenant not found!")
         doc = DocumentService.get_by_id(db, request.doc_id)
         if not doc:
-            return get_data_error_result(retmsg="Document not found!")
+            return get_data_error_result(retmsg="document not found")
         kb = KnowledgebaseService.get_by_id(db, doc.kb_id)
         kb_ids = KnowledgebaseService.get_kb_ids(db, tenant_id)
-        query = {"doc_ids": [request.doc_id], "page": request.page, "size": request.size, "question": request.keywords, "sort": True}
-        if request.keywords:
+        query: dict[str, Any] = {"doc_ids": [request.doc_id], "page": request.page, "size": request.size, "question": request.keywords, "sort": True}
+        if settings.DOC_ENGINE_SERENEDB:
+            if not KnowledgebaseService.accessible(db, doc.kb_id, user.id):
+                return get_data_error_result(retmsg="document not found")
+            kb_ids = [doc.kb_id]
+            query["must_not"] = {"exists": "compile_kwd"}
+        elif request.keywords:
             query["filter_exp"] = f"content_with_weight like '%{request.keywords}%'" if request.keywords else None
 
         # 先计算出所有问题块的总数
@@ -305,7 +310,7 @@ async def list_chunk(request: ListChunkRequest, db: Session = Depends(get_db), u
         # total = settings.retriever.count(query_count, search.index_name_one(tenant_id, kb.name)).total
         # sres = settings.retriever.search(query, search.index_name_one(tenant_id, kb.name))
         # total = settings.retriever.search(query_count, search.index_name_one(tenant_id, kb.name), kb_ids).total
-        sres = await settings.retriever.search(query, search.index_name_one(tenant_id, kb.name), kb_ids, highlight=["content_ltks"])
+        sres = await settings.retriever.search(query, search.index_name_one(tenant_id, kb.name), kb_ids, highlight=["content_ltks"], **search.management_options())
         res = {"total": sres.total, "chunks": [], "doc": DocumentService.serialize_document(db, doc)}
         for id in sres.ids:
             d = {
@@ -455,9 +460,16 @@ def get(chunk_id: str, db: Session = Depends(get_db), user=Depends(manager)):
             kb_ids = KnowledgebaseService.get_kb_ids(db, tenant.tenant_id)
             for kb_id in kb_ids:
                 kb = KnowledgebaseService.get_by_id(db, kb_id)
-                chunk = settings.docStoreConn.get(chunk_id, search.index_name_one(tenant.tenant_id, kb.name), kb_ids)
+                if settings.DOC_ENGINE_SERENEDB and not KnowledgebaseService.accessible(db, kb_id, user.id):
+                    continue
+                scope = [kb_id] if settings.DOC_ENGINE_SERENEDB else kb_ids
+                chunk = settings.docStoreConn.get(chunk_id, search.index_name_one(tenant.tenant_id, kb.name), scope, **search.management_options())
+                if settings.DOC_ENGINE_SERENEDB and chunk and chunk.get("compile_kwd"):
+                    chunk = None
                 if chunk:
                     break
+            if settings.DOC_ENGINE_SERENEDB and chunk:
+                break
         if chunk is None:
             return server_error_response(Exception("Chunk not found"))
 
@@ -532,7 +544,7 @@ async def query_vector_store(request: VectorStoreQueryRequest, db: Session = Dep
         if request.doc_id:
             doc = DocumentService.get_by_id(db, request.doc_id)
             if not doc:
-                return get_data_error_result(retmsg="Document not found!")
+                return get_data_error_result(retmsg="document not found")
             tenant_id = DocumentService.get_tenant_id(db, request.doc_id)
             if not tenant_id:
                 return get_data_error_result(retmsg="Tenant not found!")
@@ -643,7 +655,7 @@ def set(request: SetChunkRequest, db: Session = Depends(get_db), user: Any = Dep
     |-----------------------------|---------|---------------------------------------------|
     | `content_with_weight` 为空/纯空白 | 400 | `` `content_with_weight` is required ``     |
     | 租户不存在                  | 400     | `Tenant not found!`                         |
-    | 文档不存在                  | 400     | `Document not found!`                       |
+    | 文档不存在                  | 400     | `document not found`                       |
     | `important_kwd` 非列表      | 400     | `` `important_kwd` should be a list ``      |
     | `question_kwd` 非列表       | 400     | `` `question_kwd` should be a list ``       |
     | QA 格式不合法               | 400     | `Q&A must be separated by TAB/ENTER key.`   |
@@ -714,11 +726,13 @@ def set(request: SetChunkRequest, db: Session = Depends(get_db), user: Any = Dep
 
         doc = _locked_document(db, request.doc_id)
         if not doc:
-            return get_data_error_result(retmsg="Document not found!")
+            return get_data_error_result(retmsg="document not found")
 
         kb = KnowledgebaseService.get_by_id(db, doc.kb_id)
         index_name = search.index_name_one(tenant_id, kb.name)
-        current = settings.docStoreConn.get(request.chunk_id, index_name, [doc.kb_id])
+        if settings.DOC_ENGINE_SERENEDB and not KnowledgebaseService.accessible(db, doc.kb_id, user.id):
+            return get_data_error_result(retmsg="document not found")
+        current = settings.docStoreConn.get(request.chunk_id, index_name, [doc.kb_id], **search.management_options())
         if not current or str(current.get("doc_id", current.get("document_id"))) != request.doc_id:
             return get_data_error_result(retmsg="Chunk not found in this document!")
 
@@ -839,11 +853,13 @@ def switch(request: SwitchChunkRequest, db: Session = Depends(get_db), user: Any
     try:
         doc = _locked_document(db, req["doc_id"])
         if not doc:
-            return get_data_error_result(retmsg="Document not found!")
+            return get_data_error_result(retmsg="document not found")
         kb = KnowledgebaseService.get_by_id(db, doc.kb_id)
         index_name = search.index_name_one(DocumentService.get_tenant_id(db, req["doc_id"]), kb.name)
+        if settings.DOC_ENGINE_SERENEDB and not KnowledgebaseService.accessible(db, doc.kb_id, user.id):
+            return get_data_error_result(retmsg="document not found")
         for cid in req["chunk_ids"]:
-            current = settings.docStoreConn.get(cid, index_name, [doc.kb_id])
+            current = settings.docStoreConn.get(cid, index_name, [doc.kb_id], **search.management_options())
             if not current or str(current.get("doc_id", current.get("document_id"))) != req["doc_id"]:
                 return get_data_error_result(retmsg="Chunk not found in this document!")
         for cid in req["chunk_ids"]:
@@ -895,7 +911,7 @@ def rm(request: RmChunkRequest, db: Session = Depends(get_db), user: Any = Depen
             ```json
             {
                 "retcode": 404,
-                "retmsg": "Document not found!"
+                "retmsg": "document not found"
             }
             ```
 
@@ -977,7 +993,7 @@ def rm(request: RmChunkRequest, db: Session = Depends(get_db), user: Any = Depen
     ```json
     {
         "retcode": 404,
-        "retmsg": "Document not found!"
+        "retmsg": "document not found"
     }
     ```
     ```json
@@ -1010,7 +1026,7 @@ def rm(request: RmChunkRequest, db: Session = Depends(get_db), user: Any = Depen
             if req.get("delete_all") is True:
                 doc = _locked_document(db, req["doc_id"])
                 if not doc:
-                    return get_data_error_result(retmsg="Document not found!")
+                    return get_data_error_result(retmsg="document not found")
                 kb = KnowledgebaseService.get_by_id(db, doc.kb_id)
                 if not kb:
                     return get_data_error_result(retmsg="KnowledgeBase not found!")
@@ -1030,7 +1046,7 @@ def rm(request: RmChunkRequest, db: Session = Depends(get_db), user: Any = Depen
 
         doc = _locked_document(db, req["doc_id"])
         if not doc:
-            return get_data_error_result(retmsg="Document not found!")
+            return get_data_error_result(retmsg="document not found")
         kb = KnowledgebaseService.get_by_id(db, doc.kb_id)
         if not kb:
             return get_data_error_result(retmsg="KnowledgeBase not found!")
@@ -1101,7 +1117,7 @@ def create(request: CreateChunkRequest, db: Session = Depends(get_db), user=Depe
         - **示例**:
             ```json
             {
-                "detail": "Document not found!"
+                "detail": "document not found"
             }
             ```
 
@@ -1195,7 +1211,7 @@ def create(request: CreateChunkRequest, db: Session = Depends(get_db), user=Depe
     - **错误响应 (文档不存在):**:
     ```json
     {
-        "detail": "Document not found!"
+        "detail": "document not found"
     }
     ```
     """
@@ -1228,7 +1244,7 @@ def create(request: CreateChunkRequest, db: Session = Depends(get_db), user=Depe
     try:
         doc = DocumentService.get_by_id(db, req["doc_id"])
         if not doc:
-            return get_data_error_result(retmsg="Document not found!")
+            return get_data_error_result(retmsg="document not found")
         d["kb_id"] = doc.kb_id
         d["docnm_kwd"] = doc.name
         d["title_tks"] = rag_tokenizer.tokenize(doc.name.split(".")[0])

@@ -15,6 +15,7 @@ from typing import Any
 from api.db.db_models import Knowledgebase
 from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
 from common.misc_utils import thread_pool_exec
+from common.wiki_search import rank_wiki_pages
 from core.advanced_rag.knowlege_compile.structure import _struct_graph_entity, _struct_graph_relation, _struct_merge_graph_entities, is_page_index
 from core.svr.dataset_structure import merge_graph
 from core.utils.compilation_index import CompilationIndex
@@ -153,7 +154,7 @@ def prepare(index: CompilationIndex, manifests: list[Data], sources: dict[str, l
         first = graph or rows[0]
         kind = "raptor" if key == "raptor" else first.get("compilation_template_kind_kwd") or first["compile_kwd"]
         label = names.get(key) or first.get("template_name") or key
-        if key in published and len(rows) < GRAPH_FULL_THRESHOLD:
+        if aggregate and not graph and len(rows) < GRAPH_FULL_THRESHOLD:
             data = _project(_read(index, rows), True)
             result.append(Bucket(key, kind, label, rows, data["entities"], data["relations"], True))
             continue
@@ -331,35 +332,8 @@ async def display(index: CompilationIndex, kb: Knowledgebase, manifests: list[Da
     return [result for group in groups if (result := await thread_pool_exec(_render, index, group, focus[1] if focus else ""))]
 
 
-def _wiki_rank(pages: list[Data], query: str) -> list[Data]:
-    # The publication includes current titles, aliases and summaries. Rank
-    # only these pages (not draft bodies or a different dataset's index).
-    terms = list(dict.fromkeys(re.findall(r"\w+", query))) or [query]
-    documents = []
-    frequencies: Counter[str] = Counter()
-    for page in pages:
-        title = _normal(page["title_kwd"])
-        aliases = [_normal(v) for v in page.get("entity_names_kwd", [])]
-        text = " ".join([title, _normal(page["slug_kwd"]), *aliases, _normal(page.get("summary_with_weight"))])
-        counts = {t: occurrences for t in terms if (occurrences := text.count(t))}
-        frequencies.update(counts.keys())
-        documents.append((page, title, aliases, counts, len(text)))
-    average = sum(doc[-1] for doc in documents) / max(len(documents), 1) or 1
-    scores = []
-    for page, title, aliases, counts, size in documents:
-        if not counts:
-            continue
-        norm = 1.2 * (0.25 + 0.75 * size / average)
-        score = sum(math.log1p((len(documents) - frequencies[t] + 0.5) / (frequencies[t] + 0.5)) * n * 2.2 / (n + norm) for t, n in counts.items())
-        scores.append(((query == title, query in aliases, score), page))
-    return [page for _, page in sorted(scores, key=lambda item: item[0], reverse=True)]
-
-
-def wiki_graph(index: CompilationIndex, manifests: list[Data], node: str, keywords: str, limit: str | None) -> Data:
-    try:
-        cap = max(1, min(int(limit or WIKI_DEFAULT_LIMIT), 1024))
-    except ValueError:
-        cap = WIKI_DEFAULT_LIMIT
+def wiki_graph(index: CompilationIndex, manifests: list[Data], node: str, keywords: str, limit: int | None) -> Data:
+    cap = WIKI_DEFAULT_LIMIT if limit is None else max(1, min(limit, 1024))
     slug = node.strip()
     query = "" if slug else _normal(keywords)
     lookup = {r["slug_kwd"]: r for r in manifests}
@@ -370,7 +344,7 @@ def wiki_graph(index: CompilationIndex, manifests: list[Data], node: str, keywor
         for batch in batched(manifests, 64):
             for row in _read(index, list(batch)):
                 pages.append({k: row[k] for k in ("id", "slug_kwd", "title_kwd", "entity_names_kwd", "summary_with_weight") if k in row})
-        seeds = [lookup[p["slug_kwd"]] for p in _wiki_rank(pages, query)[:cap]]
+        seeds = [lookup[key] for key in rank_wiki_pages(pages, query, key="slug_kwd")[:cap]]
     else:
         seeds = manifests[:cap]
     selected: dict[str, Data] = {}
@@ -389,11 +363,14 @@ def wiki_graph(index: CompilationIndex, manifests: list[Data], node: str, keywor
                 break
             selected[target] = lookup[target]
     rows = _read(index, list(selected.values())) if selected else []
-    edges = [{"from": r["slug_kwd"], "to": target} for r in rows for target in dict.fromkeys(r.get("outlinks_kwd", [])) if target in selected and target != r["slug_kwd"]]
-    linked = {endpoint for edge in edges for endpoint in edge.values()}
+    pairs = [(r["slug_kwd"], target) for r in rows for target in dict.fromkeys(r.get("outlinks_kwd", [])) if target in selected and target != r["slug_kwd"]]
+    linked = {key for pair in pairs for key in pair}
+    # Bare slugs may be shared by e.g. an entity and a concept. Relations
+    # preserve both page types to identify their endpoints without guessing.
+    edges = [{"from_type": left.partition("/")[0], "from": left.partition("/")[2], "to_type": right.partition("/")[0], "to": right.partition("/")[2]} for left, right in pairs]
     entities = [
         {
-            "slug": r["slug_kwd"],
+            "slug": r["slug_kwd"].partition("/")[2],
             "name": r["title_kwd"],
             "aliases": r.get("entity_names_kwd", []),
             "description": r.get("summary_with_weight", ""),

@@ -27,6 +27,7 @@ from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
 from api.utils.document_pipeline_validation import global_parser_keys, pipeline_with_parameters
 from common.metadata_utils import build_metadata_config
+from common.pipeline_output import remove_embedding_vectors
 from core.flow.checkpoint import FlowCheckpoint
 from core.flow.parser.utils import is_tcadp_method
 from core.utils.redis_conn import REDIS_CONN
@@ -195,26 +196,33 @@ class Pipeline(Graph):
         phase = "progress"
         if progress is not None:
             phase = "error" if progress < 0 else "enter" if progress == 0 else "exit" if progress >= 1 else "progress"
-        obj = self.fetch_logs()
-        if not obj or obj[-1]["component_id"] != component_name:
-            obj.append({"component_id": component_name, "component_index": getattr(self, "_indices", {}).get(component_name), "trace": []})
-        trace = obj[-1]["trace"]
         now = datetime.datetime.now().strftime("%H:%M:%S")
-        trace.append({"progress": progress, "phase": phase, "message": message, "datetime": now, "timestamp": timestamp, "elapsed_time": timestamp - trace[-1]["timestamp"] if trace else 0})
+        record = bool((message or "").strip())
         if component_name != "END" and self._doc_id and self.task_id:
             # Count each component once, including those restored from Redis.
             # Indexing and the SQL ledger own the final 20 percent.
             if component_name in self._indices:
                 self._progress[component_name] = max(self._progress.get(component_name, 0.0), min(1.0, float(progress or 0)))
             value = -1.0 if phase == "error" else 0.8 * sum(self._progress.values()) / max(1, len(self.components))
-            name = self.get_component_name(component_name) or component_name
+            update: dict[str, Any] = {"progress": value}
+            if record:
+                name = self.get_component_name(component_name) or component_name
+                update["progress_msg"] = f"{now} [{name}] {message}"
             with db_connection() as db:
-                TaskService.update_progress(db, self.task_id, {"progress": value, "progress_msg": f"{now} [{name}] {message}"})
+                TaskService.update_progress(db, self.task_id, update)
                 db.commit()
-        elif component_name == "END" and self._debug:
-            trace[-1]["dsl"] = json.loads(str(self))
-        if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
-            raise ConnectionError("Dataflow preview could not be stored.")
+        if record or (component_name == "END" and self._debug):
+            obj = self.fetch_logs()
+            if not obj or obj[-1]["component_id"] != component_name:
+                obj.append({"component_id": component_name, "component_index": getattr(self, "_indices", {}).get(component_name), "trace": []})
+            trace = obj[-1]["trace"]
+            trace.append({"progress": progress, "phase": phase, "message": message, "datetime": now, "timestamp": timestamp, "elapsed_time": timestamp - trace[-1]["timestamp"] if trace else 0})
+            if component_name == "END" and self._debug:
+                snapshot = json.loads(str(self))
+                remove_embedding_vectors(snapshot, preview=True)
+                trace[-1]["dsl"] = snapshot
+            if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
+                raise ConnectionError("Dataflow preview could not be stored.")
         if has_canceled(self.task_id):
             raise TaskCanceledException(message)
 
@@ -319,7 +327,12 @@ class Pipeline(Graph):
         message = ""
         if self._debug:
             # Resolve cancellation and commit the task before advertising success.
-            message = self.error or json.dumps(self.redact_sensitive_data(output), ensure_ascii=False)
+            if self.error:
+                message = self.error
+            else:
+                preview = self.redact_sensitive_data(output)
+                remove_embedding_vectors(preview, preview=True)
+                message = json.dumps(preview, ensure_ascii=False)
             await asyncio.to_thread(require_runtime_finish, self.task_id)
             if not self.error:
                 with db_connection() as db:

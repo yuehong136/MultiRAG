@@ -29,6 +29,7 @@ import (
 	"maps"
 	"math"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -337,7 +338,7 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 	}
 	result := make([]map[string]interface{}, 0, len(modelList))
 	for _, model := range modelList {
-		result = append(result, map[string]interface{}{
+		row := map[string]any{
 			"name":          model.Name,
 			"max_dimension": model.MaxDimension,
 			"dimensions":    model.Dimensions,
@@ -345,7 +346,11 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 			"model_types":   model.ModelTypes,
 			"thinking":      model.Thinking,
 			"tools":         model.Tools,
-		})
+		}
+		if model.MaxOutput != nil {
+			row["max_output"] = model.MaxOutput
+		}
+		result = append(result, row)
 	}
 	return result, nil
 }
@@ -398,6 +403,93 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 
 // instanceProjection is shared by creation, rename and subsequent reads.
 // Only expose the supported transport fields, never raw saved configuration.
+// Only field names explicitly approved for this provider can leave the
+// credential envelope. Account identifiers and tokens stay server-side.
+var instanceFields = map[string][]string{
+	"minimax":        {"group_id"},
+	"azure-openai":   {"api_version"},
+	"openrouter":     {"provider_order"},
+	"fish audio":     {"fish_audio_refid"},
+	"xunfei spark":   {"spark_app_id"},
+	"mineru":         {"mineru_apiserver", "mineru_output_dir", "mineru_backend", "mineru_server_url"},
+	"paddleocr":      {"paddleocr_base_url", "paddleocr_api_url", "paddleocr_algorithm"},
+	"opendataloader": {"opendataloader_apiserver", "opendataloader_timeout"},
+}
+
+var instanceIndicators = map[string]struct{ field, flag string }{
+	"google cloud":   {"google_project_id", "has_project"},
+	"tencent cloud":  {"TencentCloud_sid", "has_secret_id"},
+	"baiduyiyan":     {"yiyan_ak", "has_access_id"},
+	"xunfei spark":   {"spark_api_key", "has_speech_credentials"},
+	"paddleocr":      {"paddleocr_access_token", "has_token"},
+	"opendataloader": {"opendataloader_api_key", "has_token"},
+}
+
+func instanceSettings(provider, credential string) map[string]any {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	fields, indicator := instanceFields[provider], instanceIndicators[provider]
+	if len(fields) == 0 && indicator.field == "" {
+		return nil
+	}
+	var values map[string]any
+	if json.Unmarshal([]byte(credential), &values) != nil {
+		return nil
+	}
+	if nested, ok := values["api_key"].(map[string]any); ok {
+		values = nested
+	}
+	lookup := func(field string) any {
+		if value, present := values[field]; present {
+			return value
+		}
+		return values[strings.ToUpper(field)]
+	}
+	result := make(map[string]any)
+	for _, field := range fields {
+		value := lookup(field)
+		text, _ := value.(string)
+		if order, ok := value.([]any); ok && field == "provider_order" {
+			items := make([]string, 0, len(order))
+			for _, item := range order {
+				name, ok := item.(string)
+				if !ok {
+					items = nil
+					break
+				}
+				items = append(items, name)
+			}
+			text = strings.Join(items, ",")
+		}
+		if seconds, ok := value.(float64); ok && field == "opendataloader_timeout" && math.Trunc(seconds) == seconds {
+			text = strconv.FormatFloat(seconds, 'f', -1, 64)
+		}
+		if strings.TrimSpace(text) == "" || len([]rune(text)) > 2048 || strings.IndexFunc(text, func(r rune) bool { return r < 32 }) >= 0 {
+			continue
+		}
+		if strings.HasSuffix(field, "_url") || strings.HasSuffix(field, "_apiserver") {
+			endpoint, err := url.Parse(text)
+			if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || strings.Contains(text, "\\") {
+				continue
+			}
+		}
+		result[field] = strings.TrimSpace(text)
+	}
+	if provider == "mineru" {
+		switch strings.ToLower(fmt.Sprint(values["mineru_delete_output"])) {
+		case "1", "true":
+			result["mineru_delete_output"] = true
+		case "0", "false":
+			result["mineru_delete_output"] = false
+		}
+	}
+	if indicator.field != "" {
+		if private, ok := lookup(indicator.field).(string); ok && strings.TrimSpace(private) != "" {
+			result[indicator.flag] = true
+		}
+	}
+	return result
+}
+
 func instanceProjection(provider *entity.TenantModelProvider, instance *entity.TenantModelInstance) (map[string]any, error) {
 	extra, err := decodeProviderInstanceExtra(instance.Extra)
 	if err != nil {
@@ -407,12 +499,16 @@ func instanceProjection(provider *entity.TenantModelProvider, instance *entity.T
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	row := map[string]any{
 		"id": instance.ID, "instance_name": instance.InstanceName,
 		"provider_id": provider.ID, "provider_name": provider.ProviderName,
 		"has_api_key": instance.APIKey != "", "status": instance.Status,
 		"region": extra.Region, "base_url": extra.BaseURL, "extra": string(safe),
-	}, nil
+	}
+	if settings := instanceSettings(provider.ProviderName, instance.APIKey); len(settings) > 0 {
+		row["provider_settings"] = settings
+	}
+	return row, nil
 }
 
 func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, providerName, instanceName, userID string) (map[string]interface{}, common.ErrorCode, error) {
@@ -559,7 +655,7 @@ func (m *ModelProviderService) CheckInstanceConnection(ctx context.Context, prov
 		}
 		query = query.Where("model_name IN ?", names)
 	} else {
-		query = query.Order("create_time, id").Limit(1)
+		query = query.Where("model_type <> 0").Order("create_time, id").Limit(1)
 	}
 	var saved []entity.TenantModel
 	if err := query.Find(&saved).Error; err != nil || len(saved) == 0 || len(req.ModelInfo) > 0 && len(saved) != len(req.ModelInfo) {
@@ -1148,15 +1244,13 @@ func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerN
 	allModels := make([]map[string]any, 0, len(storedModels))
 	seen := map[string]bool{}
 	for _, stored := range storedModels {
-		if stored.ModelType == 0 {
-			seen[stored.ModelName] = true
-			continue
-		}
 		item, err := m.registeredModelProjection(provider, instance, stored)
 		if err != nil {
 			return nil, err
 		}
-		item["model_type"] = item["model_types"].([]string)[0]
+		if types := item["model_types"].([]string); len(types) > 0 {
+			item["model_type"] = types[0]
+		}
 		allModels = append(allModels, item)
 		seen[stored.ModelName] = true
 	}
@@ -1247,7 +1341,7 @@ func (m *ModelProviderService) AlterModel(ctx context.Context, providerName, ins
 			changes["status"] = status
 		}
 		if status == "" || len(updateDict) > 1 {
-			if err := alterModelMetadata(&model, updateDict, changes); err != nil {
+			if err := alterModelMetadata(provider.ProviderName, &model, updateDict, changes); err != nil {
 				return err
 			}
 		}
@@ -1274,7 +1368,8 @@ func (m *ModelProviderService) AlterModel(ctx context.Context, providerName, ins
 	return result, code, nil
 }
 
-func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]any) error {
+func alterModelMetadata(provider string, model *entity.TenantModel, fields, changes map[string]any) error {
+	options := instanceModelOptions{}
 	var extra customModelExtra
 	if model.Extra != "" && json.Unmarshal([]byte(model.Extra), &extra) != nil {
 		return errInvalidModelChange
@@ -1291,7 +1386,13 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 					return errInvalidModelChange
 				}
 			default:
-				return errInvalidModelChange
+				if !validSoMarkOption(name, v) {
+					return errInvalidModelChange
+				}
+				if options.parser == nil {
+					options.parser = map[string]any{}
+				}
+				options.parser[name] = v
 			}
 		}
 		raw, err := json.Marshal(attrs)
@@ -1332,6 +1433,18 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	}
 	types := entity.ModelType(mask).StoredNames()
 	extra.ModelTypes = types
+	options.Tools, options.Thinking = extra.Tools, extra.Thinking
+	if !options.valid(provider, types) {
+		return errInvalidModelChange
+	}
+	if len(options.parser) > 0 {
+		previous := soMarkModelOptions(model.Extra)
+		for name, value := range options.parser {
+			if previous[name] != value {
+				extra.Verify = "unknown"
+			}
+		}
+	}
 	if extra.MaxTokens < 0 || extra.MaxTokens > math.MaxInt32 || extra.MaxDimension < 0 || extra.Thinking != nil && !entity.ModelType(mask).Has(entity.ModelTypeChat|entity.ModelTypeImage2Text) {
 		return errInvalidModelChange
 	}
@@ -1346,7 +1459,7 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	if model.Extra != "" && (json.Unmarshal([]byte(model.Extra), &stored) != nil || stored == nil) {
 		return errInvalidModelChange
 	}
-	encoded, err := json.Marshal(extra)
+	encoded, err := encodeModelOptions(extra, options.parser)
 	if err != nil || json.Unmarshal(encoded, &stored) != nil {
 		return errInvalidModelChange
 	}
@@ -1379,10 +1492,12 @@ func (m *ModelProviderService) ChatToModelWithMessages(ctx context.Context, prov
 // applyModelChatDefaults respects explicit false and uses the selected model's defaults.
 func applyModelChatDefaults(model *modelModule.Model, config *modelModule.ChatConfig) {
 	config.ModelClass = model.Class
-	if config.MaxTokens == nil && model.MaxTokens > 0 {
-		tokens := model.MaxTokens
-		config.MaxTokens = &tokens
+	config.ContextLength = model.MaxTokens
+	config.MaxOutput = 0
+	if model.MaxOutput != nil {
+		config.MaxOutput = *model.MaxOutput
 	}
+	config.LimitOutput()
 	if config.Thinking == nil && model.Thinking != nil {
 		value := model.Thinking.DefaultValue
 		config.Thinking = &value
@@ -1689,6 +1804,9 @@ func modelTypeMatches(raw string, expected entity.ModelType) bool {
 	if err != nil {
 		return false
 	}
+	if expected == entity.ModelTypeChat|entity.ModelTypeImage2Text {
+		return actual == entity.ModelTypeChat || actual == entity.ModelTypeImage2Text
+	}
 	return actual == expected || expected == entity.ModelTypeChat && actual == entity.ModelTypeImage2Text
 }
 
@@ -1928,7 +2046,11 @@ func (m *ModelProviderService) GetChatModelByIDWithContext(ctx context.Context, 
 }
 
 func (m *ModelProviderService) getChatModelByID(ctx context.Context, db *gorm.DB, tenantID, id string) (*modelModule.ChatModel, error) {
-	driver, name, config, err := m.getModelConfigByID(ctx, db, tenantID, id, entity.ModelTypeChat, nil)
+	return m.chatModelForCapabilities(ctx, db, tenantID, id, entity.ModelTypeChat)
+}
+
+func (m *ModelProviderService) chatModelForCapabilities(ctx context.Context, db *gorm.DB, tenantID, id string, capabilities entity.ModelType) (*modelModule.ChatModel, error) {
+	driver, name, config, err := m.getModelConfigByID(ctx, db, tenantID, id, capabilities, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1976,6 +2098,7 @@ type AddModelRequest struct {
 	ProviderName string         `json:"provider_name"`
 	InstanceName string         `json:"instance_name"`
 	Models       []ModelRequest `json:"models"`
+	Single       bool           `json:"-"` // Only for the single model_type registration endpoint.
 }
 
 type ModelRequest struct {
@@ -1989,6 +2112,7 @@ type ModelRequest struct {
 	Dimensions   []int    `json:"dimensions"`
 	Thinking     *bool    `json:"thinking"`
 	Tools        *bool    `json:"-"`
+	parser       map[string]any
 }
 
 // UnmarshalJSON distinguishes a legal zero token limit from a missing value.
@@ -2021,15 +2145,31 @@ func (r *ModelRequest) UnmarshalJSON(data []byte) error {
 	decoded.MaxTokens = *payload.MaxTokens
 	if raw := payload.ModelType; raw != nil {
 		if json.Unmarshal(raw, &decoded.ModelType) != nil {
-			if decoded.ModelTypes != nil || json.Unmarshal(raw, &decoded.ModelTypes) != nil || len(decoded.ModelTypes) == 0 {
+			var types []*string
+			if decoded.ModelTypes != nil || json.Unmarshal(raw, &types) != nil || types == nil {
 				return errInvalidModelChange
+			}
+			decoded.ModelTypes = make([]string, len(types))
+			for i, kind := range types {
+				if kind == nil {
+					return errInvalidModelChange
+				}
+				decoded.ModelTypes[i] = *kind
 			}
 		}
 	}
 	if raw, present := fields["extra"]; present {
-		attrs, err := StrictJSONObject(raw)
-		if err != nil || len(attrs) != 1 || json.Unmarshal(attrs["is_tools"], &decoded.Tools) != nil || decoded.Tools == nil {
+		var options instanceModelOptions
+		if json.Unmarshal(raw, &options) != nil || options.Tools == nil && options.Thinking == nil && len(options.parser) == 0 {
 			return errInvalidModelChange
+		}
+		decoded.Tools = options.Tools
+		decoded.parser = options.parser
+		if options.Thinking != nil {
+			if decoded.Thinking != nil && *decoded.Thinking != *options.Thinking {
+				return errInvalidModelChange
+			}
+			decoded.Thinking = options.Thinking
 		}
 	}
 	*r = decoded
@@ -2045,15 +2185,22 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 	if providerName == "" || providerName != strings.TrimSpace(providerName) || instanceName == "" || instanceName != strings.TrimSpace(instanceName) || strings.Contains(instanceName, "@") || len(requests) == 0 || len(requests) > 100 {
 		return nil, common.CodeBadRequest, fmt.Errorf("valid provider, instance and 1 to 100 models are required")
 	}
+	single := request.Single
+	if single && len(requests) != 1 {
+		return nil, common.CodeBadRequest, errInvalidModelChange
+	}
 	modelsToCreate := make([]entity.TenantModel, 0, len(requests))
 	seen := make(map[string]bool, len(requests))
 	for _, request := range requests {
 		if request.ProviderName != "" && request.ProviderName != providerName || request.InstanceName != "" && request.InstanceName != instanceName {
 			return nil, common.CodeBadRequest, fmt.Errorf("model declaration does not match route")
 		}
-		types, err := normalizeCustomModelTypes(request.ModelType, request.ModelTypes)
+		types, err := registrationTypes(request, single)
 		if err != nil || request.MaxTokens < 0 || request.MaxTokens > math.MaxInt32 || strings.TrimSpace(request.ModelName) == "" || request.ModelName != strings.TrimSpace(request.ModelName) || seen[request.ModelName] {
 			return nil, common.CodeBadRequest, fmt.Errorf("valid unique model names, types and nonnegative max_tokens are required")
+		}
+		if single && len(types) == 0 && (request.Tools != nil && *request.Tools || request.MaxDimension != 0 || len(request.Dimensions) > 0) {
+			return nil, common.CodeBadRequest, errInvalidModelChange
 		}
 		if request.Thinking != nil && !slices.Contains(types, entity.ModelTypeChat.String()) && !slices.Contains(types, entity.ModelTypeImage2Text.String()) {
 			return nil, common.CodeBadRequest, fmt.Errorf("thinking requires chat or image2text")
@@ -2070,7 +2217,7 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 			}
 		}
 		seen[request.ModelName] = true
-		extra, err := json.Marshal(customModelExtra{MaxTokens: request.MaxTokens, Tools: request.Tools, Thinking: request.Thinking, ModelTypes: types, MaxDimension: request.MaxDimension, Dimensions: request.Dimensions})
+		extra, err := encodeModelOptions(customModelExtra{MaxTokens: request.MaxTokens, Tools: request.Tools, Thinking: request.Thinking, ModelTypes: types, MaxDimension: request.MaxDimension, Dimensions: request.Dimensions}, request.parser)
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
@@ -2086,11 +2233,19 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		if instance.Status != "active" {
 			return errModelInstanceDisabled
 		}
-		if m.providerManager == nil || m.providerManager.FindProvider(provider.ProviderName) == nil {
+		if m.providerManager == nil || (provider.ProviderName != "SoMark" && m.providerManager.FindProvider(provider.ProviderName) == nil) {
 			return gorm.ErrRecordNotFound
 		}
 		for i := range modelsToCreate {
 			model := &modelsToCreate[i]
+			entry := requests[i]
+			if single && model.ModelType == 0 {
+				model.ModelType = int(m.catalogRepairMask(provider.ProviderName, model.ModelName, instance.Extra))
+			}
+			options := instanceModelOptions{Tools: entry.Tools, Thinking: entry.Thinking, parser: entry.parser}
+			if !options.valid(provider.ProviderName, entity.ModelType(model.ModelType).StoredNames()) {
+				return errInvalidModelChange
+			}
 			if _, err := m.providerManager.GetModelByName(provider.ProviderName, model.ModelName); err == nil {
 				return errCustomModelExists
 			}
@@ -2139,6 +2294,10 @@ func modelInfoWithTenantExtra(definition *modelModule.Model, stored *entity.Tena
 		}
 	}
 	model := *definition
+	if definition.MaxOutput != nil {
+		value := *definition.MaxOutput
+		model.MaxOutput = &value
+	}
 	model.ModelTypes = slices.Clone(definition.ModelTypes)
 	model.Dimensions = slices.Clone(definition.Dimensions)
 	model.Alias = slices.Clone(definition.Alias)
@@ -2201,21 +2360,9 @@ func (m *ModelProviderService) ListAllModels(page, size int) ([]map[string]any, 
 	models := m.providerManager.ListAllModels()
 	all := make([]map[string]any, 0, len(models))
 	for _, model := range models {
-		row := map[string]any{"name": model.Name, "model_types": model.ModelTypes, "max_tokens": model.MaxTokens}
+		row := model.CatalogSummary()
 		if len(model.Alias) > 0 {
 			row["alias"] = model.Alias
-		}
-		if model.MaxDimension != nil {
-			row["max_dimension"] = *model.MaxDimension
-		}
-		if model.Dimensions != nil {
-			row["dimensions"] = model.Dimensions
-		}
-		if model.Thinking != nil {
-			row["thinking"] = "supported"
-		}
-		if model.Tools != nil && model.Tools.Support {
-			row["tools"] = "supported"
 		}
 		all = append(all, row)
 	}

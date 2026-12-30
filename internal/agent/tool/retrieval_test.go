@@ -387,3 +387,42 @@ func TestRetrieval_RejectsInvalidControlsAndModelScopeExpansion(t *testing.T) {
 		}
 	}
 }
+
+func TestRetrievalInstancesKeepConfiguredScope(t *testing.T) {
+	prior := GetRetrievalService()
+	capture := &capturingRetrievalService{}
+	SetRetrievalService(capture)
+	t.Cleanup(func() { SetRetrievalService(prior) })
+	built, err := BuildAll([]string{"Retrieval", " SearchMyDataset ", "search_my_dateset"}, map[string]map[string]any{
+		"search_my_dateset_0": {"kb_ids": []string{"alpha"}, "top_n": 3},
+		"search_my_dateset_1": {"dataset_ids": []string{"beta"}, "top_n": 6},
+		"search_my_dateset_2": {},
+		"retrieval":           {"dataset_ids": []string{"fallback"}},
+	})
+	if err != nil || len(built) != 3 {
+		t.Fatalf("instance setup: %v", err)
+	}
+	for i, name := range []string{"search_my_dateset_0", "search_my_dateset_1", "search_my_dateset_2"} {
+		instance := built[i].(*RetrievalTool)
+		info, err := instance.Info(t.Context())
+		if err != nil || info.Name != name {
+			t.Fatalf("tool %d schema %v %v", i, info, err)
+		}
+		if i == 2 {
+			if len(instance.defaults.DatasetIDs) > 0 {
+				t.Fatal("empty config inherited a different dataset")
+			}
+			continue
+		}
+		if _, err = instance.InvokableRun(t.Context(), `{"query":"example"}`); err != nil {
+			t.Fatal(err)
+		}
+		if len(capture.req.DatasetIDs) != 1 || capture.req.DatasetIDs[0] != []string{"alpha", "beta"}[i] || capture.req.TopN != 3*(i+1) {
+			t.Fatal("wrong independent selection")
+		}
+		capture.req = RetrievalRequest{}
+		if _, err = instance.InvokableRun(t.Context(), `{"query":"example","dataset_ids":["outside"]}`); err == nil || capture.req.Query != "" {
+			t.Fatal("unexpected out-of-scope query")
+		}
+	}
+}

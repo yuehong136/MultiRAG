@@ -28,13 +28,13 @@ func TestExplicitMigrationScratchPostgres(t *testing.T) {
 		t.Skip("requires owned migration database")
 	}
 	t.Chdir("../..")
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private config unavailable")
 	}
-	cfg := server.GetConfig().Database
+	cfg := server.GetConfig().Database()
 	if cfg.Driver != "postgres" || cfg.Host != "127.0.0.1" || cfg.Port != 5432 || !regexp.MustCompile("^multirag_batch_g_[a-f0-9]{10}$").MatchString(cfg.Database) {
 		t.Fatal("expected a local disposable PostgreSQL database")
 	}

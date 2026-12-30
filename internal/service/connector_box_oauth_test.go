@@ -86,8 +86,18 @@ func TestBoxWebOAuthCodeExchangeAndSingleConsumption(t *testing.T) {
 	}
 }
 
-func TestBoxWebOAuthRejectsInvalidAndUnsafeResponses(t *testing.T) {
+func TestBoxWebOAuthRejectsUnregisteredCallback(t *testing.T) {
 	t.Setenv("BOX_WEB_OAUTH_REDIRECT_URI", "https://app.invalid/connectors/box/oauth/web/callback")
+	oauth, store := newConnectorOAuthTest(t, nil)
+	s := &ConnectorService{oauth: oauth}
+	req := &StartBoxWebOAuthRequest{ClientID: "app", ClientSecret: "test-private"}
+	if _, code, _ := s.StartBoxWebOAuth(t.Context(), "owner", req); code == common.CodeSuccess || len(store.values) != 0 {
+		t.Fatal("unregistered callback created OAuth state")
+	}
+}
+
+func TestBoxWebOAuthRejectsInvalidAndUnsafeResponses(t *testing.T) {
+	t.Setenv("BOX_WEB_OAUTH_REDIRECT_URI", "https://app.invalid/api/v1/connectors/box/oauth/web/callback")
 	ctx := t.Context()
 	req := &StartBoxWebOAuthRequest{ClientID: "app", ClientSecret: "test-private"}
 	oauth, store := newConnectorOAuthTest(t, nil)

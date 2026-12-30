@@ -15,9 +15,10 @@ from core.llm.chat import LiteLLMBase, SupportedLiteLLMProvider
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
-        ("deepseek-v4-flash", {"extra_body": {"cache": True, "thinking": {"type": "disabled"}}}),
+        ("deepseek-v4-flash", {"max_completion_tokens": 32768, "extra_body": {"cache": True, "thinking": {"type": "disabled"}}}),
         ("Qwen3-Max", {"enable_thinking": False}),
         ("qwen3.8-max-preview", {"enable_thinking": True}),
+        ("QWEN3.8-2.4T-A95B", {"enable_thinking": True}),
         ("gpt-6-sol", {"reasoning_effort": "none"}),
         ("gpt-6.2-sol", {}),
         ("gpt-6.3-astra", {}),
@@ -33,7 +34,7 @@ def test_model_controls_are_per_request(model: str, expected: dict[str, Any]) ->
     assert knowledge_compile_gen_conf(model_ref, result) == result
 
 
-@pytest.mark.parametrize(("name", "expected"), [("qwen3-32b", False), ("qwen3-max-preview", True)])
+@pytest.mark.parametrize(("name", "expected"), [("qwen3-32b", False), ("qwen3-max-preview", True), ("Qwen3.8-2.4T-A95B", True)])
 async def test_compilation_switch_reaches_real_dashscope_cleanup(name: str, expected: bool) -> None:
     calls = []
     driver = LiteLLMBase.__new__(LiteLLMBase)
@@ -62,6 +63,6 @@ async def test_task_cancel_does_not_change_the_next_chat() -> None:
     worker = structure.LLMCallPool(1).wrap(shared, priority=1)
     with pytest.raises(asyncio.CancelledError):
         await worker.async_chat("", [])
-    assert shared.async_chat.call_args.kwargs["gen_conf"] == {"extra_body": {"thinking": {"type": "disabled"}}}
+    assert shared.async_chat.call_args.kwargs["gen_conf"] == {"max_completion_tokens": 32768, "extra_body": {"thinking": {"type": "disabled"}}}
     assert await shared.async_chat("", [], gen_conf={}) == "ok"
     assert shared.async_chat.call_args.kwargs["gen_conf"] == {}

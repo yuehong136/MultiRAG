@@ -41,7 +41,7 @@ def test_self_http_responses_keep_email_without_credentials(client: TestClient, 
     monkeypatch.setattr(UserService, "query_user", classmethod(lambda *args, **kwargs: user))
     monkeypatch.setattr(UserService, "query", classmethod(lambda *args, **kwargs: [] if path.endswith("/users") else [user]))
     monkeypatch.setattr(module, "user_register", lambda *args: [user])
-    monkeypatch.setattr(module.settings, "REGISTER_ENABLED", 1)
+    monkeypatch.setattr(module.settings, "ENABLE_REGISTER", True)
     monkeypatch.setattr(module.settings, "DISABLE_PASSWORD_LOGIN", False)
     if path.endswith("/me"):
         response = client.get(path)

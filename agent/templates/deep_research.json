@@ -94,6 +94,7 @@
                                         "tools": [
                                             {
                                                 "component_name": "TavilySearch",
+                                                "id": "TavilySearch:FairToolsLive",
                                                 "name": "TavilySearch",
                                                 "params": {
                                                     "api_key": "",
@@ -168,6 +169,7 @@
                                         "tools": [
                                             {
                                                 "component_name": "TavilyExtract",
+                                                "id": "TavilyExtract:SlickYearsCough",
                                                 "name": "TavilyExtract",
                                                 "params": {
                                                     "api_key": ""
@@ -487,6 +489,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:FairToolsLive",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",
@@ -576,6 +579,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilyExtract",
+                                        "id": "TavilyExtract:SlickYearsCough",
                                         "name": "TavilyExtract",
                                         "params": {
                                             "api_key": ""
@@ -672,7 +676,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_0"
+                            "name": "Web search tools"
                         },
                         "dragging": false,
                         "id": "Tool:FairToolsLive",
@@ -828,7 +832,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_1"
+                            "name": "Page extraction"
                         },
                         "id": "Tool:SlickYearsCough",
                         "measured": {

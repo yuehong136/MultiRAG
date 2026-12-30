@@ -1,14 +1,15 @@
 package dao
 
 import (
-	"multirag/internal/server"
 	"net/url"
 	"strings"
 	"testing"
+
+	serverconfig "multirag/internal/server/config"
 )
 
 func TestPostgresDSNPoolSchemaAndEscaping(t *testing.T) {
-	cfg := server.DatabaseConfig{Host: "127.0.0.1", Port: 5432, Username: "task-user", Password: "a @'$\\", Database: "scratch"}
+	cfg := serverconfig.DatabaseConfig{Host: "127.0.0.1", Port: 5432, Username: "task-user", Password: "a @'$\\", Database: "scratch"}
 	dsn, err := PostgresDSN(cfg)
 	if err != nil {
 		t.Fatal(err)

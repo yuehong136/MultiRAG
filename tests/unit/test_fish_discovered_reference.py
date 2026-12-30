@@ -1,14 +1,13 @@
 """Discovered Fish voice identities must reach the actual TTS request."""
 
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any
 
 import httpx
 import ormsgpack
 import pytest
 
+from common import model_http
 from core.llm.tts import FishAudioTTS
 
 VOICE_ID = "0123456789abcdef01234567"
@@ -26,35 +25,29 @@ OTHER_VOICE_ID = "fedcba9876543210fedcba98"
     ],
 )
 def test_discovered_voice_drives_msgpack_reference(key: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    requests: list[dict[str, Any]] = []
-    closed: list[bool] = []
+    requests: list[httpx.Request] = []
+    clients: list[httpx.Client] = []
 
-    class Client:
+    class Client(httpx.Client):
         def __enter__(self) -> "Client":
-            return self
+            clients.append(self)
+            return super().__enter__()
 
-        def __exit__(self, *args: Any) -> None:
-            closed.append(True)
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=b"voice-audio")
 
-        @contextmanager
-        def stream(self, **kwargs: Any) -> Iterator[httpx.Response]:
-            requests.append(kwargs)
-            response = httpx.Response(200, content=b"voice-audio")
-            try:
-                yield response
-            finally:
-                response.close()
-
+    monkeypatch.setattr(model_http.ModelTransport, "handle_request", httpx.MockTransport(send).handle_request)
     monkeypatch.setattr(httpx, "Client", Client)
     monkeypatch.setattr("core.llm.tts.num_tokens_from_string", lambda _text: 0)
     model = FishAudioTTS(key, VOICE_ID)
     assert list(model.tts("hello")) == [b"voice-audio", 0]
-    assert len(requests) == 1
-    request = requests[0]
-    assert request["url"] == "https://api.fish.audio/v1/tts"
-    assert request["headers"] == {"api-key": "fixture-token", "content-type": "application/msgpack"}
-    assert ormsgpack.unpackb(request["content"])["reference_id"] == VOICE_ID
-    assert closed == [True]
+    [request] = requests
+    assert request.method == "POST" and str(request.url) == "https://api.fish.audio/v1/tts"
+    assert request.headers["api-key"] == "fixture-token" and request.headers["content-type"] == "application/msgpack"
+    assert "authorization" not in request.headers
+    assert ormsgpack.unpackb(request.content)["reference_id"] == VOICE_ID
+    assert len(clients) == 1 and clients[0].is_closed
 
 
 def test_legacy_name_preserves_explicit_reference() -> None:

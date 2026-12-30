@@ -35,6 +35,22 @@ def _browse(page: Page, view: WebAcceptance, env: Data) -> None:
     assert {link.get_attribute("href") for link in links.all()} == {f"/knowledge/{env['dataset']}/documents/{doc}/chunks" for doc in env["docs"][:2]}
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     view._screenshot(page, "outline", "dark", (390, 844), status="Expanded hierarchy and duplicate file names with distinct source links")
+    requests: list[str] = []
+    page.on("request", lambda req: requests.append(req.url) if "/navigation" in urlsplit(req.url).path else None)
+    search = page.get_by_role("searchbox", name="搜索文档、摘要或章节", exact=True)
+    search.fill("  PEAR  ")
+    search.press("Enter")
+    expect(page.locator("mark").filter(has_text="Pear")).to_be_visible()
+    expect(links).to_have_count(1)
+    assert links.get_attribute("href") == f"/knowledge/{env['dataset']}/documents/{env['docs'][1]}/chunks"
+    expect(page.get_by_role("button", name="Orchard", exact=True)).to_have_attribute("aria-expanded", "true")
+    assert [parse_qs(urlsplit(url).query) for url in requests] == [{"keywords": ["PEAR"]}]
+    view._screenshot(page, "outline-search", "dark", (390, 844), status="One matching document, both ancestors and the matching phrase")
+    search.fill("unmatched-query")
+    search.press("Enter")
+    expect(page.get_by_text("未找到匹配内容，请更换关键词。", exact=True)).to_be_visible()
+    search.press("Escape")
+    expect(page.get_by_role("button", name="Orchard and ocean", exact=True)).to_have_attribute("aria-expanded", "false")
     page.get_by_role("button", name="清空目录树", exact=True).click()
     expect(page.get_by_role("alertdialog")).to_contain_text("源文档")
     page.keyboard.press("Escape")
@@ -115,7 +131,7 @@ def _save_templates(page: Page, view: WebAcceptance, env: Data) -> None:
     expect(names.nth(1)).to_have_value(tree + " 2")
     names.nth(1).scroll_into_view_if_needed()
     view._screenshot(page, "template-name", "light", (1400, 960), status="Second template gets a distinct title without changing the first")
-    endpoint = "/compilation_template_groups"
+    endpoint = "/compilation-template-groups"
     with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith(endpoint)) as created:
         submit.click()
     assert created.value.status == 200 and created.value.json()["code"] == 0

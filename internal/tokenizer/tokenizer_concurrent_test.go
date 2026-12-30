@@ -34,7 +34,7 @@ import (
 
 func init() {
 	// Initialize logger for tests
-	if err := common.Init("info", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("info", common.FileOutput{}, ""); err != nil {
 		panic(err)
 	}
 }
@@ -45,6 +45,26 @@ func testDictionaryPath() string {
 		return path
 	}
 	return filepath.Join(utility.GetProjectRoot(), "resource")
+}
+
+func TestSetEngineTypeConcurrent(t *testing.T) {
+	t.Cleanup(saveEngineType())
+	SetEngineType("")
+	var wg sync.WaitGroup
+	for _, mode := range []string{"", "infinity", "milvus", "elasticsearch"} {
+		wg.Go(func() {
+			for range 1200 {
+				SetEngineType(mode)
+				switch EngineType() {
+				case "", "infinity", "milvus", "elasticsearch":
+				default:
+					t.Error("read a partial engine type")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestCloseDuringShrink(t *testing.T) {
@@ -206,7 +226,7 @@ func TestConcurrentTokenize(t *testing.T) {
 func TestConcurrentTokenizeLanguageIsolation(t *testing.T) {
 	restore := saveEngineType()
 	defer restore()
-	RegisterEngineType(func() string { return "" })
+	SetEngineType("")
 
 	cfg := &PoolConfig{
 		DictPath:       testDictionaryPath(),

@@ -1,9 +1,4 @@
-// Package wiki implements the "wiki" variant of KnowledgeCompiler: a
-// document artifact pipeline MAP -> REDUCE -> PLAN -> REFINE that produces a
-// wiki-style page (and supporting section products) with in-memory state only.
-// The stage semantics are aligned with the Python wiki.py design, but the Go
-// port keeps all intermediate artifacts in memory instead of persisting them to
-// ES between stages.
+// Package wiki compiles evidence-backed articles and their searchable sections.
 package wiki
 
 import (
@@ -14,8 +9,11 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/ingestion/component/knowledge_compiler/structure"
@@ -35,6 +33,9 @@ type wikiPipeline struct {
 	reduced     wikiExtract
 	plan        wikiPlan
 	pages       []wikiPageResult
+	topics      map[string][]string
+	titles      map[string]string
+	owners      map[string]Source
 }
 
 type wikiExtract struct {
@@ -90,16 +91,18 @@ type wikiPlanSection struct {
 }
 
 type wikiPlanPage struct {
-	Action      string            `json:"action"`
-	Slug        string            `json:"slug"`
-	Title       string            `json:"title"`
-	PageType    string            `json:"page_type"`
-	Topic       string            `json:"topic"`
-	EntityNames []string          `json:"entity_names"`
-	RelatedKB   []string          `json:"related_kb_pages"`
-	Priority    int               `json:"priority"`
-	Lead        string            `json:"lead"`
-	Sections    []wikiPlanSection `json:"sections"`
+	SourceChunkIDs []string
+	Facts          []wikiEvidenceItem
+	Action         string            `json:"action"`
+	Slug           string            `json:"slug"`
+	Title          string            `json:"title"`
+	PageType       string            `json:"page_type"`
+	Topic          string            `json:"topic"`
+	EntityNames    []string          `json:"entity_names"`
+	RelatedKB      []string          `json:"related_kb_pages"`
+	Priority       int               `json:"priority"`
+	Lead           string            `json:"lead"`
+	Sections       []wikiPlanSection `json:"sections"`
 }
 
 const (
@@ -111,51 +114,18 @@ const (
 
 // Run executes the wiki variant.
 func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {
-	docID := inputs.DocID
-	llmID := firstNonEmpty(inputs.LLMID, param.LLMID)
-	if docID == "" {
-		docID = "unknown"
-	}
-	p := &wikiPipeline{
-		ctx:       ctx,
-		deps:      deps,
-		param:     param,
-		inputs:    inputs,
-		docID:     docID,
-		tenantID:  deps.TenantID,
-		datasetID: deps.DatasetID,
-		llmID:     llmID,
+	p := (Source{Deps: deps, Param: param, Inputs: inputs}).pipeline(ctx)
+	if p.docID == "" {
+		p.docID = "unknown"
 	}
 	if err := p.run(); err != nil {
 		return common.Outputs{}, err
 	}
 
 	products := buildWikiPageProducts(p.tenantID, p.docID, p.pages)
-	for i := range products {
-		if products[i].Meta == nil {
-			products[i].Meta = map[string]any{}
-		}
+	if err := embedProducts(ctx, deps, products); err != nil {
+		return common.Outputs{}, err
 	}
-	if len(products) > 0 {
-		if deps.Chat == nil {
-			return common.Outputs{}, fmt.Errorf("wiki: chat model required for page generation")
-		}
-		if deps.Embed == nil {
-			return common.Outputs{}, fmt.Errorf("wiki: embedder required (page + sections must carry vectors)")
-		}
-		texts := make([]string, len(products))
-		for i, p := range products {
-			texts[i] = p.Content
-		}
-		vectors, err := common.Encode(ctx, deps.Embed, texts)
-		if err != nil {
-			return common.Outputs{}, err
-		}
-		for i := range products {
-			products[i].Vector = vectors[i]
-		}
-	}
-
 	store := common.NewMemStore()
 	decider := structure.CosineDecider{Threshold: param.SimilarityThreshold}
 	stats := structure.MergeStats{}
@@ -179,26 +149,22 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		stats.DuplicatesDropped += dropped
 	}
 
-	sink := common.NewProductSink(ctx, param.Guardrails, inputs.Sink)
-	for _, p := range prod {
-		if err := sink.Add(p); err != nil {
-			return common.Outputs{}, err
-		}
-	}
+	// Buffer every product in one slice; the component merges them into the
+	// upstream chunk stream (matching Python, which appends compiled units onto
+	// the chunk list).
 	out := common.Outputs{
-		Products:          sink.Products(),
-		VectorBytes:       sink.Bytes(),
-		Items:             sink.TotalItems(),
-		Flushed:           sink.Flushed(),
+		Products:          prod,
 		DuplicatesDropped: stats.DuplicatesDropped,
-	}
-	if err := out.EnforceGuardrails(param.Guardrails, inputs.Sink, ctx); err != nil {
-		return common.Outputs{}, err
 	}
 	return out, nil
 }
 
 func (p *wikiPipeline) run() error {
+	cfg, _ := p.inputs.VariantSpecific["parser_config"].(map[string]any)
+	mode, err := common.TemplateMode(cfg)
+	if err != nil {
+		return err
+	}
 	if len(p.inputs.Chunks) == 0 {
 		return nil
 	}
@@ -206,7 +172,14 @@ func (p *wikiPipeline) run() error {
 		return err
 	}
 	p.reduced = reduceExtracts(p.mapExtracts)
-	plan, err := p.runPlan()
+	plan, err := p.articles(mode, &compileState{}, newState(p.tenantID, p.datasetID, mode))
+	if err != nil {
+		return err
+	}
+	if len(plan.Pages) == 0 {
+		return nil
+	}
+	plan, err = p.reconcilePlan(plan)
 	if err != nil {
 		return err
 	}
@@ -229,6 +202,9 @@ func (p *wikiPipeline) runMap() error {
 		if err != nil {
 			return err
 		}
+		for _, c := range batch {
+			p.topics[c.ID] = extract.Topics
+		}
 		p.mapExtracts = append(p.mapExtracts, extract)
 	}
 	return nil
@@ -245,31 +221,24 @@ func (p *wikiPipeline) mapBatch(batch []common.Chunk) (wikiExtract, error) {
 	if err != nil {
 		return wikiExtract{}, err
 	}
+	valid := false
+	for _, name := range []string{"entities", "concepts", "claims", "relations", "topics"} {
+		if value, ok := raw[name]; ok {
+			if _, array := value.([]any); !array {
+				return wikiExtract{}, fmt.Errorf("wiki: invalid extraction for %s", name)
+			}
+			valid = true
+		}
+	}
+	if !valid {
+		return wikiExtract{}, fmt.Errorf("wiki: invalid MAP response")
+	}
 	return parseWikiExtract(raw, ids), nil
 }
 
-func (p *wikiPipeline) runPlan() (wikiPlan, error) {
-	batches := packWikiPlanBatches(p.reduced, wikiPlanTokenBudget)
-	if len(batches) == 0 {
-		batches = []wikiExtract{p.reduced}
-	}
-	plans := make([]wikiPlan, 0, len(batches))
-	for i, batch := range batches {
-		plan, err := p.runPlanBatch(batch, i+1, len(batches))
-		if err != nil {
-			return wikiPlan{}, err
-		}
-		plans = append(plans, plan)
-	}
-	if len(plans) == 1 {
-		plan := normalizeWikiPlan(plans[0], p.docID, p.reduced)
-		return p.reconcilePlan(plan)
-	}
-	plan, err := p.mergePlanCandidates(plans)
-	if err != nil {
-		return wikiPlan{}, err
-	}
-	return p.reconcilePlan(plan)
+func (p *wikiPipeline) wikiRefineSystemPrompt() string {
+	cfg, _ := p.inputs.VariantSpecific["parser_config"].(map[string]any)
+	return buildWikiRefineWriterSystem(common.Localize(cfg["example"], p.param.Language), common.Localize(cfg["instruction"], p.param.Language))
 }
 
 func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
@@ -286,6 +255,9 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 		allPlanSlugs = append(allPlanSlugs, page.Slug)
 		pageTitles[page.Slug] = page.Title
 	}
+	if p.titles != nil {
+		pageTitles = p.titles
+	}
 	entityLookup := buildWikiEntityLookup(p.reduced.Entities)
 	conceptLookup := buildWikiConceptLookup(p.reduced.Concepts)
 	results := make([]wikiPageResult, 0, len(pages))
@@ -295,6 +267,10 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 		}
 		evidence := assembleWikiPageEvidence(planItem, p.reduced.Claims, entityLookup, conceptLookup)
 		sourceChunkIDs := collectWikiEvidenceChunkIDs(evidence)
+		if len(planItem.SourceChunkIDs) > 0 {
+			evidence = planItem.Facts
+			sourceChunkIDs = planItem.SourceChunkIDs
+		}
 		sourceContext := buildSourceContext(p.inputs.Chunks, sourceChunkIDs)
 		if strings.TrimSpace(sourceContext) == "" {
 			sourceContext = buildSourceContext(p.inputs.Chunks, p.reduced.sourceChunkIDs())
@@ -303,6 +279,12 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 		for _, slug := range allPlanSlugs {
 			if slug != planItem.Slug {
 				available = append(available, "- [["+slug+"]]")
+			}
+		}
+		if p.titles != nil {
+			available = nil
+			for _, key := range planItem.RelatedKB {
+				available = append(available, "- [["+key+"]]")
 			}
 		}
 		if len(available) == 0 {
@@ -337,7 +319,7 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 		})
 		resp, err := common.Generate(p.ctx, p.deps.Chat, common.ChatRequest{
 			LLMID:        p.llmID,
-			SystemPrompt: buildWikiRefineWriterSystem(""),
+			SystemPrompt: p.wikiRefineSystemPrompt(),
 			UserPrompt:   user,
 		})
 		if err != nil {
@@ -347,8 +329,9 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 			return nil, fmt.Errorf("knowledge_compiler: wiki refine returned no response")
 		}
 		contentRaw := strings.TrimSpace(firstNonEmpty(resp.Content))
-		if contentRaw == "" {
-			contentRaw = "# " + firstNonEmpty(planItem.Title, planItem.Slug) + "\n\n(Page generation produced no content.)"
+		upper := strings.ToUpper(contentRaw)
+		if upper == "" || strings.HasPrefix(upper, "**ERROR**") || strings.HasPrefix(upper, "[ERROR]") || strings.HasPrefix(upper, "ERROR:") {
+			return nil, fmt.Errorf("wiki: empty content or model error")
 		}
 		if strings.TrimSpace(existingRaw) != "" {
 			contentRaw, err = p.mergeWikiPageContent(existingRaw, contentRaw, planItem.Slug)
@@ -357,6 +340,19 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 			}
 		}
 		contentRendered, outlinks := transformWikiLinks(contentRaw, firstNonEmpty(p.datasetID, p.docID), pageTitles)
+		if p.titles != nil {
+			contentRendered, outlinks = renderLinks(contentRaw, p.datasetID, pageTitles)
+			var related []string
+			for _, target := range planItem.RelatedKB {
+				if !slices.Contains(outlinks, target) && pageTitles[target] != "" {
+					related = append(related, "- [["+target+"]]")
+				}
+			}
+			if len(related) > 0 {
+				contentRaw += "\n\n## See also\n\n" + strings.Join(related, "\n")
+				contentRendered, outlinks = renderLinks(contentRaw, p.datasetID, pageTitles)
+			}
+		}
 		sourceDocIDs := collectWikiSourceDocIDs(p.inputs.Chunks, sourceChunkIDs, p.docID)
 		summary := firstParagraph(contentRendered)
 		if summary == "" {
@@ -401,23 +397,22 @@ func (p *wikiPipeline) runPlanBatch(batch wikiExtract, batchIndex, batchTotal in
 	if err != nil {
 		return wikiPlan{}, err
 	}
-	return parseWikiPlan(raw, p.docID, batch), nil
-}
-
-func (p *wikiPipeline) mergePlanCandidates(plans []wikiPlan) (wikiPlan, error) {
-	user := renderWikiTemplate(wikiPlanMergeUserTemplate, map[string]string{
-		"doc_id":     p.docID,
-		"candidates": mustPrettyJSON(plans),
-	})
-	raw, err := common.GenJSON(p.ctx, p.deps.Chat, common.ChatRequest{
-		LLMID:        p.llmID,
-		SystemPrompt: wikiPlanSystem,
-		UserPrompt:   user,
-	})
-	if err != nil {
-		return wikiPlan{}, err
+	pages := parseWikiPlanPages(raw["pages"])
+	entries, ok := raw["pages"].([]any)
+	if !ok || len(pages) == 0 || len(entries) != len(pages) {
+		return wikiPlan{}, fmt.Errorf("wiki: invalid topic plan")
 	}
-	return normalizeWikiPlan(parseWikiPlan(raw, p.docID, p.reduced), p.docID, p.reduced), nil
+	for i, page := range pages {
+		if page.Title == "" {
+			return wikiPlan{}, fmt.Errorf("wiki: invalid topic title")
+		}
+		if values, ok := entries[i].(map[string]any)["entity_names"]; ok {
+			if _, valid := values.([]any); !valid {
+				return wikiPlan{}, fmt.Errorf("wiki: invalid topic membership")
+			}
+		}
+	}
+	return wikiPlan{Pages: pages}, nil
 }
 
 func (p *wikiPipeline) reconcilePlan(plan wikiPlan) (wikiPlan, error) {
@@ -734,7 +729,8 @@ func reduceExtracts(extracts []wikiExtract) wikiExtract {
 	}
 	entities := map[entityKey]*wikiEntity{}
 	concepts := map[conceptKey]*wikiConcept{}
-	seenRelations := map[string]bool{}
+	seenRelations := map[string]int{}
+	seenClaims := map[string]int{}
 	seenTopics := map[string]bool{}
 
 	for _, ex := range extracts {
@@ -771,16 +767,25 @@ func reduceExtracts(extracts []wikiExtract) wikiExtract {
 			concepts[key] = &item
 		}
 		for _, c := range ex.Claims {
+			key := normKey(c.Subject) + "\x00" + normKey(c.Statement)
+			if pos, found := seenClaims[key]; found {
+				saved := &out.Claims[pos]
+				saved.SourceChunkIDs = mergeStrings(saved.SourceChunkIDs, c.SourceChunkIDs)
+				continue
+			}
+			seenClaims[key] = len(out.Claims)
 			c.SourceChunkIDs = uniqueStrings(c.SourceChunkIDs)
 			out.Claims = append(out.Claims, c)
 		}
 		for _, r := range ex.Relations {
 			key := normKey(r.From) + "\x00" + normKey(r.Type) + "\x00" + normKey(r.To)
-			if seenRelations[key] {
+			if pos, found := seenRelations[key]; found {
+				saved := &out.Relations[pos]
+				saved.SourceChunkIDs = mergeStrings(saved.SourceChunkIDs, r.SourceChunkIDs)
 				continue
 			}
 			r.SourceChunkIDs = uniqueStrings(r.SourceChunkIDs)
-			seenRelations[key] = true
+			seenRelations[key] = len(out.Relations)
 			out.Relations = append(out.Relations, r)
 		}
 		for _, t := range ex.Topics {
@@ -811,6 +816,7 @@ func reduceExtracts(extracts []wikiExtract) wikiExtract {
 	for _, k := range keys {
 		out.Entities = append(out.Entities, *entities[k])
 	}
+	out.Entities = canonicalEntities(out.Entities)
 	out.Concepts = make([]wikiConcept, 0, len(concepts))
 	ckeys := make([]conceptKey, 0, len(concepts))
 	for k := range concepts {
@@ -855,68 +861,6 @@ func parseWikiExtract(raw map[string]any, ids []string) wikiExtract {
 	return out
 }
 
-func parseWikiPlan(raw map[string]any, docID string, reduced wikiExtract) wikiPlan {
-	plan := wikiPlan{
-		Title:    firstString(raw["title"]),
-		Slug:     firstString(raw["slug"]),
-		Lead:     firstString(raw["lead"]),
-		Sections: parseWikiPlanSections(raw["sections"]),
-		PageType: firstString(raw["page_type"]),
-		Topic:    firstString(raw["topic"]),
-		Entities: parseWikiStrings(raw["entity_names"]),
-		Related:  parseWikiStrings(raw["related_kb_pages"]),
-		Pages:    parseWikiPlanPages(raw["pages"]),
-	}
-	if len(plan.Pages) > 0 {
-		first := plan.Pages[0]
-		if plan.Title == "" {
-			plan.Title = first.Title
-		}
-		if plan.Slug == "" {
-			plan.Slug = first.Slug
-		}
-		if plan.Lead == "" {
-			plan.Lead = first.Lead
-		}
-		if plan.PageType == "" {
-			plan.PageType = first.PageType
-		}
-		if plan.Topic == "" {
-			plan.Topic = first.Topic
-		}
-		if len(plan.Entities) == 0 {
-			plan.Entities = first.EntityNames
-		}
-		if len(plan.Related) == 0 {
-			plan.Related = first.RelatedKB
-		}
-		if len(plan.Sections) == 0 {
-			plan.Sections = first.Sections
-		}
-	}
-	if plan.Title == "" {
-		if len(reduced.Topics) > 0 {
-			plan.Title = reduced.Topics[0]
-		} else if len(reduced.Entities) > 0 {
-			plan.Title = reduced.Entities[0].Name
-		} else if len(reduced.Concepts) > 0 {
-			plan.Title = reduced.Concepts[0].Term
-		} else {
-			plan.Title = docID
-		}
-	}
-	if plan.Slug == "" {
-		plan.Slug = slugify(plan.Title)
-	}
-	if plan.Lead == "" {
-		plan.Lead = plan.Title
-	}
-	if len(plan.Sections) == 0 {
-		plan.Sections = []wikiPlanSection{{Heading: "Overview", Points: []string{plan.Lead}}}
-	}
-	return plan
-}
-
 func normalizeWikiPlan(plan wikiPlan, docID string, reduced wikiExtract) wikiPlan {
 	plan.Pages = normalizeWikiPlanPages(plan.Pages, reduced)
 	if plan.Title == "" {
@@ -942,10 +886,10 @@ func normalizeWikiPlanPages(pages []wikiPlanPage, reduced wikiExtract) []wikiPla
 		if page.Slug == "" {
 			continue
 		}
-		if _, ok := existing[page.Slug]; ok {
+		if _, ok := existing[page.key()]; ok {
 			continue
 		}
-		existing[page.Slug] = page
+		existing[page.key()] = page
 		out = append(out, page)
 	}
 	fallback := buildWikiFallbackPages(reduced)
@@ -954,7 +898,7 @@ func normalizeWikiPlanPages(pages []wikiPlanPage, reduced wikiExtract) []wikiPla
 			if page.Slug == "" {
 				continue
 			}
-			existing[page.Slug] = page
+			existing[page.key()] = page
 			out = append(out, page)
 		}
 	}
@@ -1680,6 +1624,22 @@ func transformWikiLinks(content, kbID string, pageTitles map[string]string) (str
 	return out, outlinks
 }
 
+// Keep external links, but never publish internal links to missing pages.
+func renderLinks(raw, dataset string, titles map[string]string) (string, []string) {
+	body, out := transformWikiLinks(raw, dataset, titles)
+	prefix := "artifact/" + dataset + "/"
+	body = wikiArtifactMarkdownLink.ReplaceAllStringFunc(body, func(link string) string {
+		parts := wikiArtifactMarkdownLink.FindStringSubmatch(link)
+		if len(parts) == 3 && strings.HasPrefix(parts[2], "artifact/") {
+			if !strings.HasPrefix(parts[2], prefix) || titles[strings.TrimPrefix(parts[2], prefix)] == "" {
+				return parts[1]
+			}
+		}
+		return link
+	})
+	return body, slices.DeleteFunc(out, func(k string) bool { return titles[k] == "" })
+}
+
 func lastPathSlug(slug string) string {
 	slug = strings.TrimSpace(slug)
 	if idx := strings.LastIndex(slug, "/"); idx >= 0 && idx < len(slug)-1 {
@@ -1800,7 +1760,7 @@ func normalizedOverlapCount(needle map[string]struct{}, haystack []string) int {
 }
 
 func normKey(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
+	return strings.ToLower(strings.Join(strings.Fields(norm.NFKC.String(s)), " "))
 }
 
 func firstString(v any) string {

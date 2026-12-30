@@ -6,7 +6,10 @@ import (
 	"time"
 
 	"multirag/internal/common"
+	serverconfig "multirag/internal/server/config"
 )
+
+const heartbeatTimeout = 5 * serverconfig.DefaultHeartbeatInterval
 
 func TestHeartbeatServiceStatusBoundary(t *testing.T) {
 	now := time.Now()
@@ -23,7 +26,7 @@ func TestHeartbeatServiceStatusBoundary(t *testing.T) {
 		{"after deadline", now.Add(-heartbeatTimeout - time.Nanosecond), "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := heartbeatServiceStatus(tc.last, now); got != tc.want {
+			if got := heartbeatServiceStatus(tc.last, now, serverconfig.DefaultHeartbeatInterval); got != tc.want {
 				t.Fatalf("status=%s, want %s", got, tc.want)
 			}
 		})
@@ -51,27 +54,24 @@ func TestHeartbeatReceiptTimeAndRecovery(t *testing.T) {
 		status.Timestamp = time.Time{}
 		store.ListInfos()[0].ServerName = "changed"
 		store.ListInfosByType(common.ServerTypeWorker)[0].Host = "changed"
-		assertHeartbeatList(t, svc, "alive")
+		assertHeartbeatList(t, "alive")
 
 		store.mu.Lock()
 		store.servers["worker"].Timestamp = time.Now().Add(-heartbeatTimeout)
 		store.mu.Unlock()
-		assertHeartbeatList(t, svc, "timeout")
+		assertHeartbeatList(t, "timeout")
 		// The timed-out entry stays visible and a new heartbeat revives it.
 		svc.HandleHeartbeat(&common.BaseMessage{ServerName: "worker", ServerType: common.ServerTypeWorker, Host: "localhost", Port: 99})
-		assertHeartbeatList(t, svc, "alive")
+		assertHeartbeatList(t, "alive")
 	}
 }
 
-func assertHeartbeatList(t *testing.T, svc *Service, want string) {
+func assertHeartbeatList(t *testing.T, want string) {
 	t.Helper()
-	services, err := svc.ListServices(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	services := heartbeatServices(time.Now(), serverconfig.DefaultHeartbeatInterval)
 	for _, item := range services {
-		if item["name"] == "worker" {
-			if item["status"] != want || item["host"] != "localhost" || item["port"] != 99 || item["service_type"] != common.ServerTypeWorker {
+		if item.Name == "worker" {
+			if item.Status != want || item.Host != "localhost" || item.Port != 99 || item.Type != string(common.ServerTypeWorker) {
 				t.Fatalf("unexpected heartbeat service: %v", item)
 			}
 			return
@@ -94,7 +94,7 @@ func TestHeartbeatConcurrentReportsAndReads(t *testing.T) {
 				store.GetServerInfo("worker")
 				store.ListInfos()
 				store.ListInfosByType(common.ServerTypeWorker)
-				svc.ListServices(t.Context())
+				heartbeatServices(time.Now(), serverconfig.DefaultHeartbeatInterval)
 			}
 		})
 	}
@@ -117,48 +117,15 @@ func TestSyncerHeartbeatIsDistinctFromIngestion(t *testing.T) {
 	}
 }
 
-func TestVisibleServiceIDsAndQueueTypes(t *testing.T) {
-	configs := []map[string]any{
-		{"service_type": "multirag_server", "id": 0},
-		{"service_type": "message_queue", "name": "nats", "id": 1, "password": "private"},
-		{"service_type": "task_executor", "id": 2},
-		{"service_type": "message_queue", "name": "other", "id": 3},
-	}
-	visible := visibleServiceConfigs(configs)
-	if len(visible) != 2 || visible[0]["id"] != 0 || visible[1]["id"] != 1 || configs[1]["id"] != 1 || publicServiceConfig(visible[0])["password"] != nil {
-		t.Fatal(visible)
-	}
-	for _, row := range visible {
-		detail, err := (&Service{}).GetServiceDetails(t.Context(), row)
-		if row["name"] == "nats" && detail["message"] != "Message queue engine not initialized" {
-			t.Fatalf("missing queue diagnostic: %v", detail)
-		}
-		if err != nil || detail["status"] != "unknown" || detail["service_name"] != row["name"] {
-			t.Fatal(detail, err)
+func TestHeartbeatUsesConfiguredWindow(t *testing.T) {
+	now := time.Now()
+	for _, interval := range []time.Duration{time.Millisecond, time.Second, 2 * time.Minute} {
+		age := 5 * interval
+		if heartbeatServiceStatus(now.Add(-age+time.Nanosecond), now, interval) != "alive" || heartbeatServiceStatus(now.Add(-age), now, interval) != "timeout" {
+			t.Fatal("unexpected heartbeat deadline", interval)
 		}
 	}
-}
-
-func TestCacheIsSeparateFromQueueAndWorkerHeartbeats(t *testing.T) {
-	raw := []map[string]any{
-		{"service_type": "cache", "name": "redis", "extra": map[string]any{"database": 2, "password": "private"}},
-		{"service_type": "ingestor", "name": "ingestor"},
-		{"service_type": "message_queue", "name": "nats"},
-	}
-	rows := visibleServiceConfigs(raw)
-	if len(rows) != 2 || rows[0]["name"] != "redis" || rows[1]["name"] != "nats" {
-		t.Fatal("static inventory must not duplicate worker heartbeats")
-	}
-	if extra := publicServiceConfig(rows[0])["extra"].(map[string]any); len(extra) != 1 || extra["database"] != 2 {
-		t.Fatal("cache exposed private configuration")
-	}
-	service := &Service{}
-	result, err := service.GetServiceDetails(t.Context(), rows[0])
-	if err != nil || result["service_name"] != "redis" || result["status"] != "timeout" || result["error"] != "Redis client not initialized" {
-		t.Errorf("missing Redis diagnostic: %v %v", result, err)
-	}
-	legacy, err := service.GetServiceDetails(t.Context(), map[string]any{"service_type": "message_queue", "name": "redis"})
-	if err != nil || legacy["status"] != "unknown" {
-		t.Fatalf("old Redis queue probe still active: %v %v", legacy, err)
+	if heartbeatServiceStatus(now.Add(-time.Hour), now, time.Duration(1<<63-1)) != "alive" {
+		t.Fatal("heartbeat deadline overflow")
 	}
 }

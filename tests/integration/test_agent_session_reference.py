@@ -72,7 +72,7 @@ def test_continuation_preserves_reference_slots(release_api: dict[str, Any], mon
         assert answer["retcode"] == 0 and calls == ["Message:answer"]
         assert saved.reference == [packages["legacy"] if shape == "legacy" else first, second if shape == "map" else {}, current]
     path = f"{url}/{agent}/sessions"
-    for result in [env["client"].get(path + "/" + session, timeout=30).json()["data"], env["client"].get(path, timeout=30).json()["data"]["sessions"][0]]:
+    for result in [env["client"].get(path + "/" + session, timeout=30).json()["data"], env["client"].get(path, timeout=30).json()["data"][0]]:
         turns = result["messages"]
         assert "reference" not in turns[0] and "reference" not in turns[2]
         assert [(item["id"], item["citation_id"]) for item in turns[3]["reference"]] == [("first", "9")]
@@ -90,10 +90,16 @@ def test_history_filters_source_before_count_and_pagination(release_api: dict[st
         db.add(API4Conversation(id=other, dialog_id=agent, user_id=owner, exp_user_id=owner, name="A different source", source="dialog", message=[], reference=[{"chunks": ["hidden"]}]))
         db.commit()
     path = f"{env['base']}/api/v1/agents/{agent}/sessions"
-    for params in [{"orderby": "name", "desc": False, "page_size": 1}, {"exp_user_id": owner}]:
+    for params in [{"orderby": "name", "desc": False, "page_size": 1}, {"user_id": owner}, {"id": session}, {"keywords": session.upper()}, {"keywords": "CuRrEnT"}]:
         body = env["client"].get(path, params=params, timeout=30).json()
-        assert body["retcode"] == 0 and body["data"]["total"] == 1
-        assert [row["id"] for row in body["data"]["sessions"]] == [session]
+        assert set(body) == {"code", "message", "data", "total"} and body["code"] == 0 and body["total"] == 1
+        assert [row["id"] for row in body["data"]] == [session]
+    for params in [{"id": other}, {"keywords": "different source"}, {"keywords": "[ID:7]"}]:
+        empty = env["client"].get(path, params=params, timeout=30).json()
+        assert empty["code"] == 0 and empty["total"] == 0 and empty["data"] == []
+    for params in [{"exp_user_id": owner}, {"orderby": "source"}, {"keywords": ["a", "b"]}, {"from_date": "not-a-date"}, {"from_date": "2026-05-16", "to_date": "2026-05-15"}]:
+        denied_filter = env["client"].get(path, params=params, timeout=30).json()
+        assert denied_filter["retcode"] != 0 and not denied_filter.get("data")
     assert env["client"].get(path + "/" + other, timeout=30).json()["retcode"] != 0
     for endpoint in (path, path + "/" + session):
         denied = env["client"].get(endpoint, headers={"Authorization": "Bearer " + env["foreign_jwt"]}, timeout=30)

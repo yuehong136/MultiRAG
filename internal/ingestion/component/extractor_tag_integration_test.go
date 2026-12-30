@@ -24,7 +24,8 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine/redis"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
@@ -52,7 +53,7 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := redis.Init(&server.RedisConfig{Host: redisIP, Port: redisPort, DB: 6}); err != nil {
+	if err := redis.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: redisIP, Port: redisPort, DB: 6}); err != nil {
 		t.Fatal("Redis init failed")
 	}
 	t.Cleanup(func() {
@@ -81,7 +82,7 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if err := db.AutoMigrate(&entity.Document{}, &entity.File{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.NewMinioStorage(&server.MinioConfig{Host: minioHost, User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
+	store, err := storage.NewMinioStorage(serverconfig.MinioConfig{Host: minioHost, User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
 	if err != nil {
 		t.Fatal("MinIO init failed")
 	}
@@ -99,24 +100,26 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	}
 	modelKey := fmt.Sprintf("%x", nonce)
 	journal.Event("reserve-tag-storage", map[string]any{"bucket": bucket, "key": "examples.csv"})
-	if store.BucketExists(bucket) {
+	if store.BucketExists(t.Context(), bucket) {
 		t.Fatal("bucket collision")
 	}
 	content := []byte("\"RAGFlow, the guide\",\"RAG,ops.example\"")
 	seedTagSource(t, db, bucket, content)
 	t.Cleanup(func() {
-		if err := store.Remove(bucket, "examples.csv"); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		if err := store.Remove(cleanup, bucket, "examples.csv"); err != nil {
 			t.Error(err)
 		}
-		if err := store.RemoveBucket(bucket); err != nil {
+		if err := store.RemoveBucket(cleanup, bucket); err != nil {
 			t.Error(err)
 		}
-		if store.BucketExists(bucket) {
+		if store.BucketExists(cleanup, bucket) {
 			t.Error("bucket survived cleanup")
 		}
 		journal.Event("tag-bucket-absent", map[string]any{"bucket": bucket})
 	})
-	if err := store.Put(bucket, "examples.csv", content); err != nil {
+	if err := store.Put(t.Context(), bucket, "examples.csv", content); err != nil {
 		t.Fatal(err)
 	}
 	id := "00112233445566778899aabbccddeeff"
@@ -257,7 +260,7 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 		t.Fatal("disabled default reused earlier result")
 	}
 	replacement := []byte("\"RAGFlow, the guide\",replaced")
-	if err := store.Put(bucket, "examples.csv", replacement); err != nil {
+	if err := store.Put(t.Context(), bucket, "examples.csv", replacement); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&entity.File{}).Where("id=?", "source").Updates(map[string]any{"size": len(replacement), "update_time": time.Now().UnixMilli() + 1000}).Error; err != nil {

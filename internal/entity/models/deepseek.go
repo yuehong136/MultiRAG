@@ -1,10 +1,10 @@
 package models
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"strings"
@@ -14,16 +14,16 @@ import (
 
 // DeepSeekModel implements provider model discovery for DeepSeek.
 type DeepSeekModel struct {
-	BaseURL    map[string]string
-	URLSuffix  URLSuffix
-	httpClient *http.Client
+	BaseURL   map[string]string
+	URLSuffix URLSuffix
+	BaseModel
 }
 
 func NewDeepSeekModel(baseURL map[string]string, urlSuffix URLSuffix) *DeepSeekModel {
 	return &DeepSeekModel{
-		BaseURL:    maps.Clone(baseURL),
-		URLSuffix:  urlSuffix,
-		httpClient: &http.Client{Transport: openAIChatTransport},
+		BaseURL:   maps.Clone(baseURL),
+		URLSuffix: urlSuffix,
+		BaseModel: BaseModel{httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}},
 	}
 }
 
@@ -65,7 +65,7 @@ func deepSeekChatBody(name string, messages []Message, config *ChatConfig, strea
 func (m *DeepSeekModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -89,29 +89,12 @@ func (m *DeepSeekModel) ChatWithMessages(ctx context.Context, modelName string, 
 	if err != nil {
 		return nil, err
 	}
-	jsonData, err := json.Marshal(reqBody)
+	body, err := m.doRequest(requestContext(apiConfig), url, apiConfig, reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+		return nil, err
 	}
-
-	req, err := http.NewRequestWithContext(requestContext(apiConfig), "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*apiConfig.APIKey))
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
-	}
-	response, err := decodeLegacyChatWithTools(resp.Body, chatModelConfig.Tools != nil)
+	defer body.Close()
+	response, err := HandleNonStreamingResponse(body, chatModelConfig.Tools != nil, OpenAIParserConfig)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -151,30 +134,11 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(ctx context.Context, modelName st
 	if err != nil {
 		return err
 	}
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(requestContext(apiConfig), "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*apiConfig.APIKey))
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
-	}
-
-	return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
+	// DeepSeek sends a usage-only final event when explicitly requested.
+	reqBody["stream_options"] = map[string]bool{"include_usage": true}
+	return m.doStreamRequest(requestContext(apiConfig), url, apiConfig, reqBody, func(body io.Reader) error {
+		return HandleStreamingResponse(body, apiConfig, false, sender, results, modelUsage, OpenAIParserConfig)
+	})
 }
 
 func (m *DeepSeekModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {

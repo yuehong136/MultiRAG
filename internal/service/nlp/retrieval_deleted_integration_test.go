@@ -25,7 +25,8 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/utility"
 )
 
@@ -91,11 +92,11 @@ func TestRetrievalScratchPostgresInfinity(t *testing.T) {
 		t.Fatalf("SQL cancellation lost: %v", err)
 	}
 	t.Chdir(utility.GetProjectRoot())
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	indexDB := "multirag_go_retrieval_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	index, err := infinity.NewEngine(&server.InfinityConfig{URI: uri, DBName: indexDB})
+	index, err := infinity.NewEngine(serverconfig.InfinityConfig{URI: uri, DBName: indexDB})
 	if err != nil {
 		t.Fatal(err)
 	}

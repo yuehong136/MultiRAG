@@ -34,10 +34,10 @@ func (e *FileCommitError) Error() string { return e.Message }
 func snapshotError(status int, message string) error { return &FileCommitError{status, message} }
 
 type snapshotStore interface {
-	GetContext(context.Context, string, string, ...string) ([]byte, error)
-	Put(string, string, []byte, ...string) error
-	RemoveContext(context.Context, string, string, ...string) error
-	ObjectExistsContext(context.Context, string, string) (bool, error)
+	Get(context.Context, string, string, ...string) ([]byte, error)
+	Put(context.Context, string, string, []byte, ...string) error
+	Remove(context.Context, string, string, ...string) error
+	ObjectExists(context.Context, string, string) (bool, error)
 }
 
 type FileCommitService struct {
@@ -58,9 +58,9 @@ func (s *FileCommitService) store() (snapshotStore, error) {
 	if s.Store != nil {
 		return s.Store, nil
 	}
-	st, ok := storage.GetStorageFactory().GetStorage().(snapshotStore)
-	if !ok {
-		return nil, snapshotError(503, "Storage lacks strict readback")
+	st := storage.GetStorageFactory().GetStorage()
+	if st == nil {
+		return nil, snapshotError(503, "Storage unavailable")
 	}
 	return st, nil
 }
@@ -167,7 +167,7 @@ func (s *FileCommitService) Resolve(ctx context.Context, db *gorm.DB, prefix, id
 			return nil, snapshotError(409, "Dataset folder mapping is missing or ambiguous")
 		}
 		folder = rows[0]
-	} else if prefix == "folders" || prefix == "workspaces" || prefix == "workspace" {
+	} else if prefix == "workspaces" {
 		err := db.Where("id = ?", id).First(&folder).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, snapshotError(404, "Workspace not found")
@@ -299,7 +299,7 @@ func snapshotLive(ctx context.Context, db *gorm.DB, st snapshotStore, folder *en
 			if key == "" {
 				return nil, nil, snapshotError(503, "File content is unavailable")
 			}
-			data, err := st.GetContext(ctx, bucket, key)
+			data, err := st.Get(ctx, bucket, key)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -466,10 +466,10 @@ func cleanupSnapshotObjects(ctx context.Context, st snapshotStore, written [][2]
 	failures := []error{}
 	for i := len(written) - 1; i >= 0; i-- {
 		object := written[i]
-		if err := st.RemoveContext(ctx, object[0], object[1]); err != nil {
+		if err := st.Remove(ctx, object[0], object[1]); err != nil {
 			failures = append(failures, err)
 		}
-		exists, err := st.ObjectExistsContext(ctx, object[0], object[1])
+		exists, err := st.ObjectExists(ctx, object[0], object[1])
 		if err != nil {
 			failures = append(failures, err)
 		} else if exists {
@@ -636,10 +636,10 @@ func (s *FileCommitService) Create(ctx context.Context, prefix, id, user string,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := st.Put(bucket, key, b); err != nil {
+		if err := st.Put(ctx, bucket, key, b); err != nil {
 			return err
 		}
-		read, err := st.GetContext(ctx, bucket, key)
+		read, err := st.Get(ctx, bucket, key)
 		if err != nil {
 			return err
 		}
@@ -652,7 +652,7 @@ func (s *FileCommitService) Create(ctx context.Context, prefix, id, user string,
 		e := state[fid]
 		previous, ok := old[fid]
 		if ok && previous.Hash == e.Hash {
-			data, err := st.GetContext(ctx, previous.Bucket, previous.Location)
+			data, err := st.Get(ctx, previous.Bucket, previous.Location)
 			if err != nil {
 				return fail(err)
 			}
@@ -744,7 +744,7 @@ func (s *FileCommitService) Content(ctx context.Context, c *entity.FileCommit, i
 	if err != nil {
 		return nil, err
 	}
-	b, err := st.GetContext(ctx, e.Bucket, e.Location)
+	b, err := st.Get(ctx, e.Bucket, e.Location)
 	if err != nil {
 		return nil, err
 	}
@@ -848,6 +848,9 @@ func (s *FileCommitService) CompilationCommit(ctx context.Context, user, kbID, c
 	if total > 0 {
 		// Avoid materializing every page body on the summary route.
 		fields := "id, kb_id, file_id, author_id, message, create_time, snapshot - 'content_after' - 'diff' AS snapshot"
+		if db.Dialector.Name() == "sqlite" {
+			fields = "id, kb_id, file_id, author_id, message, create_time, json_remove(snapshot,'$.content_after','$.diff') AS snapshot"
+		}
 		if db.Dialector.Name() == "mysql" {
 			fields = "id, kb_id, file_id, author_id, message, create_time, JSON_REMOVE(snapshot,'$.content_after','$.diff') AS snapshot"
 		}
@@ -865,7 +868,7 @@ func (s *FileCommitService) CompilationCommit(ctx context.Context, user, kbID, c
 func (s *FileCommitService) Versions(ctx context.Context, user, id string) ([]map[string]any, error) {
 	db := s.database().WithContext(ctx)
 	var versions []entity.CompilationVersion
-	if err := dao.VisibleCompilationVersions(db, user).Where("file_id=?", id).Order("create_time DESC, id DESC").Find(&versions).Error; err != nil {
+	if err := dao.VisibleCompilationVersions(db, user).Where("file_id=?", id).Order("create_time DESC, id ASC").Find(&versions).Error; err != nil {
 		return nil, err
 	}
 	if len(versions) > 0 {
@@ -891,7 +894,7 @@ func (s *FileCommitService) Versions(ctx context.Context, user, id string) ([]ma
 	}
 	result := []map[string]any{}
 	for _, r := range records {
-		if _, err := s.Resolve(ctx, db, "folders", r.FolderID, user, false, false); err != nil {
+		if _, err := s.Resolve(ctx, db, "workspaces", r.FolderID, user, false, false); err != nil {
 			var e *FileCommitError
 			if errors.As(err, &e) && (e.Status == 403 || e.Status == 404) {
 				continue
@@ -914,7 +917,7 @@ func (s *FileCommitService) Versions(ctx context.Context, user, id string) ([]ma
 			}
 			return nil, err
 		}
-		if _, err := s.Resolve(ctx, db, "folders", f.ParentID, user, false, false); err != nil {
+		if _, err := s.Resolve(ctx, db, "workspaces", f.ParentID, user, false, false); err != nil {
 			return nil, err
 		}
 	}

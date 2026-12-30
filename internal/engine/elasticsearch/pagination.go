@@ -16,7 +16,7 @@ import (
 )
 
 // searchPage closes every response, including malformed and partial failures.
-func (e *elasticsearchEngine) searchPage(ctx context.Context, indices []string, body map[string]interface{}, exactNumbers bool) (*SearchResponse, error) {
+func (e *Engine) searchPage(ctx context.Context, indices []string, body map[string]interface{}, exactNumbers bool) (*SearchResponse, error) {
 	path := "/_search?allow_partial_search_results=false"
 	if len(indices) > 0 {
 		path = "/" + escapedIndices(indices) + path
@@ -36,7 +36,7 @@ func (e *elasticsearchEngine) searchPage(ctx context.Context, indices []string, 
 	return &result, nil
 }
 
-func (e *elasticsearchEngine) searchJSON(ctx context.Context, method, path string, body interface{}, target interface{}, exactNumbers bool) error {
+func (e *Engine) searchJSON(ctx context.Context, method, path string, body interface{}, target interface{}, exactNumbers bool) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -76,7 +76,7 @@ func (e *elasticsearchEngine) searchJSON(ctx context.Context, method, path strin
 
 // walkPIT keeps search_after on one snapshot and releases the latest PIT even
 // when cancellation or the visitor aborts the traversal.
-func (e *elasticsearchEngine) walkPIT(ctx context.Context, indices []string, body map[string]interface{}, exactNumbers bool, visit func(*SearchResponse) (bool, error)) (err error) {
+func (e *Engine) walkPIT(ctx context.Context, indices []string, body map[string]interface{}, exactNumbers bool, visit func(*SearchResponse) (bool, error)) (err error) {
 	var opened struct {
 		ID     string `json:"id"`
 		Shards struct {
@@ -176,7 +176,7 @@ func (e *elasticsearchEngine) walkPIT(ctx context.Context, indices []string, bod
 	}
 }
 
-func (e *elasticsearchEngine) searchDeep(ctx context.Context, indices []string, body map[string]interface{}, offset, limit int, exactNumbers bool) (*SearchResponse, error) {
+func (e *Engine) searchDeep(ctx context.Context, indices []string, body map[string]interface{}, offset, limit int, exactNumbers bool) (*SearchResponse, error) {
 	var result SearchResponse
 	var seen int64
 	first := true
@@ -210,7 +210,7 @@ func (e *elasticsearchEngine) searchDeep(ctx context.Context, indices []string, 
 // ScanMetadata streams exact JSON scalar values from a complete scoped PIT.
 // Predicate evaluation remains with the service's original-value matcher: ES
 // dynamic mappings cannot preserve every multivalue, missing and numeric rule.
-func (e *elasticsearchEngine) ScanMetadata(ctx context.Context, req *types.SearchRequest, visit func([]map[string]interface{}) error) error {
+func (e *Engine) ScanMetadata(ctx context.Context, req *types.SearchRequest, visit func([]map[string]interface{}) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

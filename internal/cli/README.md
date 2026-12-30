@@ -372,7 +372,7 @@ SHOW USER 'john';
 
 -- Service management
 LIST SERVICES;
-SHOW SERVICE 1;
+SHOW SERVICE 'redis';
 PING;
 
 -- Dataset / model management

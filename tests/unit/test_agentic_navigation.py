@@ -98,7 +98,7 @@ async def test_graph_uses_incoming_edges_once_and_never_joins_another_template(d
 
 @pytest.mark.parametrize("overrides", [{"source_doc_ids": []}, {"source_chunk_ids": []}, {"source_chunk_ids": ["disabled"]}, {"source_doc_ids": ["book", "forbidden"]}])
 async def test_empty_scope_and_missing_references_cannot_retry_as_a_global_search(overrides: Row) -> None:
-    row = published("wiki", "artifact_page", content_with_weight="River", source_doc_ids=["book"], source_chunk_ids=["origin"])
+    row = published("wiki", "wiki_page", content_with_weight="River", source_doc_ids=["book"], source_chunk_ids=["origin"])
     turn = Turn([{**row, **overrides}], docs=["book"] if "forbidden" in str(overrides) else None)
     if turn.tools.compilation["kb"]:
         turn.answers = [{"tool": "wiki_query", "arguments": {"query": "River"}}, {"tool": "generate_report"}]
@@ -110,7 +110,7 @@ async def test_empty_scope_and_missing_references_cannot_retry_as_a_global_searc
 
 
 async def test_manifest_scope_is_rechecked_after_native_page_hydration(monkeypatch: pytest.MonkeyPatch) -> None:
-    row = published("wiki", "artifact_page", doc_id="kb", parts=["part"])
+    row = published("wiki", "wiki_page", doc_id="kb", parts=["part"])
     turn = Turn([row], docs=["book"])
     full = {**row, "title_kwd": "River", "source_doc_ids": ["book"], "source_chunk_ids": ["origin"]}
     monkeypatch.setattr(CompilationIndex, "read", lambda self, manifests: [full])
@@ -124,6 +124,34 @@ async def test_manifest_scope_is_rechecked_after_native_page_hydration(monkeypat
     with pytest.raises(PermissionError, match="binding"):
         await wiki_query(turn.tools, "River")
     assert len(turn.calls) == 1
+
+
+async def test_wiki_combines_published_body_and_dense_ranks_then_refreshes_sources() -> None:
+    class Embedding:
+        def encode_queries(self, query: str) -> tuple[list[float], int]:
+            assert query == "harbor"
+            return [1.0, 0.0], 1
+
+    rows = [published(f"unrelated-{i}", "wiki_page", content_with_weight="other", source_chunk_ids=["edge"]) for i in range(80)]
+    rows += [
+        published("draft", "wiki_page_draft", content_with_weight="harbor", q_2_vec=[1.0, 0.0], source_chunk_ids=["edge"]),
+        published("private", "wiki_page", content_with_weight="harbor", q_2_vec=[1.0, 0.0], source_doc_ids=["book", "foreign"], source_chunk_ids=["edge"]),
+        published("body", "wiki_page", content_with_weight="the harbor area", source_chunk_ids=["next"]),
+        published("semantic", "wiki_page", content_with_weight="pier", q_2_vec=[1.0, 0.0], source_chunk_ids=["far"]),
+        published("both", "wiki_page", title_kwd="Harbor", q_2_vec=[0.9, 0.1], source_chunk_ids=["origin"]),
+    ]
+    turn = Turn(rows, docs=["book"], embedding=Embedding())
+    hits = await wiki_query(turn.tools, "harbor")
+    assert [c["chunk_id"] for c in hits["chunks"]] == ["origin", "far", "next"]
+    assert all(c["content_with_weight"] == turn.texts[c["chunk_id"]] for c in hits["chunks"])
+    assert all(call["must_not"] == {"exists": "compile_kwd"} for call in turn.calls)
+    turn.texts.clear()
+    assert not (await wiki_query(turn.tools, "harbor"))["chunks"]
+    assert len(turn.calls) == 6
+
+    lexical = Turn(rows, docs=["book"])
+    assert [c["chunk_id"] for c in (await wiki_query(lexical.tools, "harbor"))["chunks"]] == ["origin", "next"]
+    assert not (await wiki_query(lexical.tools, "harbor", "unrelated keyword"))["chunks"]
 
 
 async def test_cache_cannot_broaden_a_source_request_or_accept_unrequested_chunks() -> None:
@@ -235,7 +263,7 @@ def test_map_vector_and_text_fallback_do_not_mask_denied_access(monkeypatch: pyt
         search_dataset_nav(index, rows, "River", embed)
 
 
-@pytest.mark.parametrize(("kind", "dataset", "catalog"), [("dataset_nav", True, False), ("tree", True, True), ("toc", False, True), ("artifact_page", False, False), ("", False, False)])
+@pytest.mark.parametrize(("kind", "dataset", "catalog"), [("dataset_nav", True, False), ("tree", True, True), ("toc", False, True), ("wiki_page", False, False), ("", False, False)])
 def test_claim_tools_require_a_published_map_and_eligible_mode(kind: str, dataset: bool, catalog: bool) -> None:
     turn = Turn([published("id", kind)] if kind else [])
     for depth in (2, 3, 4):
@@ -480,3 +508,18 @@ async def test_navigation_walk_restricts_compilation_before_lookup(tool_name: st
     assert json.loads(answer)[0]["chunk_id"] == "a1"
     assert len(calls) == 2 and calls[-1]["chunk_ids"] == ["a1"]
     assert len(tools.compilation["kb"]) == 4
+
+
+def test_source_keywords_preserve_literal_phrases_numeric_positions_and_dataset_ownership() -> None:
+    from core.advanced_rag.harness.tools.search import _narrow_result
+
+    quote = {"kb_id": ["one"], "doc_id": "d", "chunk_id": "x", "content_with_weight": "The bridge\ntolls remain 3.14.\n终止日期未定。", "positions": [[1, 2, 3, 4, 5]], "img_id": "image"}
+    other = {**quote, "kb_id": "two", "content_with_weight": "a bridge with higher tolls"}
+    groups = [{"kb_id": "one", "doc_id": "d"}, {"kb_id": "two", "doc_id": "d"}]
+    source: Row = {"chunks": [quote, other], "doc_aggs": groups}
+    for keywords in ("BRIDGE tolls", "absent，3.14", "缺失、终止日期", "absent；bridge tolls"):
+        result = _narrow_result(source, keywords)
+        assert result == {"chunks": [quote], "doc_aggs": groups[:1], "total": 1}
+        assert result["chunks"][0] is quote and quote["content_with_weight"].endswith("3.14.\n终止日期未定。")
+    assert not _narrow_result(source, "no match")["chunks"]
+    assert _narrow_result(source, "  ")["chunks"] == [quote, other]

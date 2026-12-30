@@ -146,10 +146,6 @@ GO_LIVE_OPT_INS = {
     "service/graph": {
         "TestKGLiveSQLAndES",
     },
-    # Calls a real paid model. TestResumeTemplateChatEndpoint runs the same template against a controlled one.
-    "ingestion/pipeline": {
-        "TestPipelineRun_TemplateResume_RealComponents",
-    },
 }
 
 GO_REQUIRED_TESTS = frozenset(
@@ -188,6 +184,8 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/handler::TestRegistrationOCRAndTTSDefaults",
         "multirag/internal/harness/graph/checkpoint::TestNATSSaverJetStream",
         "multirag/internal/ingestion::TestIngestorJetStreamRedelivery",
+        "multirag/internal/ingestion/pipeline::TestKnowledgeCompilerTemplate",
+        "multirag/internal/ingestion/pipeline::TestResumeTemplateChatEndpoint",
         "multirag/internal/service::TestRegistrationCatalogZeroASR",
         "multirag/internal/service::TestChatChannelServiceOnPythonSchema",
         "multirag/internal/handler::TestModelIDConsumersHTTPCLIAndSQL",
@@ -224,6 +222,28 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/handler::TestAgentDownloadHTTP",
         "multirag/internal/service::TestAgentDownloadAuthority",
         "multirag/internal/service::TestAgentDownloadStorageFailures",
+        "multirag/internal/storage::TestListObjectsScopedAcrossStores",
+        "multirag/internal/storage::TestRuntimeUploadStorageSnapshotsPreserveOwners",
+        "multirag/internal/storage::TestMinioStorage_BucketExists",
+        "multirag/internal/storage::TestMinioStorage_Copy",
+        "multirag/internal/storage::TestMinioStorage_Copy_NonExistentSource",
+        "multirag/internal/storage::TestMinioStorage_GetPresignedURL",
+        "multirag/internal/storage::TestMinioStorage_GetPresignedURL_NonExistent",
+        "multirag/internal/storage::TestMinioStorage_Get_NonExistent",
+        "multirag/internal/storage::TestMinioStorage_Health",
+        "multirag/internal/storage::TestMinioStorage_Move",
+        "multirag/internal/storage::TestMinioStorage_Move_NonExistentSource",
+        "multirag/internal/storage::TestMinioStorage_MultipleObjectsInBucket",
+        "multirag/internal/storage::TestMinioStorage_ObjExist",
+        "multirag/internal/storage::TestMinioStorage_PutAndGet",
+        "multirag/internal/storage::TestMinioStorage_Put_EmptyData",
+        "multirag/internal/storage::TestMinioStorage_Put_LargeData",
+        "multirag/internal/storage::TestMinioStorage_Remove",
+        "multirag/internal/storage::TestMinioStorage_RemoveBucket",
+        "multirag/internal/storage::TestMinioStorage_Remove_NonExistent",
+        "multirag/internal/storage::TestMinioStorage_SpecialCharactersInKey",
+        "multirag/internal/storage::TestMinioStorage_TenantID",
+        "multirag/internal/storage::TestNewMinioStorage",
         "multirag/internal/storage::TestStorageContextReadCancellationClosesBody",
         "multirag/internal/storage::TestRuntimeUploadAdapterRetainsActorForEntireObjectLifecycle",
         "multirag/internal/storage::TestRuntimeUploadAdapterS3ConfigurationSnapshotHonorsExplicitEmptyValues",

@@ -114,7 +114,7 @@ def test_legacy_none_is_not_absence_even_through_encryption(image_storage: Image
 def test_chunk_get_strips_native_vector(client: Any) -> None:
     module = sys.modules["api.apps.restful_apis.chunk"]
     payload = module._strip_chunk_runtime_fields({"img_id": "kb-c", "vector": np.ones(3, dtype=np.float32), "q_3_vec": [1, 2, 3], "create_timestamp_flt": np.float32(1234)})
-    assert payload == {"img_id": "kb-c", "create_timestamp_flt": 1234.0}
+    assert payload == {"img_id": "kb-c", "doc_type_kwd": "text", "create_timestamp_flt": 1234.0}
     assert type(payload["create_timestamp_flt"]) is float
 
 

@@ -1,6 +1,7 @@
 package chunk
 
 import (
+	serverconfig "multirag/internal/server/config"
 	docsvc "multirag/internal/service/document"
 
 	"bytes"
@@ -26,7 +27,7 @@ import (
 	"multirag/internal/engine/infinity"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
@@ -86,7 +87,7 @@ func (d *stubEmbeddingDriver) Embed(ctx context.Context, _ *string, texts []stri
 
 type silentChunkStore struct{ *scratch.Objects }
 
-func (*silentChunkStore) Put(string, string, []byte, ...string) error { return nil }
+func (*silentChunkStore) Put(context.Context, string, string, []byte, ...string) error { return nil }
 
 type addChunkTestEngine struct {
 	engine.DocEngine
@@ -132,13 +133,13 @@ func TestAddChunkScratch(t *testing.T) {
 				if host, _, err := net.SplitHostPort(uri); err != nil || host != "127.0.0.1" {
 					t.Fatal("loopback Infinity required")
 				}
-				store, err = infinity.NewEngine(&server.InfinityConfig{URI: uri, DBName: "default_db"})
+				store, err = infinity.NewEngine(serverconfig.InfinityConfig{URI: uri, DBName: "default_db"})
 			} else {
 				endpoint, parseErr := url.Parse(f.Config.Elasticsearch.Hosts)
 				if parseErr != nil || endpoint.Hostname() != "127.0.0.1" || endpoint.Scheme != "http" {
 					t.Fatal("loopback Elasticsearch required")
 				}
-				store, err = elasticsearch.NewEngine(&f.Config.Elasticsearch)
+				store, err = elasticsearch.NewEngine(f.Config.Elasticsearch)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -254,14 +255,14 @@ func TestAddChunkScratch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if resp.Chunk["id"] != id || resp.Chunk["document"] != docName || resp.Chunk["image_id"] != kb+"-"+id || !reflect.DeepEqual(driver.texts, []string{docName, "question\nnext"}) {
+				if resp.Chunk["id"] != id || resp.Chunk["document"] != docName || resp.Chunk["image_id"] != kb+"-"+id || resp.Chunk["doc_type_kwd"] != "image" || !reflect.DeepEqual(driver.texts, []string{docName, "question\nnext"}) {
 					t.Fatal(resp, driver.texts)
 				}
 				verifyIndex()
 				if i == 1 {
 					f.ReadObject(t, kb, id, buf.Bytes())
 				}
-				img, err := f.Store.Get(kb, id)
+				img, err := f.Store.Get(t.Context(), kb, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -271,7 +272,7 @@ func TestAddChunkScratch(t *testing.T) {
 				}
 				verifyStats()
 			}
-			previous, err := f.Store.Get(kb, id)
+			previous, err := f.Store.Get(t.Context(), kb, id)
 			if err != nil {
 				t.Fatal(err)
 			}

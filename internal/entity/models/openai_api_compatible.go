@@ -21,6 +21,7 @@ import (
 // deployments supply their own inventory, endpoint and media capabilities.
 type OpenAIAPICompatibleModel struct {
 	*VLLMModel
+	chatDriver    *openAIChatDriver
 	embeddingURLs map[string]string
 }
 
@@ -66,11 +67,21 @@ func NewOpenAIAPICompatibleModel(baseURLs map[string]string, suffix URLSuffix) *
 		}
 	}
 	v := NewVLLMModel(urls, suffix)
-	v.httpClient.CheckRedirect = rejectModelRedirect
-	return &OpenAIAPICompatibleModel{VLLMModel: v, embeddingURLs: maps.Clone(baseURLs)}
+	v.httpClient.Transport = hostedModelTransport()
+	d := newOpenAIChatDriver(urls, suffix, "OpenAI-API-Compatible", vllmBody)
+	d.parser, d.optionalAPIKey, d.httpClient = OpenAIParserConfig, true, v.httpClient
+	return &OpenAIAPICompatibleModel{VLLMModel: v, chatDriver: d, embeddingURLs: maps.Clone(baseURLs)}
 }
 
 func (m *OpenAIAPICompatibleModel) Name() string { return "OpenAI-API-Compatible" }
+
+func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, cfg *ChatConfig, usage *common.ModelUsage) (*ChatResponse, error) {
+	return m.chatDriver.ChatWithMessages(ctx, name, messages, api, cfg, usage)
+}
+
+func (m *OpenAIAPICompatibleModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, cfg *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error) error {
+	return m.chatDriver.ChatStreamlyWithSender(ctx, name, messages, api, cfg, usage, sender)
+}
 
 // Embed retains the strict credential and region checks of existing bindings.
 func (m *OpenAIAPICompatibleModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, usage *common.ModelUsage) ([]EmbeddingData, error) {
@@ -169,7 +180,7 @@ func readCompatibleRows(ctx context.Context, body io.Reader, normalizeIDs bool) 
 			continue
 		}
 		limit := 8192
-		for _, value := range []*int{entry.MaxTokens, entry.Completion, entry.Context, entry.ModelLen} {
+		for _, value := range []*int{entry.Context, entry.ModelLen, entry.MaxTokens} {
 			if value != nil {
 				if *value < 0 || *value > 2147483647 {
 					return nil, errors.New("invalid compatible context length")
@@ -178,7 +189,14 @@ func readCompatibleRows(ctx context.Context, body io.Reader, normalizeIDs bool) 
 				break
 			}
 		}
-		rows = append(rows, ListModelResponse{Name: name, ModelTypes: types, MaxTokens: &limit})
+		output := entry.Completion
+		if types[0] != "chat" && types[0] != "image2text" && types[0] != "vision" {
+			output = nil
+		}
+		if output != nil && (*output < 0 || *output > 2147483647) {
+			return nil, errors.New("invalid compatible output limit")
+		}
+		rows = append(rows, ListModelResponse{Name: name, ModelTypes: types, MaxTokens: &limit, MaxOutput: output})
 	}
 	if normalizeIDs && len(result.Models) > 0 && len(rows) == 0 {
 		return nil, errors.New("empty compatible model inventory")

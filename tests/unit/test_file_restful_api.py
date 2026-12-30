@@ -10,6 +10,7 @@ upload_info 已于 11.11 转换（tests 见 test_upload_info_routes.py）。
 link-to-datasets 使用独立的 ``restful_apis/file2document_api.py`` 网关。
 """
 
+import asyncio
 import sys
 import threading
 from collections.abc import Callable
@@ -88,22 +89,53 @@ def test_file_create_folder_json_branch(client, monkeypatch):
     _assert_sync_facade(records)
 
 
-def test_file_list_envelope(client, monkeypatch):
-    records: list[dict] = []
+@pytest.mark.parametrize(
+    "query,page,page_size",
+    [
+        ("", 1, 30),
+        ("page=2", 2, 30),
+        ("page_size=15", 1, 15),
+        ("page=2&page_size=1", 2, 1),
+        (f"page={sys.maxsize // 100}&page_size=100", sys.maxsize // 100, 100),
+    ],
+)
+def test_file_list_envelope(client: TestClient, monkeypatch: pytest.MonkeyPatch, query: str, page: int, page_size: int) -> None:
+    records: list[dict[str, Any]] = []
+    requests: list[tuple[str, dict[str, Any]]] = []
     payload = {"total": 1, "files": [{"id": "f-1"}], "parent_folder": {"id": "root"}}
 
-    def _list(s, tenant_id, args):
+    def _list(s: Session, tenant_id: str, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         _record(records, s)
-        assert args["page"] == 1 and args["page_size"] == 15
+        requests.append((tenant_id, args))
         return True, payload
 
     monkeypatch.setattr(file_api_service, "list_files", _list)
+    response = client.get("/api/v1/files" + ("?" + query if query else ""))
 
-    body = client.get("/api/v1/files").json()
-
+    assert response.status_code == 200
+    assert requests == [("tenant-unit", {"parent_id": None, "keywords": "", "page": page, "page_size": page_size, "orderby": "create_time", "desc": True})]
+    body = response.json()
     assert body["code"] == 0
     assert body["data"] == payload
     _assert_sync_facade(records)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["page=0", "page_size=0", "page_size=101", "page=1&page=2", "page_size=15&page_size=30", "page_size=1.5", f"page={sys.maxsize // 100 + 1}&page_size=100"],
+)
+def test_invalid_file_list_window_never_calls_service(client: TestClient, monkeypatch: pytest.MonkeyPatch, query: str) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def _list(s: Session, tenant_id: str, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        calls.append(args)
+        return True, {}
+
+    monkeypatch.setattr(file_api_service, "list_files", _list)
+    response = client.get(f"/api/v1/files?{query}")
+
+    assert response.status_code == 422
+    assert not calls
 
 
 def test_file_root_folder(client, monkeypatch):
@@ -133,6 +165,73 @@ def test_file_parent_and_ancestors(client, monkeypatch):
 # ---------------------------------------------------------------------------
 # 混轨形态（service *_async 包装：工作线程 + db_connection 自开短会话）
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "multipart,global_limit,expected",
+    [
+        ("", "", 1 << 30),
+        ("   ", "45", 45),
+        (" 78 ", "45", 78),
+        ("0", "4", 1 << 30),
+        ("-1", "10", 1 << 30),
+        ("1_000", "3", 1 << 30),
+        ("2MB", "", 1 << 30),
+        ("", str(1 << 63), 1 << 30),
+        (str((1 << 63) - 1), "", (1 << 63) - 1),
+    ],
+)
+def test_deployment_upload_limit(monkeypatch: pytest.MonkeyPatch, multipart: str, global_limit: str, expected: int) -> None:
+    monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", multipart)
+    monkeypatch.setenv("MAX_CONTENT_LENGTH", global_limit)
+    assert file_api_service.deployment_upload_max_bytes() == expected
+
+
+def test_upload_stream_and_service_enforce_batch_limit(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    request = httpx.Request("POST", "http://testserver/api/v1/files", files=[("file", ("a", b"hello")), ("file", ("b", b"world"))])
+    body = request.read()
+    monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", str(len(body) - 1))
+    response = client.post("/api/v1/files", headers={"Content-Type": request.headers["content-type"], "Content-Length": "1"}, content=body)
+    assert response.status_code == 413, response.text
+    monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", "9")
+    with Session() as db:
+        ok, error = file_api_service.upload_file(db, "owner", None, [(b"hello", "a"), (b"world", "b")])
+        assert not ok and "upload limit" in error
+
+
+@pytest.mark.parametrize("reason", ["cancel", "read", "overrun", "incomplete"])
+async def test_partial_upload_closes_spooled_file(client: TestClient, monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    from starlette import formparsers
+    from starlette.requests import Request
+
+    opened: list[Any] = []
+    original = formparsers.SpooledTemporaryFile
+
+    def track(*args: Any, **kwargs: Any) -> Any:
+        temp = original(*args, **kwargs)
+        opened.append(temp)
+        return temp
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", track)
+    chunk = b'--b\r\nContent-Disposition: form-data; name="file"; filename="test.txt"\r\n\r\n' + b"x" * (2 << 20)
+    messages = [{"type": "http.request", "body": chunk, "more_body": True}]
+
+    async def receive() -> dict[str, Any]:
+        if messages:
+            return messages.pop()
+        if reason == "cancel":
+            raise asyncio.CancelledError()
+        if reason == "read":
+            raise OSError("controlled read failure")
+        return {"type": "http.request", "body": b"" if reason == "incomplete" else b"!", "more_body": False}
+
+    request = Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=b")]}, receive)
+    error = {"cancel": asyncio.CancelledError, "read": OSError}.get(reason, formparsers.MultiPartException)
+    with pytest.raises(error):
+        await _route_module()._upload_form(request, len(chunk))
+    assert len(opened) == 1 and opened[0].closed
 
 
 def test_file_upload_multipart_runs_off_loop(client, monkeypatch):
@@ -327,13 +426,41 @@ def test_file_link_to_datasets_schedules_background_work(client: TestClient, mon
     scheduled: list[tuple] = []
     monkeypatch.setattr(route_module, "convert_files_with_new_session", lambda *args: scheduled.append(args))
 
-    resp = client.post("/api/v1/files/link-to-datasets", json={"kb_ids": ["kb-1"], "file_ids": ["folder-1"]})
+    resp = client.post("/api/v1/files/link-to-datasets?mode=add", json={"kb_ids": ["kb-1"], "file_ids": ["folder-1"]})
 
     body = resp.json()
     assert body["retcode"] == 0
     assert body["data"] is True
     assert scheduled == [(["inner-1"], ["kb-1"], "tenant-unit", "add")]  # TestClient 同步执行 background task
     _assert_sync_facade(records)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{}",
+        '{"file_ids":["f"]}',
+        '{"kb_ids":[]}',
+        '{"file_ids":[],"kb_ids":[]}',
+        '{"file_ids":["f"],"kb_ids":null}',
+        '{"file_ids":["f"],"kb_ids":[" "]}',
+        '{"file_ids":["f"],"kb_ids":[],"remove_kb_ids":null}',
+        '{"file_ids":["f"],"kb_ids":[1]}',
+        '{"file_ids":["f"],"kb_ids":[],"extra":false}',
+        '{"file_ids":["f"],"kb_ids":["k"],"remove_kb_ids":["k"]}',
+        '{"file_ids":["f"],"kb_ids":["k"],"kb_ids":[]}',
+        '{"file_ids":["f"],"kb_ids":[]}{}',
+    ],
+)
+def test_link_invalid_body_cannot_clear_links(client: TestClient, body: str) -> None:
+    response = client.post("/api/v1/files/link-to-datasets", content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("query", ["?mode=add", "?mode=add&mode=replace", "?mode=", "?other=1"])
+def test_link_invalid_mode_cannot_clear_links(client: TestClient, query: str) -> None:
+    response = client.post("/api/v1/files/link-to-datasets" + query, json={"kb_ids": [], "file_ids": ["f"], "remove_kb_ids": ["k"]})
+    assert response.status_code == 422, response.text
 
 
 def test_file_link_to_datasets_rejects_missing_file(client, monkeypatch):

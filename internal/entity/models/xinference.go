@@ -36,7 +36,15 @@ func (x *XinferenceModel) ChatWithMessages(ctx context.Context, name string, mes
 }
 
 func (x *XinferenceModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return x.LocalAIModel.ChatStreamlyWithSender(ctx, name, messages, api, xinferenceChatConfig(config), modelUsage, sender)
+	local := xinferenceChatConfig(config)
+	result := resetToolStream(config, modelUsage)
+	if err := x.LocalAIModel.ChatStreamlyWithSender(ctx, name, messages, api, local, modelUsage, sender); err != nil {
+		return err
+	}
+	if result != nil {
+		result.UsageResult, result.ToolCallsResult = local.UsageResult, local.ToolCallsResult
+	}
+	return nil
 }
 
 func (x *XinferenceModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {

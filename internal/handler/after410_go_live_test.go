@@ -1,8 +1,10 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 	docsvc "multirag/internal/service/document"
+	"multirag/internal/testsupport/configtest"
 
 	"bytes"
 	"crypto/sha256"
@@ -53,13 +55,13 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 	}
 	t.Log("owned-test-process", os.Getpid())
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("load scratch config")
 	}
-	if server.GetConfig().Database.Database != "multirag_after410_a_20261024" {
+	if server.GetConfig().Database().Database != "multirag_after410_a_20261024" {
 		t.Fatal("unowned scratch database")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -67,7 +69,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 	}
 	pool, _ := dao.DB.DB()
 	t.Cleanup(func() { pool.Close() })
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +78,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { readback.Close() })
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned after410 acceptance")
@@ -723,7 +725,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		}
 		dbName := "multirag_after410_a"
 		tableName := "multirag_doc_meta_a410_configured"
-		if err := engine.Init(&server.DocEngineConfig{Type: server.EngineInfinity, Infinity: &server.InfinityConfig{URI: uri, DBName: dbName}}); err != nil {
+		if err := engine.InitWithConfig(serverconfig.DocEngineConfig{Type: serverconfig.EngineInfinity, Infinity: &serverconfig.InfinityConfig{URI: uri, DBName: dbName}}); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { engine.Close() })
@@ -789,7 +791,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 			return encoded
 		}
 		indexBefore := indexSnapshot()
-		server.GetConfig().DocEngine.Type = server.EngineInfinity
+		configtest.Override(t, func(v *serverconfig.Settings) { v.DocEngine.Type = serverconfig.EngineInfinity })
 		configuredApp := gin.New()
 		configuredApp.Use(gin.Recovery())
 		configuredRoutes := router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(docsvc.NewDocumentService()), handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, service.NewModelProviderService()), nil, nil, nil, nil)

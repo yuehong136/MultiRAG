@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import ModelRegistration
 from api.db.services import model_provider_service, provider_verification
-from common import settings
+from common import model_http, settings
 from tests.support.model_discovery_web import ExpectedDiscoveryModel, run_web_discovery
 from tests.support.provider_instances import REAL_VERIFY_MODEL, use_owned_provider_probe
 from tests.support.provider_instances import http as http
@@ -33,7 +33,7 @@ from tests.support.resource_journal import ResourceJournal
 from tests.support.web_consumer import pinned_web_checkout
 
 pytestmark = pytest.mark.external_consumer
-PROVIDERS = ("OpenAI-API-Compatible", "VLLM", "LM-Studio", "Xinference", "LocalAI", "OpenRouter", "VolcEngine")
+PROVIDERS = ("Gemini", "OpenAI-API-Compatible", "VLLM", "LM-Studio", "Xinference", "LocalAI", "OpenRouter", "VolcEngine")
 
 
 def _inventory(provider: str, names: tuple[str, ...]) -> dict[str, Any]:
@@ -55,10 +55,10 @@ def _inventory(provider: str, names: tuple[str, ...]) -> dict[str, Any]:
                 {
                     "id": name,
                     "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
-                    "top_provider": {"max_completion_tokens": 0},
+                    "top_provider": {"context_length": 32768, "max_completion_tokens": 4096} if index == 1 else {"max_completion_tokens": 0},
                     "supported_parameters": ["tools", "reasoning"],
                 }
-                for name in names
+                for index, name in enumerate(names)
             ]
         }
     if provider == "Xinference":
@@ -81,7 +81,10 @@ def _supplier_http(provider: str, names: tuple[str, ...], state: dict[str, Any],
             self.wfile.write(content)
 
         def authorized(self) -> bool:
-            if self.headers.get("Authorization") == "Bearer fixture-discovery-key":
+            if provider == "Gemini":
+                if self.headers.get("x-goog-api-key") == "fixture-discovery-key" and not self.headers.get("Authorization") and "fixture-discovery-key" not in self.path:
+                    return True
+            elif self.headers.get("Authorization") == "Bearer fixture-discovery-key":
                 return True
             state["errors"].append("unexpected Authorization header")
             self.reply({"error": {"message": "Unauthorized", "type": "authentication_error"}}, 401)
@@ -92,7 +95,16 @@ def _supplier_http(provider: str, names: tuple[str, ...], state: dict[str, Any],
                 return
             path = urlsplit(self.path)
             calls.append({"method": "GET", "path": self.path})
-            if provider == "HuggingFace" and path.path == "/info":
+            if provider == "Gemini" and path.path == "/v1/models":
+                self.reply(
+                    {
+                        "models": None
+                        if state["bad_inventory"]
+                        else [{"name": "models/" + name, "displayName": "Same title", "supportedGenerationMethods": ["generateContent"]} for name in names]
+                        + [{"name": "models/private-video", "supportedGenerationMethods": ["predictLongRunning"]}]
+                    }
+                )
+            elif provider == "HuggingFace" and path.path == "/info":
                 self.reply({"model_id": names[0], "model_type": "text-generation", "max_total_tokens": 8192})
             elif provider == "LocalAI" and path.path == "/api/tags":
                 self.reply({"models": None if state["bad_inventory"] else [{"name": name + ":latest"} for name in names]})
@@ -111,7 +123,14 @@ def _supplier_http(provider: str, names: tuple[str, ...], state: dict[str, Any],
             path = urlsplit(self.path).path
             model = payload.get("model")
             calls.append({"method": "POST", "path": path, "model": model})
-            if provider == "LocalAI" and path == "/api/show" and model in {name + ":latest" for name in names}:
+            if provider == "Gemini" and path in {f"/v1/models/{name}:generateContent" for name in names} and payload.get("contents"):
+                self.reply(
+                    {
+                        "candidates": [{"content": {"role": "model", "parts": [{"text": "" if state["bad_chat"] else "OK"}]}, "finishReason": "STOP"}],
+                        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+                    }
+                )
+            elif provider == "LocalAI" and path == "/api/show" and model in {name + ":latest" for name in names}:
                 self.reply({"capabilities": ["completion", "vision", "tools", "thinking"], "model_info": {"general.context_length": 0}})
             elif path == ("/api/v1/chat/completions" if provider == "OpenRouter" else "/api/v3/chat/completions" if provider == "VolcEngine" else "/v1/chat/completions") and model in names:
                 self.reply(
@@ -171,7 +190,11 @@ def test_after5e_provider_discovery_web_sql(
     names = tuple(f"vision-{index:03}" for index in range(125)) if provider == "OpenRouter" else ("first-vision", "second-vision")
     key = "fixture-discovery-key"
     has_tools = provider in {"Xinference", "LocalAI", "OpenRouter", "VolcEngine"}
-    expected: dict[str, ExpectedDiscoveryModel] = {name: {"model_types": ["chat", "image2text"], "max_tokens": 0, "is_tools": has_tools} for name in names[:2]}
+    expected: dict[str, ExpectedDiscoveryModel] = {name: {"model_types": ["chat"] if provider == "Gemini" else ["chat", "image2text"], "max_tokens": 0, "is_tools": has_tools} for name in names[:2]}
+    if provider == "OpenRouter":
+        # Registration stores the context window, independently of the output limit.
+        expected[names[0]]["max_tokens"] = 8192
+        expected[names[1]]["max_tokens"] = 32768
     state: dict[str, Any] = {"bad_inventory": False, "bad_chat": False, "errors": []}
     calls: list[dict[str, Any]] = []
     official_requests: list[dict[str, str]] = []
@@ -215,18 +238,18 @@ def test_after5e_provider_discovery_web_sql(
                 request.url = request.url.copy_with(scheme="http", host=destination.hostname, port=destination.port)
 
             # Discovery sends through httpx, the OpenAI SDK through httpx2.
-            discovery_transport, sdk_transport = httpx.AsyncHTTPTransport.handle_async_request, httpx2.AsyncHTTPTransport.handle_async_request
+            discovery_transport, sdk_transport = model_http.AsyncModelTransport.handle_async_request, model_http.AsyncSDKTransport.handle_async_request
 
-            async def controlled_discovery(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+            async def controlled_discovery(transport: model_http.AsyncModelTransport, request: httpx.Request) -> httpx.Response:
                 redirect(request)
                 return await discovery_transport(transport, request)
 
-            async def controlled_sdk(transport: httpx2.AsyncHTTPTransport, request: httpx2.Request) -> httpx2.Response:
+            async def controlled_sdk(transport: model_http.AsyncSDKTransport, request: httpx2.Request) -> httpx2.Response:
                 redirect(request)
                 return await sdk_transport(transport, request)
 
-            monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", controlled_discovery)
-            monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", controlled_sdk)
+            monkeypatch.setattr(model_http.AsyncModelTransport, "handle_async_request", controlled_discovery)
+            monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", controlled_sdk)
 
         body = {"api_key": key, "base_url": base_url, "region": ""}
         from api.utils.api_utils import async_current_user
@@ -247,6 +270,8 @@ def test_after5e_provider_discovery_web_sql(
             assert second_page["total"] == 125 and len(second_page["items"]) == 25
             all_items = inventory["items"] + second_page["items"]
             assert {item["model_name"] for item in all_items} == set(names)
+            limits = {item["model_name"]: (item["max_tokens"], item["max_output"]) for item in all_items}
+            assert limits == {name: (32768, 4096) if name == names[1] else (8192, 0) for name in names}
             before = len(calls)
             excessive = {
                 **body,
@@ -266,19 +291,18 @@ def test_after5e_provider_discovery_web_sql(
         state["bad_inventory"] = False
         state["bad_chat"] = True
         assert client.post(f"/api/v1/providers/{provider}/connection", json=candidate).status_code == 400
-        assert calls[-1]["path"].endswith("/chat/completions"), "The supplier's empty answer must be what fails the check"
+        chat_suffix = ":generateContent" if provider == "Gemini" else "/chat/completions"
+        assert calls[-1]["path"].endswith(chat_suffix), "The supplier's empty answer must be what fails the check"
         assert counts() == [0, 0, 0]
         state["bad_chat"] = False
         add_model = model_provider_service.add_model
         added: list[str] = []
 
-        async def fail_second(
-            db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False
-        ) -> dict[str, Any]:
+        async def fail_second(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, verified: bool | None = None) -> dict[str, Any]:
             added.append(registration.model_name)
             if registration.model_name == names[1]:
                 raise ValueError("Controlled second model failure")
-            return await add_model(db, tenant_id, provider_name, instance_name, registration, extra=extra, verified=verified)
+            return await add_model(db, tenant_id, provider_name, instance_name, registration, verified=verified)
 
         with monkeypatch.context() as patch:
             patch.setattr(model_provider_service, "add_model", fail_second)
@@ -300,7 +324,9 @@ def test_after5e_provider_discovery_web_sql(
             invalid_base_url="http://arbitrary.invalid",
         )
         assert counts() == [1, 0, 0], "Only the registered parent provider may remain until scratch DB DROP"
-        assert calls and any(call["path"].endswith("/chat/completions") for call in calls) and not state["errors"]
+        assert calls and any(call["path"].endswith(chat_suffix) for call in calls) and not state["errors"]
+        if provider == "Gemini":
+            assert {call["path"] for call in calls} == {"/v1/models", *(f"/v1/models/{name}:generateContent" for name in names)}
         if provider == "OpenRouter":
             assert {item["path"] for item in official_requests} == {"/api/v1/models", "/api/v1/chat/completions"}
         if provider == "VolcEngine":

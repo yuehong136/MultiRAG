@@ -48,7 +48,7 @@ func PasswordRecoveryOriginMiddleware() gin.HandlerFunc {
 			accepted := valid && u.Scheme == scheme && strings.EqualFold(u.Host, c.Request.Host)
 			if !accepted && valid {
 				if cfg := server.GetConfig(); cfg != nil {
-					for _, candidate := range cfg.Authentication.PasswordRecoveryOrigins {
+					for _, candidate := range cfg.Authentication().PasswordRecoveryOrigins {
 						if candidate == origin {
 							accepted = true
 							break

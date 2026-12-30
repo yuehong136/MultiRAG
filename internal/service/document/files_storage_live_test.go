@@ -21,13 +21,14 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
 )
 
 type documentFilesExternalConfig struct {
-	MinIO server.MinioConfig
+	MinIO serverconfig.MinioConfig
 	Redis struct {
 		Host, Password string
 		DB             int
@@ -162,14 +163,14 @@ type documentFilesLiveObjects struct {
 	gets, probes int
 }
 
-func (s *documentFilesLiveObjects) Get(bucket, key string, tenantID ...string) ([]byte, error) {
+func (s *documentFilesLiveObjects) Get(ctx context.Context, bucket, key string, tenantID ...string) ([]byte, error) {
 	s.gets++
-	return s.MinioStorage.Get(bucket, key, tenantID...)
+	return s.MinioStorage.Get(ctx, bucket, key, tenantID...)
 }
 
-func (s *documentFilesLiveObjects) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+func (s *documentFilesLiveObjects) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	s.probes++
-	return s.MinioStorage.ObjectExistsContext(ctx, bucket, key)
+	return s.MinioStorage.ObjectExists(ctx, bucket, key)
 }
 
 // TestDocumentFilesMinioRedis uses owned SQL rows, an initially absent bucket,
@@ -227,7 +228,7 @@ func TestDocumentFilesMinioRedis(t *testing.T) {
 		t.Fatal("owned F MinIO bucket creation failed")
 	}
 	cfg.MinIO.Bucket = cfg.Bucket
-	store, err := storage.NewMinioStorage(&cfg.MinIO)
+	store, err := storage.NewMinioStorage(cfg.MinIO)
 	if err != nil {
 		t.Fatal("real F MinIO adapter unavailable")
 	}
@@ -236,7 +237,7 @@ func TestDocumentFilesMinioRedis(t *testing.T) {
 	t.Setenv("SANDBOX_ARTIFACT_BUCKET", "sandbox-artifacts")
 	for key, data := range objects {
 		namespace, name, found := bytes.Cut([]byte(key), []byte("/"))
-		if !found || store.Put(string(namespace), string(name), data) != nil {
+		if !found || store.Put(t.Context(), string(namespace), string(name), data) != nil {
 			t.Fatal("owned F MinIO object creation failed")
 		}
 	}

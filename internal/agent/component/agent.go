@@ -137,7 +137,8 @@ func runEinoReActAgent(ctx context.Context, db *gorm.DB, p AgentParam) (*schema.
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
 		ToolCallingModel: chatModel,
 		ToolsConfig: compose.ToolsNodeConfig{
-			Tools: tools,
+			Tools:               tools,
+			ToolCallMiddlewares: agentInvocationMiddleware(ctx, p.Meta.Name),
 		},
 		MessageModifier: func(ctx context.Context, msgs []*schema.Message) []*schema.Message {
 			if p.SystemPrompt != "" {
@@ -209,12 +210,12 @@ func buildAgentInputMessages(ctx context.Context, p AgentParam) []*schema.Messag
 
 func buildAgentTools(ctx context.Context, p AgentParam) ([]einotool.BaseTool, error) {
 	for _, name := range p.Tools {
-		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "code_exec", "codeexec":
+		switch agenttool.RegistryKey(name) {
+		case "code_exec":
 			if stub, ok := agenttool.GetSandboxClient().(interface{ IsStubSandboxClient() bool }); ok && stub.IsStubSandboxClient() {
 				return nil, fmt.Errorf("%w: CodeExec has no configured Canvas sandbox", agenttool.ErrToolUnavailable)
 			}
-		case "retrieval", "searchmydataset", "search_my_dataset", "search_my_dateset":
+		case "retrieval":
 			if _, ok := agenttool.GetRetrievalService().(*agenttool.NLPRetrievalAdapter); !ok {
 				return nil, fmt.Errorf("%w: authorized retrieval is unavailable", agenttool.ErrToolUnavailable)
 			}
@@ -794,7 +795,7 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 		return append([]string(nil), x...), nil, true
 	case []any:
 		out := make([]string, 0, len(x))
-		params := make(map[string]map[string]any)
+		configs := make([]map[string]any, 0, len(x))
 		for _, item := range x {
 			switch tool := item.(type) {
 			case string:
@@ -802,6 +803,7 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 					continue
 				}
 				out = append(out, strings.TrimSpace(tool))
+				configs = append(configs, nil)
 			case map[string]any:
 				// Child agents are bound separately by agentFromDSL.
 				if isChildAgent(tool) {
@@ -812,9 +814,16 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 					continue
 				}
 				out = append(out, toolName)
-				if len(toolParams) != 0 {
-					params[strings.ToLower(strings.TrimSpace(toolName))] = toolParams
-				}
+				configs = append(configs, toolParams)
+			}
+		}
+		params := make(map[string]map[string]any)
+		for i, key := range agenttool.InstanceKeys(out) {
+			if key != "" {
+				// Do not let an empty Retrieval inherit a sibling's datasets.
+				params[key] = configs[i]
+			} else if len(configs[i]) != 0 {
+				params[strings.ToLower(out[i])] = configs[i]
 			}
 		}
 		return out, params, true
@@ -855,7 +864,7 @@ func mergeToolParams(base, overrides map[string]map[string]any) map[string]map[s
 	merged := make(map[string]map[string]any, len(base)+len(overrides))
 	for _, group := range []map[string]map[string]any{base, overrides} {
 		for name, params := range group {
-			if key := strings.ToLower(strings.TrimSpace(name)); key != "" && len(params) > 0 {
+			if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
 				merged[key] = maps.Clone(params)
 			}
 		}

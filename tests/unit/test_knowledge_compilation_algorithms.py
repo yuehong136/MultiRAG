@@ -13,23 +13,22 @@ from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProces
 from core.utils.compilation_store import CompilationStore
 
 
-@pytest.mark.parametrize("builder", ["raptor", "psi"])
-async def test_summary_tracks_leaf_evidence(monkeypatch: pytest.MonkeyPatch, builder: str) -> None:
-    raptor = Raptor(2, SimpleNamespace(max_length=4096), None, "{cluster_content}", tree_builder=builder)
+async def test_summary_tracks_leaf_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    raptor = Raptor(SimpleNamespace(max_length=4096), None, "{cluster_content}")
 
     async def summarize(*args: Any) -> tuple[str, np.ndarray]:
         return "合并主题\n摘要", np.array([1.0, 1.0])
 
     monkeypatch.setattr(raptor, "_summarize_texts", summarize)
     originals = [("A", [0, 1], ["a", "b"]), ("B", [1, 0], ["b", "c"])]
-    tree = await raptor(originals, 42, is_tree=True)
+    tree = await raptor(originals, is_tree=True)
     assert tree["title"] == "合并主题"
     assert sorted(tree["source_chunk_ids"]) == ["a", "b", "c"]
     assert len(originals) == 2
-    flat, layers = await raptor(originals, 42)
+    flat, layers = await raptor(originals)
     assert sorted(flat[-1][2]) == ["a", "b", "c"]
     assert layers == [(0, 2), (2, 3)]
-    assert await raptor(originals[:1], 42, is_tree=True) is None
+    assert await raptor(originals[:1], is_tree=True) is None
 
 
 def test_wiki_rejects_unknown_chunk_references_and_scaffolding() -> None:
@@ -94,7 +93,7 @@ async def test_skill_folders_are_unique_and_link_source_documents(monkeypatch: p
     chat = SimpleNamespace(max_length=4096, async_chat=AsyncMock(return_value="same-label"))
     docs = [{"id": str(i), "chunks": [{"content_with_weight": f"Doc {i}"}]} for i in range(10)]
     monkeypatch.setattr(Raptor, "_summarize_texts", AsyncMock(return_value=("topic", np.array([1.0, 2.0]))))
-    monkeypatch.setattr(Raptor, "clustering", lambda self, vecs, seed: (2, [i % 2 for i in range(len(vecs))]))
+    monkeypatch.setattr(Raptor, "clustering", lambda self, vecs: (2, [i % 2 for i in range(len(vecs))]))
     rows = await generate_skills("kb", docs, chat, None, lambda: False)
     assert len({r["id"] for r in rows}) == len(rows) == 13
     tree = json.loads(rows[-1]["skill_with_weight"])
@@ -241,7 +240,7 @@ async def test_cancel_during_model_decision_is_never_downgraded(monkeypatch: pyt
         await structure.validate_and_correct_chain([_row("A", relation="B"), _row("A", relation="C")], {}, None, "timeline")
 
 
-@pytest.mark.parametrize("indices", [[True], [-1], [0, 2], ["1"], None])
+@pytest.mark.parametrize("indices", [[True], [-1], [0, 2], ["1"], [0, 0], None])
 async def test_invalid_duplicate_indices_keep_every_incoming_row(monkeypatch: pytest.MonkeyPatch, indices: Any) -> None:
     judge = AsyncMock(return_value={"groups": [{"group_id": "0", "duplicate_indices": indices, "merged": {"name": "Unexpected"}}]})
     monkeypatch.setattr(structure, "gen_json", judge)
@@ -499,3 +498,71 @@ async def test_tree_embedding_mismatch_preserves_workspace_and_tenant_scope() ->
             await structure._struct_upsert_tree_graph_rows(graph, "tenant", "kb", "doc", _Vectors(), key)
         assert len(store.rows) == 3
         assert {r["compilation_template_ids"][0] for r in store.rows.values() if r["id"] != "old"} == {"tree1", "tree2"}
+
+
+@pytest.mark.parametrize(("window", "output", "width"), [(300, 0, 2), (900, 100, 2), (0, 50, 6), (0, 0, 6), (25, 10, 1)])
+def test_compilation_batches_respect_context_and_output_independently(monkeypatch: pytest.MonkeyPatch, window: int, output: int, width: int) -> None:
+    monkeypatch.setattr(structure, "num_tokens_from_string", lambda text: 10)
+    monkeypatch.setattr(structure, "knowledge_compile_gen_conf", lambda chat: {"max_completion_tokens": output})
+    chat = SimpleNamespace(max_length=window)
+    pending = {str(i): [_row(f"incoming {i}")] for i in range(6)}
+    survivors = {key: _row(f"existing {key}") for key in pending}
+    batches = structure._merge_batches(pending, survivors, chat)
+    assert [len(batch) for batch in batches] == [width] * (6 // width)
+    assert [row["id"] for batch in batches for row, _ in batch] == [row["id"] for row in survivors.values()]
+    assert not any(pending.values())
+
+
+async def test_compilation_judgments_split_and_update_survivors_between_rounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    chat = SimpleNamespace(max_length=300, model_config={"llm_name": "deepseek-v4-flash"})
+    assert structure._merge_limits(chat) == (60, 6553)
+    monkeypatch.setattr(structure, "num_tokens_from_string", lambda text: 10)
+    seen = []
+
+    async def judge(system: str, prompt: str, model: Any, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        assert gen_conf["max_completion_tokens"] == 32768
+        payload = json.loads(prompt)
+        assert len(payload) == 1 and len(payload[0]["incoming"]) == 2
+        seen.append(payload[0]["existing"]["name"])
+        return {"groups": [{"group_id": "0", "duplicate_indices": [0, 1], "merged": {"name": f"round {len(seen)}"}}]}
+
+    monkeypatch.setattr(structure, "gen_json", judge)
+    old = _row("start")
+    stage = CompilationStore("t", "kb", [], [old])
+    embedding = _Vectors()
+    with stage.activate():
+        stats = await structure.merge_compiled_structures([_row(f"in {i}") for i in range(4)], chat, embedding, "t", "kb", local_aliases={})
+    assert stats["updated"] == 1 and stats["inserted"] == 0
+    assert seen == ["start", "round 1"] and embedding.texts == ["round 2"]
+    assert stage.rows[old["id"]]["source_chunk_ids"] == ["start", "in 0", "in 1", "in 2", "in 3"]
+
+
+async def test_compilation_leaf_limits_survive_cancellation_and_multiple_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.asyncio_utils import LoopLocalSemaphore
+
+    gate = LoopLocalSemaphore(1)
+    monkeypatch.setattr(structure, "chat_limiter", gate)
+    started = asyncio.Event()
+    order = []
+
+    class Chat:
+        async def async_chat(self, system: str, history: list[dict[str, Any]], **kwargs: Any) -> str:
+            order.append(system)
+            if system == "hold":
+                started.set()
+                await asyncio.Event().wait()
+            return system
+
+    first, second = [structure.LLMCallPool(1).wrap(Chat(), priority=20) for _ in range(2)]
+    async with asyncio.timeout(4):
+        blocked = asyncio.create_task(first.async_chat("hold", []))
+        await started.wait()
+        resumed = asyncio.create_task(second.async_chat("next", []))
+        await asyncio.sleep(0)
+        assert order == ["hold"] and gate.locked()
+        blocked.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await blocked
+        assert await resumed == "next" and order == ["hold", "next"]
+        assert not gate.locked()
+        assert not first.pool.active_count and not second.pool.active_count

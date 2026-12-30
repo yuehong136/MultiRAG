@@ -13,6 +13,18 @@ import (
 	"multirag/internal/testsupport/ingestiondb"
 )
 
+func TestDocumentRaptorPatch(t *testing.T) {
+	for _, raw := range []any{nil, false, map[string]any{"tree_order": 4}, map[string]any{"max_token": 511}, map[string]any{"threshold": 0.1}, map[string]any{"clustering_ratio": "0"}} {
+		_, err := documentPipelineSwitch(nil, &entity.Knowledgebase{}, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserConfig: map[string]any{"raptor": raw}})
+		if err == nil {
+			t.Fatalf("invalid RAPTOR settings were accepted: %#v", raw)
+		}
+	}
+	if _, err := documentPipelineSwitch(nil, &entity.Knowledgebase{}, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserConfig: map[string]any{"raptor": map[string]any{"do_raptor": true, "clustering_threshold": 0.0, "clustering_ratio": 1.0}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDocumentPipelinePatch(t *testing.T) {
 	db := ingestiondb.Open(t)
 	if err := db.AutoMigrate(&entity.UserCanvas{}); err != nil {

@@ -36,13 +36,13 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		t.Skip("requires owned provider-instance scratch config")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(configPath); err != nil {
+	if err := server.Init(configPath); err != nil {
 		t.Fatal("read owned config failed")
 	}
-	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_provider_instances_") {
+	if !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_provider_instances_") {
 		t.Fatal("requires owned scratch DB")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -53,7 +53,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,6 +569,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	exerciseCatalogDeletionRace(t, svc, readback)
 	exerciseInstanceModelEdit(t, svc, readback, request, fixtures[0].URL+"/v1")
 	exerciseProviderToolMatrix(t, svc, readback, request)
+	exerciseSoMarkModels(t, readback, request)
 	exerciseMistralOCR(t, svc, readback, request)
 	exerciseMistralMedia(t, svc, readback, request)
 	exerciseStepFunRegions(t, svc, readback, request)
@@ -793,11 +794,14 @@ func exerciseStepFunRegions(t *testing.T, svc *service.ModelProviderService, db 
 	var calls atomic.Int32
 	server := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
-		token := "local-cn"
-		if n > 2 {
+		token, path := "local-cn", "/custom/v1/chat/completions"
+		switch {
+		case n > 3:
+			token, path = "local-plan", "/step_plan/v1/chat/completions"
+		case n > 2:
 			token = "local-global"
 		}
-		if r.URL.Path != "/custom/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+token {
+		if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("StepFun endpoint or credential mismatch")
 		}
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
@@ -842,5 +846,105 @@ func exerciseStepFunRegions(t *testing.T, svc *service.ModelProviderService, db 
 	result, err := model.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "hi"}}, nil, nil)
 	if err != nil || result == nil || result.Answer == nil || *result.Answer != "ok" || calls.Load() != 3 {
 		t.Fatal("reloaded StepFun binding", err)
+	}
+
+	for _, change := range []map[string]any{
+		{"region": "plan"},
+		{"region": "plan", "api_key": "local-plan", "base_url": "https://api.stepfun.com/v1"},
+		{"region": "china", "api_key": "local-cn", "base_url": "https://api.stepfun.com/step_plan/v1"},
+	} {
+		check("PUT", "/instances/lab", "owner", change, false)
+		read("default")
+	}
+	if calls.Load() != 3 {
+		t.Fatal("invalid subscription edits contacted provider")
+	}
+	base = server.URL + "/step_plan/v1"
+	plan := map[string]any{"region": "plan", "api_key": "local-plan", "base_url": base, "model_ids": []string{"step-3.5-flash"}}
+	check("POST", "/connection", "owner", plan, true)
+	delete(plan, "model_ids")
+	check("PUT", "/instances/lab", "owner", plan, true)
+	read("plan")
+	model, err = svc.GetChatModel(t.Context(), "owner-tenant", "step-3.5-flash@lab@StepFun")
+	if err != nil {
+		t.Fatal("load Step Plan", err)
+	}
+	result, err = model.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "hello"}}, nil, nil)
+	if err != nil || result == nil || result.Answer == nil || *result.Answer != "ok" || calls.Load() != 5 {
+		t.Fatal("reloaded Step Plan binding", err)
+	}
+}
+
+// SoMark is an ingestion parser. Use a tenant registration, without pretending
+// it has a chat driver or probing the external cloud service.
+func exerciseSoMarkModels(t *testing.T, db *sql.DB, request func(string, string, string, map[string]any) (int, map[string]any)) {
+	t.Helper()
+	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "parser-somark", ProviderName: "SoMark", TenantID: "owner-tenant"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := service.EncodeProviderInstanceExtra("default", "https://parser.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"somark_api_key":"private-token","somark_image_format":"url","somark_enable_image_understanding":true,"SOMARK_ENABLE_TABLE_IMAGE":"0","hidden":"private-value"}`
+	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "parser-office", ProviderID: "parser-somark", InstanceName: "office", Status: "active", Extra: endpoint, APIKey: legacy}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "/api/v1/providers/SoMark/instances/office"
+	const path = prefix + "/models"
+	send := func(method, path string, payload map[string]any) any {
+		t.Helper()
+		status, response := request(method, path, "owner", payload)
+		if status != 200 || response["code"] != float64(0) || strings.Contains(fmt.Sprint(response), "private-") {
+			t.Fatalf("SoMark %s failed or leaked a secret: %d %v", method, status, response["code"])
+		}
+		return response["data"]
+	}
+	model := func(name string, enabled bool) map[string]any {
+		return map[string]any{"model_name": name, "model_type": []string{"ocr"}, "max_tokens": 0, "extra": map[string]any{"is_tools": false, "somark_enable_image_understanding": enabled, "somark_formula_format": "mathml"}}
+	}
+	created := send("POST", path, map[string]any{"models": []any{model("reports", false), model("figures", true)}}).([]any)
+	if len(created) != 2 {
+		t.Fatal("missing parser models")
+	}
+	id := created[0].(map[string]any)["id"].(string)
+	update := map[string]any{"model_id": id, "extra": map[string]any{"somark_image_format": "base64", "somark_enable_text_cross_page": true}}
+	row := send("PATCH", path+"/reports", update).(map[string]any)
+	if row["extra"].(map[string]any)["somark_image_format"] != "base64" {
+		t.Fatal("missing patch response")
+	}
+	for _, user := range []string{"other", "owner"} {
+		bad := map[string]any{"somark_enable_image_understanding": "false"}
+		if user == "other" {
+			bad = map[string]any{"somark_image_format": "none"}
+		}
+		if _, response := request("PATCH", path+"/reports", user, map[string]any{"extra": bad}); response["code"] == float64(0) {
+			t.Fatal("accepted invalid update")
+		}
+	}
+	for _, rotate := range []bool{false, true} {
+		if rotate {
+			send("PUT", prefix, map[string]any{"api_key": "private-rotated"})
+		}
+		rows := send("GET", path, nil).([]any)
+		if len(rows) != 2 {
+			t.Fatal("inventory changed size")
+		}
+		for _, value := range rows {
+			row := value.(map[string]any)
+			extra := row["extra"].(map[string]any)
+			changed := row["name"] == "reports"
+			if extra["is_tools"] != false || extra["somark_enable_table_image"] != false || extra["somark_enable_image_understanding"] != !changed || extra["somark_formula_format"] != "mathml" || extra["somark_image_format"] != map[bool]string{true: "base64", false: "url"}[changed] {
+				t.Fatal("cross-model options or missing explicit false")
+			}
+			var stored, credential string
+			if err := db.QueryRow("SELECT m.extra, i.api_key FROM tenant_model m JOIN tenant_model_instance i ON m.instance_id=i.id WHERE m.id=$1", row["id"]).Scan(&stored, &credential); err != nil {
+				t.Fatal(err)
+			}
+			var attrs map[string]any
+			if json.Unmarshal([]byte(stored), &attrs) != nil || attrs["somark_enable_image_understanding"] != !changed || (attrs["somark_enable_text_cross_page"] == true) != changed || credential != map[bool]string{true: "private-rotated", false: legacy}[rotate] {
+				t.Fatal("SQL readback mismatch")
+			}
+		}
 	}
 }

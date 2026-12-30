@@ -24,7 +24,21 @@ func NewHuggingFaceModel(baseURL map[string]string, suffix URLSuffix) *HuggingFa
 		suffix.Chat = "v1/chat/completions"
 	}
 	driver := newOpenAIChatDriver(baseURL, suffix, "huggingface", huggingFaceChatBody)
-	driver.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	driver.parser = OpenAIParserConfig
+	// The router can coexist with deployment roots in a regional map.
+	// A routed /v1 instance must never inherit a local default's policy.
+	if len(baseURL) > 0 {
+		local := true
+		for _, base := range baseURL {
+			if !IsHuggingFaceInferenceRoot(base) {
+				local = false
+				break
+			}
+		}
+		if local {
+			driver.httpClient.Transport = localModelTransport()
+		}
+	}
 	return &HuggingFaceModel{driver}
 }
 
@@ -82,6 +96,7 @@ func (h *HuggingFaceModel) Embed(ctx context.Context, name *string, texts []stri
 	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	driver := newOpenAIChatDriver(map[string]string{"default": parsed.String()}, h.URLSuffix, h.Name(), huggingFaceChatBody)
+	driver.parser = OpenAIParserConfig
 	driver.httpClient = h.httpClient
 	if h.URLSuffix.Embedding == "" {
 		return nil, fmt.Errorf("huggingface: embedding endpoint is not configured")

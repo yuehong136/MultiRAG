@@ -45,7 +45,6 @@ def _install_common_fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         "get_by_id",
         lambda _db, kb_id: Obj(id=kb_id, name="Dataset One", status=StatusEnum.VALID.value),
     )
-    monkeypatch.setattr(chat_api, "ensure_tenant_model_id_for_params", lambda _db, _tenant_id, req: req)
 
 
 def test_create_without_registered_default_does_not_store_a_display_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,8 +60,8 @@ def test_vision_capability_matches_for_validation_and_binding(monkeypatch: pytes
     monkeypatch.setattr(chat_api.TenantLLMService, "get_api_key", lambda _db, owner, identifier, kind: Obj(id=model_id) if (owner, identifier, kind) == ("owner", model_id, "image2text") else None)
     params = {"llm_id": model_id, "llm_setting": {"model_type": capabilities}}
     with Session() as db:
-        assert chat_api._validate_llm_id(db, "owner", model_id, params["llm_setting"]) is None
-        assert chat_api.ensure_tenant_model_id_for_params(db, "owner", params)["tenant_llm_id"] == model_id
+        assert chat_api._bind_chat_models(db, "owner", params) is None
+        assert params["tenant_llm_id"] == model_id
 
 
 def test_prepare_create_payload_accepts_restful_shape(monkeypatch):
@@ -441,8 +440,8 @@ def test_list_chats_returns_restful_shape(client: Any, monkeypatch: pytest.Monke
         assert joined == ["tenant-unit"]
         assert user_id == "user-unit"
         assert owner_ids_only is True
-        assert page == 0
-        assert page_size == 0
+        assert page == 1
+        assert page_size == 30
         assert orderby == "create_time"
         assert desc is True
         assert keywords == ""
@@ -459,7 +458,8 @@ def test_list_chats_returns_restful_shape(client: Any, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(chat_api.DialogService, "get_by_tenant_ids", fake_get_by_tenant_ids)
 
-    resp = client.get("/api/v1/chats?id=chat-1&page=0&page_size=0")
+    assert client.get("/api/v1/chats?id=chat-1&page=0&page_size=0").status_code == 422
+    resp = client.get("/api/v1/chats?id=chat-1")
 
     assert resp.status_code == 200
     body = resp.json()
@@ -488,7 +488,7 @@ def test_build_session_response_renames_chat_fields():
     assert "_sa_instance_state" not in result
 
 
-def test_list_sessions_uses_restful_shape_and_all_rows(client, monkeypatch):
+def test_list_sessions_uses_restful_shape_and_bounded_window(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """HTTP 契约式：所有权校验经真实 _owned_chat_exists 走 DialogService 桩。"""
     captured = {}
     monkeypatch.setattr(chat_api.DialogService, "query", lambda _db, **_kw: [Obj(id="chat-1")])
@@ -517,13 +517,13 @@ def test_list_sessions_uses_restful_shape_and_all_rows(client, monkeypatch):
 
     monkeypatch.setattr(chat_api.ConversationService, "get_list", fake_get_list)
 
-    resp = client.get("/api/v1/chats/chat-1/sessions?id=session-1&name=Demo&page=1&page_size=0&user_id=user-1")
+    resp = client.get("/api/v1/chats/chat-1/sessions?id=session-1&name=Demo&page=1&page_size=100&user_id=user-1")
 
     body = resp.json()
     assert captured == {
         "chat_id": "chat-1",
         "page": 1,
-        "page_size": 0,
+        "page_size": 100,
         "orderby": "create_time",
         "desc": True,
         "session_id": "session-1",
@@ -572,7 +572,8 @@ def test_session_completion_non_stream_reads_ids_from_body(monkeypatch: pytest.M
 
     async def fake_async_chat(dialog_arg: Any, messages_arg: list[dict[str, Any]], db_arg: AsyncSession, stream: bool = True, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         assert dialog_arg is not dialog
-        assert all(getattr(dialog_arg, key) == value for key, value in dialog.to_dict().items())
+        expected = {**dialog.to_dict(), "llm_setting": {"thinking": "disabled"}}
+        assert {key: getattr(dialog_arg, key) for key in expected} == expected
         assert dialog_arg.llm_setting is not dialog.llm_setting
         dialog_arg.llm_setting["max_tokens"] = 0
         assert db_arg is db_stub
@@ -623,11 +624,10 @@ def test_direct_completion_uses_registered_default_model_id(monkeypatch: pytest.
     assert dialog.llm_id == dialog.tenant_llm_id == model_id
 
 
-def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
+def test_related_questions_uses_search_chat_config(monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession) -> None:
     monkeypatch.setattr(chat_api.UserTenantService, "get_membership", lambda *_a, **_kw: Obj(role="owner"))
     monkeypatch.setattr(chat_api.TenantService, "get_or_none", lambda *_a, **_kw: Obj(id="tenant-1", status="1"))
-    """直调式：AsyncSession 化后 db 走 run_sync facade，桩收到的是 facade 同步 session。"""
-    captured = {}
+    captured: dict[str, Any] = {}
     model_id = "5" * 32
     monkeypatch.setattr(
         chat_api.SearchService,
@@ -641,7 +641,7 @@ def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
         },
     )
 
-    def fake_get_model_config(db, tenant_id, model_type, model_name):
+    def fake_get_model_config(db: Session, tenant_id: str, model_type: str, model_name: str) -> dict[str, str]:
         captured["model_lookup"] = (db, tenant_id, model_type, model_name)
         return {"id": model_id}
 
@@ -650,11 +650,11 @@ def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
     monkeypatch.setattr(chat_api, "load_prompt", lambda name: f"prompt:{name}")
 
     class FakeLLMBundle:
-        def __init__(self, db, tenant_id, config):
+        def __init__(self, db: Session, tenant_id: str, config: dict[str, Any]) -> None:
             self.db = db
             captured["bundle"] = (db, tenant_id, config)
 
-        async def async_chat(self, prompt, messages, gen_conf):
+        async def async_chat(self, prompt: str, messages: list[dict[str, Any]], gen_conf: dict[str, Any]) -> str:
             captured["chat"] = (prompt, messages, gen_conf)
             return "1. first term\n2. second term\nnot numbered"
 
@@ -673,7 +673,7 @@ def test_related_questions_uses_search_chat_config(monkeypatch, async_db):
     assert captured["bundle"][1:] == ("tenant-1", {"id": model_id})
     assert captured["chat"][0] == "prompt:related_question"
     assert captured["chat"][1][0]["content"] == "\nKeywords: hybrid search\nRelated search terms:\n    "
-    assert captured["chat"][2] == {"temperature": 0.4}
+    assert captured["chat"][2] == {"temperature": 0.4, "top_p": 0.3, "frequency_penalty": 0.7, "presence_penalty": 0.4}
     assert body["data"] == ["first term", "second term"]
 
 
@@ -705,21 +705,29 @@ def test_legacy_conversation_app_remains_deprecated_for_compatibility():
 
 
 @pytest.mark.parametrize("page", ["-1", "1.5", "1.0", "NaN", "inf", "true", ""])
-def test_session_invalid_page_rejects_before_database(client: Any, monkeypatch: pytest.MonkeyPatch, page: str) -> None:
+def test_session_invalid_page_stops_before_session_lookup(client: Any, monkeypatch: pytest.MonkeyPatch, page: str) -> None:
     import sys
 
     route = sys.modules["api.apps.restful_apis.chat"]
-    calls: list[str] = []
+    calls: list[tuple[Any, ...]] = []
 
-    def forbidden(*args: Any, **kwargs: Any) -> None:
-        calls.append("database")
-        raise AssertionError("invalid page must not reach ownership or session query")
+    def allowed(db: Any, tenant_id: str, chat_id: str) -> bool:
+        calls.append(("owner", chat_id))
+        return chat_id == "chat-1"
 
-    monkeypatch.setattr(route, "_owned_chat_exists", forbidden)
-    monkeypatch.setattr(route.ConversationService, "get_list", forbidden)
+    def sessions(db: Any, chat_id: str, number: int, size: int, *rest: Any) -> list[dict[str, Any]]:
+        calls.append(("list", chat_id, number, size))
+        return []
+
+    monkeypatch.setattr(route, "_owned_chat_exists", allowed)
+    monkeypatch.setattr(route.ConversationService, "get_list", sessions)
     response = client.get("/api/v1/chats/chat-1/sessions", params={"page": page})
-    assert response.status_code == 422
+    assert response.status_code == 422 and response.json()["detail"][0]["loc"] == ["query", "page"]
+    assert client.get("/api/v1/chats/other/sessions", params={"page": page}).status_code == 422
     assert calls == []
+    assert client.get("/api/v1/chats/chat-1/sessions").json()["data"] == []
+    assert client.get("/api/v1/chats/other/sessions").json()["code"] == 109
+    assert calls == [("owner", "chat-1"), ("list", "chat-1", 1, 30), ("owner", "other")]
 
 
 def test_comparison_requires_own_history_and_no_saved_session() -> None:
@@ -729,12 +737,17 @@ def test_comparison_requires_own_history_and_no_saved_session() -> None:
     request = chat_api.SessionCompletionRequest
     request.model_rebuild(_types_namespace=vars(chat_api))
     assert request(**data).store_history_messages is True
-    ephemeral = {**data, "store_history_messages": False, "pass_all_history_messages": True}
+    ephemeral = {"chat_id": "app", "messages": [{"role": "user", "content": "Compare"}], "store_history_messages": False}
     assert request(**ephemeral).store_history_messages is False
+    with pytest.raises(ValidationError):
+        request(**data, store_history_messages=False)
     for updates in (
         {"session_id": "stored"},
         {"conversation_id": "stored"},
         {"pass_all_history_messages": False},
+        {"pass_all_history_messages": True},
+        {"store_history_messages": True},
+        {"pass_all_history": True},
         {"store_history": False},
         {"store_history_messages": "false"},
         {"store_history_messages": None},

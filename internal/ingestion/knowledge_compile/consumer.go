@@ -3,6 +3,7 @@ package knowledgecompile
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -60,15 +61,29 @@ type consumer struct {
 	resolve kc.DepsResolver
 }
 
-func (w consumer) prepare(ctx context.Context, c claim) (string, error) {
+func (w consumer) prepare(ctx context.Context, c claim) (preparedPublication, error) {
 	kb, tenant, err := authorize(w.db.WithContext(ctx), c.scope, false)
 	if err != nil {
-		return "", err
+		return preparedPublication{}, err
 	}
 	binding := ModelScope(kb, tenant)
-	products, err := readProducts(ctx, w.db, c.scope)
+	binding.Variant = kc.VariantStructure
+	var job entity.KnowledgeCompileJob
+	if err := c.owned(w.db.WithContext(ctx)).Select("applied", "published", "wiki_task_id", "wiki_actor", "wiki_state").Take(&job).Error; err != nil {
+		return preparedPublication{}, err
+	}
+	rows, err := manifest(c.scope, job.Published)
 	if err != nil {
-		return "", err
+		return preparedPublication{}, err
+	}
+	managed := job.WikiTaskID != "" || job.WikiState != ""
+	var pages []map[string]any
+	if managed {
+		rows, pages = splitWiki(rows)
+	}
+	products, retained, err := w.readChanges(ctx, kb, c, job.Applied, rows)
+	if err != nil {
+		return preparedPublication{}, err
 	}
 	// A document can select a model explicitly even when the tenant has
 	// no chat default. Only a cross-document semantic judgment needs one.
@@ -88,11 +103,19 @@ func (w consumer) prepare(ctx context.Context, c claim) (string, error) {
 		}
 		return deps, nil
 	})
+	if managed {
+		products = slices.DeleteFunc(products, func(p kc.Product) bool { return p.Variant == kc.VariantWiki })
+	}
 	merged, err := deduplicate(ctx, products, resolve, binding.LLMID)
 	if err != nil {
-		return "", err
+		return preparedPublication{}, err
 	}
-	return datasetRows(c.scope, merged)
+	delta, update, err := w.prepareWiki(ctx, c, kb, tenant, job, pages)
+	if err != nil {
+		return preparedPublication{}, err
+	}
+	data, err := datasetRows(c.scope, append(merged, delta.Products...), append(retained, delta.Retained...))
+	return preparedPublication{data: data, wiki: update}, err
 }
 
 func (w consumer) heartbeat(ctx context.Context, c claim, message common.CompilationMessage, cancel context.CancelFunc) error {
@@ -122,10 +145,17 @@ func (w consumer) process(ctx context.Context, key scope, message common.Compila
 	if err != nil || c == nil {
 		return err
 	}
+	return w.execute(ctx, c, message)
+}
+
+func (w consumer) execute(ctx context.Context, c *claim, message common.CompilationMessage) (result error) {
 	defer func() {
 		if result != nil {
 			release, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
+			if ctx.Err() == nil && !errors.Is(result, errClaimLost) {
+				result = errors.Join(result, c.failWiki(release, w.db))
+			}
 			result = errors.Join(result, w.release(release, *c))
 		}
 	}()
@@ -157,7 +187,15 @@ func (w consumer) process(ctx context.Context, key scope, message common.Compila
 	}
 	bounded, stop := context.WithTimeout(ctx, min(45*time.Second, w.ttl/2))
 	defer stop()
-	return w.publish(bounded, w.db, *c, data)
+	if err := w.publish(bounded, w.db, *c, data); err != nil {
+		return err
+	}
+	// SQL has published and released this revision. Failure of this secondary
+	// projection is recoverable via nav_applied and must not undo publication.
+	if err := ReconcileNavigation(ctx, w.db, c.TenantID, c.DatasetID, c.revision); err != nil && ctx.Err() == nil {
+		common.Warn("Published compilation awaiting navigation refresh")
+	}
+	return nil
 }
 
 func (w consumer) receive(ctx context.Context, m common.CompilationMessage) error {

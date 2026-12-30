@@ -1,6 +1,10 @@
 package models
 
-import "testing"
+import (
+	"fmt"
+	"net/http"
+	"testing"
+)
 
 type noInstanceDriver struct{ ModelDriver }
 
@@ -61,5 +65,34 @@ func TestPreconfiguredDriver(t *testing.T) {
 	explicit, err := (*ProviderManager)(nil).GetPreconfiguredDriver("DUMMY", "https://local.invalid/")
 	if dummy, ok := explicit.(*DummyModel); err != nil || !ok || dummy.BaseURL["default"] != "https://local.invalid" || dummy.URLSuffix.Chat != "chat/completions" {
 		t.Fatalf("explicit dummy: %T, %v", explicit, err)
+	}
+}
+
+func TestPreconfiguredNVIDIAKeepsCustomChatEndpointAndPool(t *testing.T) {
+	suffix := URLSuffix{Chat: "custom/chat", Models: "custom/catalog"}
+	prototype := NewNVIDIAModel(map[string]string{"default": "https://catalog.invalid"}, suffix)
+	pm := &ProviderManager{Providers: []Provider{{Name: "NVIDIA", ModelDriver: prototype, URLSuffix: suffix}}}
+	for _, slot := range []string{"west", "east"} {
+		t.Run(slot, func(t *testing.T) {
+			t.Parallel()
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/"+slot+"/custom/chat" || r.Header.Get("Authorization") != "Bearer "+slot {
+					t.Errorf("misrouted request for %s: %s %s", slot, r.Method, r.URL.Path)
+				}
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, slot)
+			}))
+			got, err := pm.GetPreconfiguredDriver(" nvidia ", server.URL+"/"+slot+"///")
+			instance, ok := got.(*NVIDIAModel)
+			if err != nil || !ok || instance == prototype {
+				t.Fatalf("unexpected instance %T: %v", got, err)
+			}
+			if instance.httpClient == prototype.httpClient || instance.httpClient.Transport != prototype.httpClient.Transport || instance.httpClient.CheckRedirect == nil || !instance.optionalDiscoveryKey {
+				t.Fatal("instance lost NVIDIA client options or transport lifetime")
+			}
+			result, err := instance.ChatWithMessages(t.Context(), "served", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: &slot}, nil, nil)
+			if err != nil || result == nil || result.Answer == nil || *result.Answer != slot || prototype.BaseURL["default"] != "https://catalog.invalid" {
+				t.Fatalf("chat isolation: %#v %v", result, err)
+			}
+		})
 	}
 }

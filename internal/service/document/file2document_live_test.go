@@ -13,7 +13,8 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	coresvc "multirag/internal/service"
 	"multirag/internal/testsupport/docindex"
 	"multirag/internal/testsupport/scratch"
@@ -58,11 +59,11 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(folder, location, []byte("abc")); err != nil {
+	if err := f.Store.Put(t.Context(), folder, location, []byte("abc")); err != nil {
 		t.Fatal(err)
 	}
 	index := &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{}}
-	s := &File2DocumentService{db: f.DB, objects: f.Store, deletion: NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch)}
+	s := &File2DocumentService{db: f.DB, objects: f.Store, deletion: NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, serverconfig.EngineElasticsearch)}
 	link := func(files, kbs []string, mode string) error {
 		return s.LinkToDatasets(t.Context(), owner, coresvc.LinkToDatasetsRequest{FileIDs: files, KBIDs: kbs}, mode)
 	}
@@ -237,7 +238,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.DB.Model(&entity.Knowledgebase{}).Where("id=?", a).Update("doc_num", 1)
-	if err := f.Store.Put(a, sourceLocation, []byte("xyz")); err != nil {
+	if err := f.Store.Put(t.Context(), a, sourceLocation, []byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
 	keys := f.ObjectKeys(t)
@@ -250,7 +251,22 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal("unconfirmed copy compensation")
 	}
 	assertCount(b, 0)
-	if err := link([]string{sourceFile}, []string{b}, "replace"); err != nil {
+	// An empty or stale explicit removal scope cannot affect an existing link.
+	updateSource := func(targets, removed []string) error {
+		return s.LinkToDatasets(t.Context(), owner, coresvc.LinkToDatasetsRequest{FileIDs: []string{sourceFile}, KBIDs: targets, RemoveKBIDs: removed}, "replace")
+	}
+	if err := updateSource([]string{}, []string{b}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(keys, f.ObjectKeys(t)) {
+		t.Fatal("stale removal rewrote source")
+	}
+	if err := updateSource([]string{b}, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(a, 1)
+	assertCount(b, 1)
+	if err := updateSource([]string{}, []string{a, a}); err != nil {
 		t.Fatal(err)
 	}
 	assertCount(a, 0)
@@ -263,7 +279,11 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ReadObject(t, b, copiedLocation, []byte("xyz"))
-	if err := link([]string{sourceFile}, []string{}, "replace"); err != nil {
+	var kept string
+	if err := f.Read.QueryRow("SELECT source_type FROM t_ai_files WHERE id=$1", sourceFile).Scan(&kept); err != nil || kept != "knowledgebase" {
+		t.Fatal("partial unlink changed KB file", kept, err)
+	}
+	if err := updateSource([]string{}, []string{b}); err != nil {
 		t.Fatal(err)
 	}
 	assertCount(b, 0)
@@ -315,7 +335,7 @@ func TestFileLinkScratchLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.DB.Model(&entity.Knowledgebase{}).Where("id=?", a).Update("doc_num", 3)
-	if err := f.Store.Put(a, sharedLocation, []byte("def")); err != nil {
+	if err := f.Store.Put(t.Context(), a, sharedLocation, []byte("def")); err != nil {
 		t.Fatal(err)
 	}
 	if err := link([]string{sharedFile}, []string{b}, "replace"); err != nil {
@@ -363,11 +383,11 @@ func TestFileLinkReplaceSerializesRetirement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.Store.Put(root, location, []byte("abc")); err != nil {
+	if err := f.Store.Put(t.Context(), root, location, []byte("abc")); err != nil {
 		t.Fatal(err)
 	}
 	index := &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{}, Rows: map[string]map[string]any{}, Metadata: map[string]string{}, ExpectedBase: map[string]string{}}
-	deleter := NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, server.EngineElasticsearch)
+	deleter := NewDocumentDeleteService(f.DB, f.Redis, index, f.Store, serverconfig.EngineElasticsearch)
 	s := &File2DocumentService{db: f.DB, objects: f.Store, deletion: deleter}
 	request := func(kb string) coresvc.LinkToDatasetsRequest {
 		return coresvc.LinkToDatasetsRequest{FileIDs: []string{file}, KBIDs: []string{kb}}

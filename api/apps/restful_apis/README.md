@@ -33,8 +33,10 @@ JWT/API key 认证、聊天归属校验和请求验证。
 `message`/`messages`/`reference` 不可改，客户端不能改写会话 ID、聊天 ID 或用户归属。
 
 `POST /api/v1/chat/completions` 接收非空 `messages`，或仅传 `question`；最后一条消息须为 user。
-有会话时默认使用服务器历史并追加本次最后一条 user 消息；显式传布尔
-`pass_all_history_messages=true` 才使用提交的完整分支历史，并保留匹配轮次的已有引用。
+普通会话省略 `store_history_messages`，默认使用服务器历史并追加本次最后一条 user 消息。
+重生成时显式传布尔 `pass_all_history_messages=true` 使用提交的完整分支历史，并保留匹配轮次的已有引用。
+临时对比使用 `store_history_messages=false` 并传每个模型自己的完整 `messages`，不传会话 ID 或
+`pass_all_history_messages`。该模式不创建或更新会话。显式 `true`、短别名及仅有 `question` 的临时请求均被拒绝。
 `session_id` 缺省或为空时回落 `conversation_id`；两者同时非空但不一致时拒绝请求。
 布尔、消息和附件格式在调用前校验；附件通过认证用户的上传登记恢复服务器 descriptor。
 `doc_ids` 只限定本次提问：顶层为逗号分隔字符串，最后一条消息上为数组，两处不一致时拒绝。
@@ -108,7 +110,7 @@ SDK `/retrieval` 对 `document_ids`、非空 `metadata_condition` 与 `use_kg` �
 普通检索过滤禁用 chunk；图谱读取保留隐藏图谱产物，文档子图还过滤 `removed_kwd=Y`。
 Web 检索工作台、搜索应用和 Python 管理 CLI 已迁入这些 REST 入口；
 旧 `/v1/chunk/retrieval_test`、`/v1/chunk/knowledge_graph` 已移除。
-其他 chunk 管理入口及独立 SDK `/retrieval`、`/searchbots/retrieval_test` 不随之退役。
+其他 chunk 管理入口及独立 SDK `/retrieval`、`/searchbots/retrieval` 不随之退役。
 
 普通文档检索的[公共检索器](../../../core/nlp/search.py)在索引候选返回后、rerank 前，
 用短异步 SQL 会话批量核对文档是否存在。SQL 行已删除、缺少文档 ID 或缺少候选字段的

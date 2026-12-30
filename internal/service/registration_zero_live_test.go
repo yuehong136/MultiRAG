@@ -26,9 +26,11 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
 	coresvc "multirag/internal/service"
 	datasetsvc "multirag/internal/service/dataset"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/configtest"
 )
 
 // TestRegistrationCatalogZeroASR preserves zero/omitted catalog limits without
@@ -49,18 +51,18 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.FromConfigFile(config); err != nil {
+	if err := server.Init(config); err != nil {
 		t.Fatal("private config unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") {
+	if cfg.Database().Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database().Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}
 	journal := testsupport.NewCase(t)
-	journal.Event("before-schema", map[string]any{"database": cfg.Database.Database})
+	journal.Event("before-schema", map[string]any{"database": cfg.Database().Database})
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +80,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 	}
 	pool, _ := dao.DB.DB()
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(cfg.Database)
+	dsn, err := dao.PostgresDSN(cfg.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +181,9 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if err != nil || definition.MaxTokens != 0 {
 				t.Fatal("catalog zero precondition", err)
 			}
-			cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{ASRModel: server.ModelConfig{Factory: "Groq", Name: name, APIKey: "owned-asr-key", BaseURL: srv.URL + "/v1"}}
+			configtest.Override(t, func(v *serverconfig.Settings) {
+				v.UserDefaultLLM.DefaultModels = serverconfig.DefaultModelsConfig{ASRModel: serverconfig.ModelConfig{Factory: "Groq", Name: name, APIKey: "owned-asr-key", BaseURL: srv.URL + "/v1"}}
+			})
 			req := &coresvc.RegisterRequest{Email: name + "@owned.invalid", Nickname: "zero", Password: base64.StdEncoding.EncodeToString(encrypted)}
 			if index == 0 {
 				if _, err := read.Exec("ALTER TABLE t_ai_files ADD CONSTRAINT zero_asr_reject_root CHECK (name != '/')"); err != nil {
@@ -251,7 +255,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				t.Fatal("catalog re-enable failed", err)
 			}
 			if index == 0 {
-				dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "Dutch reader", Ext: map[string]any{"language": "Dutch"}}, user.ID)
+				dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "Dutch reader", Language: new("Dutch")}, user.ID)
 				if err != nil || code != 0 || dataset["language"] != "Dutch" {
 					t.Fatal("dataset language extension", code, err)
 				}

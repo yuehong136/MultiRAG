@@ -864,7 +864,7 @@ SQL Commands (User Mode):
   REMOVE CHUNKS 'id1' 'id2' FROM DOCUMENT 'doc_id' IN DATASET 'name';      - Remove chunks from a document
   REMOVE ALL CHUNKS FROM DOCUMENT 'doc_id' IN DATASET 'name';              - Remove all chunks of a document
   DELETE METADATA OF DOCUMENT 'doc_id' KEYS '["key"]'; - Delete literal metadata keys; omit KEYS for all
-  SET METADATA OF DOCUMENT 'doc_id' TO '{...}';          - Set/merge document metadata (JSON)
+  SET METADATA OF DOCUMENT 'doc_id' TO '{...}';          - Replace document metadata (JSON); omitted keys are removed
 
 Media Commands (User Mode):
   ASR WITH 'model@instance@provider' AUDIO './speech.wav';
@@ -893,7 +893,8 @@ SQL Commands (Admin Mode):
   GRANT ADMIN 'email';                                   - Grant admin role
   REVOKE ADMIN 'email';                                  - Revoke admin role
   LIST SERVICES;                                         - List services
-  SHOW SERVICE <id>;                                     - Show service details
+  SHOW SERVICE 'name';                                   - Show service details
+  START|RESTART|SHUTDOWN SERVICE 'name';                 - Request service control
   LIVE; HEALTH;                                          - Admin liveness and dependency readiness
   PING STORE|CACHE|ENGINE|MQ;                            - Check an admin service
   LIST BUCKET 'id' OBJECTS;                              - List object keys
@@ -917,7 +918,6 @@ SQL Commands (Admin Mode):
   ENABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm'; DISABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm';
   GRANT 'actions' ON 'resource' TO ROLE 'name';
   REVOKE 'actions' ON 'resource' FROM ROLE 'name';
-  START SERVICE <id>;  RESTART SERVICE <id>;  SHUTDOWN SERVICE <id>;
 
 Context Engine Commands (no quotes, no semicolon):
   ls [path] [-n limit]          - List datasets/files (default: root listing)

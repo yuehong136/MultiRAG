@@ -12,8 +12,9 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Conversation, Dialog, File, Tenant, UserTenant
+from api.db.db_models import Conversation, Dialog, File, Tenant, TenantModelProvider, UserTenant
 from common.constants import RetCode
+from tests.support.registered_model import register_model
 from tests.support.rest_chat_contract import RestChatContract
 from tests.support.rest_chat_contract import rest_chat_contract as rest_chat_contract
 from tests.support.rest_chat_contract import runtime_upload_api as runtime_upload_api
@@ -55,6 +56,69 @@ def test_create_patch_replace_and_projection(rest_chat_contract: RestChatContrac
     assert actual["prompt_config"] == {"system": "replacement", "parameters": []}
     read = ctx.request("GET", f"/chats/{chat_id}", credential=credential).json()
     assert read["code"] == 0 and read["data"]["prompt_config"] == actual["prompt_config"]
+
+
+def test_chat_model_changes_bind_only_submitted_references(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    owner = ctx.runtime["owners"][0]
+    with Session(ctx.runtime["engine"]) as db:
+
+        def register(name: str, capability: str, instance: str, status: str = "active") -> str:
+            return register_model(db, tenant_id=owner, provider_name=ctx.factory, model_name=name, model_types=(capability,), instance_name=instance, status=status).id
+
+        vision = register("vision", "image2text", "camera")
+        other_vision = register("vision", "image2text", "other-camera")
+        other_ranker = register("rerank", "rerank", "other-ranker")
+        disabled = register("chat", "chat", "offline", "inactive")
+        db.commit()
+
+    forged = {"tenant_llm_id": ctx.model_id("chat", credential="api_key"), "tenant_rerank_id": ctx.model_id("rerank", credential="api_key")}
+    chat_id = ctx.create_chat(llm_id=ctx.model_id("chat"), rerank_id=ctx.model_id("rerank"), **forged)["id"]
+    path = f"/chats/{chat_id}"
+
+    def stored(llm: str, ranker: str) -> None:
+        row = ctx.read_chat(chat_id)
+        assert (row["llm_id"], row["tenant_llm_id"]) == (llm, llm or None)
+        assert (row["rerank_id"], row["tenant_rerank_id"]) == (ranker, ranker or None)
+
+    def update(method: str, **fields: Any) -> None:
+        reply = ctx.request(method, path, json=fields)
+        assert reply.status_code == 200 and reply.json()["code"] == 0
+
+    stored(ctx.model_id("chat"), ctx.model_id("rerank"))
+    update("PATCH", description="Keep both", **forged)
+    stored(ctx.model_id("chat"), ctx.model_id("rerank"))
+    update("PUT", llm_setting={"model_type": ["vision"], "temperature": 0}, llm_id=vision, rerank_id=other_ranker, **forged)
+    stored(vision, other_ranker)
+    update("PATCH", llm_setting={"top_p": 0}, llm_id=other_vision)
+    stored(other_vision, other_ranker)
+    assert ctx.read_chat(chat_id)["llm_setting"] == {"model_type": ["vision"], "temperature": 0, "top_p": 0}
+    update("PATCH", llm_id=vision, rerank_id="", **forged)
+    stored(vision, "")
+    before = ctx.snapshot()
+    for method in ("PUT", "PATCH"):
+        for fields in [
+            {"llm_setting": {"model_type": "chat"}},
+            {"llm_id": False},
+            {"rerank_id": []},
+            {"llm_id": disabled, "llm_setting": {"model_type": "chat"}},
+            {"llm_id": forged["tenant_llm_id"]},
+            {"rerank_id": forged["tenant_rerank_id"]},
+        ]:
+            assert ctx.request(method, path, json=fields).json()["code"] == RetCode.DATA_ERROR
+            assert ctx.snapshot() == before
+    for key in ("llm_id", "rerank_id"):
+        assert ctx.request("POST", "/chats", json={"name": uuid4().hex, key: 0}).json()["code"] == RetCode.DATA_ERROR
+        assert ctx.snapshot() == before
+    with Session(ctx.runtime["engine"]) as db:
+        provider = db.scalars(sa.select(TenantModelProvider).filter_by(tenant_id=owner, provider_name=ctx.factory)).one()
+        provider.status = "inactive"
+        db.commit()
+    for fields in ({"llm_id": other_vision}, {"rerank_id": other_ranker}):
+        assert ctx.request("PATCH", path, json=fields).json()["code"] == RetCode.DATA_ERROR
+        assert ctx.snapshot() == before
+    update("PUT", llm_id=None, rerank_id=None, **forged)
+    stored("", "")
 
 
 def test_dataset_and_model_guards_preserve_sql(rest_chat_contract: RestChatContract) -> None:
@@ -120,8 +184,15 @@ def test_list_pagination_sort_and_authorized_owners(rest_chat_contract: RestChat
     for params, ids in (({"keywords": "ordered-2"}, [own[2]["id"]]), ({"id": own[0]["id"], "keywords": "missing"}, [own[0]["id"]]), ({"name": "ordered-1"}, [own[1]["id"]])):
         data = ctx.request("GET", "/chats", credential=credential, params=params).json()["data"]
         assert [item["id"] for item in data["chats"]] == ids and data["total"] == len(ids)
-    for params in ({"page": "invalid"}, {"page_size": "invalid"}, {"desc": "invalid"}):
-        assert ctx.request("GET", "/chats", credential=credential, params=params).status_code == 422
+    unpaged = ctx.request("GET", "/chats", credential=credential, params={"orderby": "name", "desc": "FaLSe"})
+    assert unpaged.status_code == 200 and unpaged.json()["code"] == 0
+    assert [item["id"] for item in unpaged.json()["data"]["chats"]] == [item["id"] for item in own]
+    for params in ({"page": "invalid", "page_size": 2}, {"page": -1, "page_size": 2}, {"page_size": "invalid"}, {"page_size": "NaN"}, {"page": 0}, {"page_size": 0}):
+        response = ctx.request("GET", "/chats", credential=credential, params={**params, "orderby": "name", "desc": "FaLSe"})
+        assert response.status_code == 422, (params, response.text)
+        assert ctx.snapshot() == before
+    assert ctx.request("GET", "/chats", credential=credential, params={"desc": "invalid"}).status_code == 422
+    assert ctx.request("GET", "/chats", credential=credential, params={"orderby": "unknown"}).json() == {"code": 101, "message": "invalid orderby field: unknown"}
     denied = ctx.request("GET", "/chats", credential=credential, params={"owner_ids": other}).json()
     assert denied["code"] == RetCode.OPERATING_ERROR and ctx.snapshot() == before
     membership_id = uuid4().hex
@@ -300,6 +371,9 @@ def test_session_concurrent_crud_and_hundred_delete(rest_chat_contract: RestChat
     bulk_ids = [item["id"] for item in bulk]
     assert len(set(bulk_ids)) == 100
     assert all(ctx.read_session(identifier) is not None for identifier in bulk_ids)
+    first = ctx.request("GET", path, credential=credential)
+    assert first.status_code == 200 and first.json()["code"] == 0, first.text
+    assert len(first.json()["data"]) == 30 and {item["id"] for item in first.json()["data"]} <= set(bulk_ids)
     response = ctx.request("DELETE", path, credential=credential, json={"ids": bulk_ids})
     assert response.status_code == 200 and response.json()["code"] == 0, response.text
     assert response.json()["data"] is True
@@ -337,19 +411,22 @@ def test_session_filters_stable_pages_and_strict_query(rest_chat_contract: RestC
         ({"id": ids[0], "name": "other"}, []),
         ({"id": "missing"}, []),
         ({"user_id": ctx.runtime["owners"][1]}, []),
-        ({"page": 0, "page_size": 0}, ids),
+        ({}, ids),
     ):
         response = ctx.request("GET", path, params=params)
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         assert {item["id"] for item in response.json()["data"]} == set(expected)
+    assert ctx.request("GET", path, params={"orderby": "unknown"}).json() == {"code": 101, "message": "invalid orderby field: unknown"}
     invalid = [
+        {"page": 0, "page_size": 0},
         {"page": "-1"},
         {"page": "1.5"},
         {"page": "1.0"},
         {"page": "NaN"},
+        {"page_size": "1.0"},
+        {"page_size": "invalid"},
         {"page_size": "-1"},
         {"page_size": "101"},
-        {"page_size": "1.0"},
         {"desc": "unknown"},
         [("page", "1"), ("page", "2")],
         [("page_size", "1"), ("page_size", "2")],
@@ -374,6 +451,23 @@ def test_session_auth_validation_and_deleted_chat_preserve_sql(rest_chat_contrac
     assert created["code"] == 0
     identifier = created["data"]["id"]
     before = ctx.snapshot()
+    for method, target in (("PATCH", f"{path}/{identifier}"), ("DELETE", path)):
+        for content in (None, {}):
+            result = ctx.request(method, target, json=content)
+            assert result.status_code == 200 and result.json()["code"] == 0, (method, content, result.text)
+            if method == "PATCH":
+                assert result.json()["data"]["id"] == identifier
+            assert ctx.snapshot() == before
+    for method, target in (("POST", path), ("PATCH", f"{path}/{identifier}"), ("DELETE", path)):
+        result = requests.request(
+            method, ctx.runtime["base"] + "/api/v1" + target, data=b'{"name":', headers={"Content-Type": "application/json", "Authorization": "Bearer " + ctx.runtime["jwt"]}, timeout=30
+        )
+        assert result.status_code == 200 and result.json() == {"code": 101, "message": "Malformed JSON syntax: Missing commas/brackets or invalid encoding"}, (method, result.text)
+        null = requests.request(
+            method, ctx.runtime["base"] + "/api/v1" + target, data=b"null", headers={"Content-Type": "application/json", "Authorization": "Bearer " + ctx.runtime["jwt"]}, timeout=30
+        )
+        assert null.status_code == 200 and null.json() == {"code": 101, "message": "Session request must be an object"}
+        assert ctx.snapshot() == before
     for credential in (None, "invalid_token"):
         ctx.runtime["invalid_token"] = "invalid-token"
         for method, target, body in (("POST", path, {}), ("GET", path, None), ("PATCH", f"{path}/{identifier}", {"name": "denied"}), ("DELETE", path, {"ids": [identifier]})):
@@ -406,6 +500,8 @@ def test_file_upload_persists_sql_and_object_bytes(runtime_upload_api: dict[str,
     owner = env["owners"][credential == "api_key"]
     folder, file_id = uuid4().hex, uuid4().hex
     name, blob = "uploaded.txt", b"uploaded bytes \xe4\xb8\xad\xe6\x96\x87"
+    if credential == "jwt":
+        blob += b"x" * (10 << 20)
     env["journal"].event("reserve-file-upload", database=env["engine"].url.database, owner=owner, folder=folder, file_id=file_id, bucket=env["bucket"], object_key=f"{folder}/{name}")
 
     @contextmanager
@@ -419,9 +515,22 @@ def test_file_upload_persists_sql_and_object_bytes(runtime_upload_api: dict[str,
         with Session(env["engine"]) as db:
             db.add(File(id=folder, parent_id=folder, tenant_id=owner, created_by=owner, name="upload-folder", type="folder", location="", size=0))
             db.commit()
-        response = requests.post(
-            f"{env['base']}/api/v1/files", headers={"Authorization": f"Bearer {env[credential]}"}, data={"parent_id": folder}, files={"file": (name, blob, "text/plain")}, timeout=30
-        )
+        url = f"{env['base']}/api/v1/files"
+        prepared = requests.Request("POST", url, data={"parent_id": folder}, files={"file": (name, blob, "text/plain")}).prepare()
+        body = prepared.body
+        assert isinstance(body, bytes)
+        headers = {"Authorization": f"Bearer {env[credential]}", "Content-Type": prepared.headers["Content-Type"]}
+        monkeypatch.setenv("MAX_CONTENT_LENGTH", "1")
+        monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", str(len(body) - 1))
+        bucket, key = env["storage_adapter"]._resolve_bucket_and_path(folder, name)
+        for payload in (body, iter([body[:-3], body[-3:]])):
+            denied = requests.post(url, headers=headers, data=payload, timeout=30)
+            assert denied.status_code == 413, denied.text
+            with env["engine"].connect() as reader:
+                assert reader.scalar(sa.select(sa.func.count()).select_from(File).where(File.parent_id == folder)) == 1
+            assert not any(item.object_name == key for item in env["storage"].list_objects(bucket, recursive=True))
+        monkeypatch.setenv("MAX_MULTIPART_CONTENT_LENGTH", str(len(body)))
+        response = requests.post(url, headers=headers, data=body, timeout=30)
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         data = response.json()["data"]
         assert len(data) == 1 and data[0]["id"] == file_id
@@ -435,7 +544,9 @@ def test_file_upload_persists_sql_and_object_bytes(runtime_upload_api: dict[str,
         listing = requests.get(f"{env['base']}/api/v1/files", headers={"Authorization": f"Bearer {env[credential]}"}, params={"parent_id": folder}, timeout=30)
         assert listing.status_code == 200 and listing.json()["code"] == 0, listing.text
         assert [item["id"] for item in listing.json()["data"]["files"]] == [file_id]
-        env["journal"].event("upload-readback", file_id=file_id, sql_committed=True, bytes_equal=True, listed=True)
+        download = requests.get(f"{url}/{file_id}", headers={"Authorization": f"Bearer {env[credential]}"}, timeout=30)
+        assert download.status_code == 200 and download.content == blob
+        env["journal"].event("upload-readback", file_id=file_id, sql_committed=True, bytes_equal=True, listed=True, actual_body_limit=len(body), chunked_rejected=True)
     finally:
         with Session(env["engine"]) as db:
             db.execute(sa.delete(File).where(File.id.in_([file_id, folder])))

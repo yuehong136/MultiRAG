@@ -54,12 +54,14 @@
                             "tools": [
                                 {
                                     "component_name": "Retrieval",
+                                    "id": "Retrieval:WarmWeeksRead",
                                     "name": "Retrieval",
                                     "params": {
                                         "cross_languages": [],
                                         "description": "This is  a technical docs knowledge bases.",
                                         "empty_response": "",
-                                        "kb_ids": [],
+                                        "dataset_ids": [],
+                                        "retrieval_from": "dataset",
                                         "keywords_similarity_weight": 0.7,
                                         "outputs": {
                                             "formalized_content": {
@@ -205,12 +207,14 @@
                                 "tools": [
                                     {
                                         "component_name": "Retrieval",
+                                        "id": "Retrieval:WarmWeeksRead",
                                         "name": "Retrieval",
                                         "params": {
                                             "cross_languages": [],
                                             "description": "This is  a technical docs knowledge bases.",
                                             "empty_response": "",
-                                            "kb_ids": [],
+                                            "dataset_ids": [],
+                                            "retrieval_from": "dataset",
                                             "keywords_similarity_weight": 0.7,
                                             "outputs": {
                                                 "formalized_content": {
@@ -281,7 +285,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_0"
+                            "name": "Documentation search"
                         },
                         "dragging": false,
                         "id": "Tool:PrettyMasksFloat",

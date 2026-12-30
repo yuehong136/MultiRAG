@@ -17,14 +17,11 @@
 package storage
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"sync"
 	"time"
 )
-
-// ErrMemoryNotFound is returned when a key does not exist in the in-memory backend.
-var ErrMemoryNotFound = errors.New("memory storage: object not found")
 
 // MemoryEntry describes a single stored object, used by Inspect for tests and diagnostics.
 type MemoryEntry struct {
@@ -46,14 +43,19 @@ func NewMemoryStorage() Storage {
 	return &MemoryStorage{objects: make(map[string]map[string][]byte)}
 }
 
+func (*MemoryStorage) Type() string { return "memory" }
+
 // Health always reports healthy for the in-memory backend.
-func (m *MemoryStorage) Health() bool {
-	return true
+func (m *MemoryStorage) Health(ctx context.Context) bool {
+	return ctx.Err() == nil
 }
 
 // Put uploads an object to the in-memory backend, creating the bucket
 // on demand if it does not yet exist. The stored bytes are a defensive copy.
-func (m *MemoryStorage) Put(bucket, fnm string, binary []byte, tenantID ...string) error {
+func (m *MemoryStorage) Put(ctx context.Context, bucket, fnm string, binary []byte, tenantID ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if bucket == "" {
 		return fmt.Errorf("memory storage: bucket is required")
 	}
@@ -63,6 +65,9 @@ func (m *MemoryStorage) Put(bucket, fnm string, binary []byte, tenantID ...strin
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	bucketMap, ok := m.objects[bucket]
 	if !ok {
@@ -77,18 +82,21 @@ func (m *MemoryStorage) Put(bucket, fnm string, binary []byte, tenantID ...strin
 }
 
 // Get retrieves an object from the in-memory backend. Returns
-// ErrMemoryNotFound when the bucket or key is missing.
-func (m *MemoryStorage) Get(bucket, fnm string, tenantID ...string) ([]byte, error) {
+// ErrBucketNotFound or ErrNotFound when the address is missing.
+func (m *MemoryStorage) Get(ctx context.Context, bucket, fnm string, tenantID ...string) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	bucketMap, ok := m.objects[bucket]
 	if !ok {
-		return nil, fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrMemoryNotFound)
+		return nil, fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrBucketNotFound)
 	}
 	data, ok := bucketMap[fnm]
 	if !ok {
-		return nil, fmt.Errorf("memory storage: object %q in bucket %q: %w", fnm, bucket, ErrMemoryNotFound)
+		return nil, fmt.Errorf("memory storage: object %q in bucket %q: %w", fnm, bucket, ErrNotFound)
 	}
 
 	out := make([]byte, len(data))
@@ -98,9 +106,12 @@ func (m *MemoryStorage) Get(bucket, fnm string, tenantID ...string) ([]byte, err
 
 // Remove deletes an object from the in-memory backend. Removing a
 // non-existent key is a no-op and returns nil.
-func (m *MemoryStorage) Remove(bucket, fnm string, tenantID ...string) error {
+func (m *MemoryStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	bucketMap, ok := m.objects[bucket]
 	if !ok {
@@ -111,29 +122,38 @@ func (m *MemoryStorage) Remove(bucket, fnm string, tenantID ...string) error {
 }
 
 // ObjExist reports whether the given bucket and key are present.
-func (m *MemoryStorage) ObjExist(bucket, fnm string, tenantID ...string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	bucketMap, ok := m.objects[bucket]
-	if !ok {
-		return false
-	}
-	_, ok = bucketMap[fnm]
+func (m *MemoryStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+	ok, _ := m.ObjectExists(ctx, bucket, fnm)
 	return ok
 }
 
-func (m *MemoryStorage) ListObjects(bucket string, tenantID ...string) ([]string, error) {
+func (m *MemoryStorage) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	_, ok := m.objects[bucket][key]
+	return ok, nil
+}
+
+func (m *MemoryStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	bucketMap, ok := m.objects[bucket]
 	if !ok {
-		return nil, fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrMemoryNotFound)
+		return nil, fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrBucketNotFound)
 	}
 
 	objects := []string{}
 	for k := range bucketMap {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		objects = append(objects, k)
 	}
 
@@ -142,16 +162,19 @@ func (m *MemoryStorage) ListObjects(bucket string, tenantID ...string) ([]string
 
 // GetPresignedURL returns a deterministic, non-network URL string for tests.
 // Format: memory://<bucket>/<key>?exp=<unix-seconds>
-func (m *MemoryStorage) GetPresignedURL(bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
+func (m *MemoryStorage) GetPresignedURL(ctx context.Context, bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	if _, ok := m.objects[bucket]; !ok {
-		return "", fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrMemoryNotFound)
+		return "", fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrBucketNotFound)
 	}
 	bucketMap := m.objects[bucket]
 	if _, ok := bucketMap[fnm]; !ok {
-		return "", fmt.Errorf("memory storage: object %q in bucket %q: %w", fnm, bucket, ErrMemoryNotFound)
+		return "", fmt.Errorf("memory storage: object %q in bucket %q: %w", fnm, bucket, ErrNotFound)
 	}
 
 	exp := time.Now().Add(expires).Unix()
@@ -159,19 +182,42 @@ func (m *MemoryStorage) GetPresignedURL(bucket, fnm string, expires time.Duratio
 }
 
 // BucketExists reports whether the named bucket has been created.
-func (m *MemoryStorage) BucketExists(bucket string) bool {
+func (m *MemoryStorage) BucketExists(ctx context.Context, bucket string) bool {
+	ok, _ := m.BucketExistsWithError(ctx, bucket)
+	return ok
+}
+
+func (m *MemoryStorage) BucketExistsWithError(ctx context.Context, bucket string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	_, ok := m.objects[bucket]
-	return ok
+	return ok, nil
+}
+
+func (m *MemoryStorage) RemoveEmptyBucket(ctx context.Context, bucket string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(m.objects[bucket]) > 0 {
+		return fmt.Errorf("memory storage: bucket %q is not empty", bucket)
+	}
+	delete(m.objects, bucket)
+	return nil
 }
 
 // RemoveBucket deletes a bucket and all of its keys. Removing a
 // non-existent bucket is a no-op and returns nil.
-func (m *MemoryStorage) RemoveBucket(bucket string) error {
+func (m *MemoryStorage) RemoveBucket(ctx context.Context, bucket string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	delete(m.objects, bucket)
 	return nil
@@ -180,41 +226,33 @@ func (m *MemoryStorage) RemoveBucket(bucket string) error {
 // Copy duplicates an object from srcBucket/srcKey to destBucket/destKey.
 // The source is left untouched. Returns false if the source does not exist
 // or if the destination bucket creation fails.
-func (m *MemoryStorage) Copy(srcBucket, srcPath, destBucket, destPath string) bool {
-	m.mu.RLock()
-	srcBucketMap, ok := m.objects[srcBucket]
-	if !ok {
-		m.mu.RUnlock()
-		return false
-	}
-	data, ok := srcBucketMap[srcPath]
-	if !ok {
-		m.mu.RUnlock()
-		return false
-	}
-	cp := make([]byte, len(data))
-	copy(cp, data)
-	m.mu.RUnlock()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	destBucketMap, ok := m.objects[destBucket]
-	if !ok {
-		destBucketMap = make(map[string][]byte)
-		m.objects[destBucket] = destBucketMap
-	}
-	destBucketMap[destPath] = cp
-	return true
+func (m *MemoryStorage) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	return m.transfer(ctx, srcBucket, srcPath, destBucket, destPath, false)
 }
 
 // Move transfers an object to a new location, deleting the source on success.
 // Returns false if the source does not exist or the copy step fails.
-func (m *MemoryStorage) Move(srcBucket, srcPath, destBucket, destPath string) bool {
-	if !m.Copy(srcBucket, srcPath, destBucket, destPath) {
+func (m *MemoryStorage) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	return m.transfer(ctx, srcBucket, srcPath, destBucket, destPath, true)
+}
+
+func (m *MemoryStorage) transfer(ctx context.Context, srcBucket, srcPath, destBucket, destPath string, move bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data, ok := m.objects[srcBucket][srcPath]
+	if ctx.Err() != nil || !ok {
 		return false
 	}
-	if err := m.Remove(srcBucket, srcPath); err != nil {
-		return false
+	if srcBucket == destBucket && srcPath == destPath {
+		return true
+	}
+	if m.objects[destBucket] == nil {
+		m.objects[destBucket] = make(map[string][]byte)
+	}
+	// The store copies bytes at its public read and write boundaries.
+	m.objects[destBucket][destPath] = data
+	if move {
+		delete(m.objects[srcBucket], srcPath)
 	}
 	return true
 }

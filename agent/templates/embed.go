@@ -7,3 +7,8 @@ import "embed"
 //
 //go:embed ingestion_pipeline_*.json
 var Ingestion embed.FS
+
+// Compiler is a ready-to-edit canvas, independent of the built-in parser IDs.
+//
+//go:embed compiler.json
+var Compiler []byte

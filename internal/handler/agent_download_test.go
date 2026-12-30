@@ -21,14 +21,10 @@ type downloadStore struct {
 	calls   int
 }
 
-func (s *downloadStore) GetContext(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
+func (s *downloadStore) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.Get(bucket, key, tenant...)
-}
-
-func (s *downloadStore) Get(bucket, key string, _ ...string) ([]byte, error) {
 	s.calls++
 	b, ok := s.objects[bucket+"/"+key]
 	if !ok {
@@ -36,7 +32,7 @@ func (s *downloadStore) Get(bucket, key string, _ ...string) ([]byte, error) {
 	}
 	return b, nil
 }
-func (s *downloadStore) ObjectExistsContext(_ context.Context, bucket, key string) (bool, error) {
+func (s *downloadStore) ObjectExists(_ context.Context, bucket, key string) (bool, error) {
 	s.calls++
 	_, ok := s.objects[bucket+"/"+key]
 	return ok, nil
@@ -102,11 +98,35 @@ func TestAgentGeneratedAttachmentHTTP(t *testing.T) {
 			t.Fatalf("%+v: status %d, reads %d", tc, w.Code, store.calls-before)
 		}
 		if tc.actor == "alice" && tc.id == id {
-			if w.Body.String() != "report" || w.Header().Get("Content-Type") != "application/octet-stream" || !strings.Contains(w.Header().Get("Content-Disposition"), id) {
+			if w.Body.String() != "report" || w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("Content-Disposition") != "attachment; filename*=UTF-8''file" {
 				t.Fatal("wrong attachment")
 			}
 		} else if strings.Contains(w.Body.String(), "report") || strings.Contains(w.Body.String(), "upload") {
 			t.Fatal("data disclosed")
+		}
+	}
+}
+
+func TestAgentGeneratedAttachmentNames(t *testing.T) {
+	id := strings.Repeat("c", 32)
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(&downloadStore{objects: map[string][]byte{"alice/" + id: []byte("report")}})
+	t.Cleanup(func() { factory.SetStorage(previous) })
+	for _, tc := range []struct{ query, mime, name string }{
+		{"", "application/octet-stream", "file"},
+		{"ext=pdf", "application/pdf", "file"},
+		{"ext=pdf&filename=%20", "application/pdf", "file"},
+		{"ext=pdf&filename=" + url.QueryEscape("../文 档.pdf"), "application/pdf", "%E6%96%87%20%E6%A1%A3.pdf"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/download?"+tc.query, nil)
+		c.Set("user", &entity.User{ID: "alice"})
+		c.Params = gin.Params{{Key: "attachment_id", Value: id}}
+		NewAgentHandler(nil).DownloadAttachment(c)
+		if w.Code != http.StatusOK || w.Body.String() != "report" || w.Header().Get("Content-Type") != tc.mime || w.Header().Get("Content-Disposition") != "attachment; filename*=UTF-8''"+tc.name {
+			t.Errorf("%q: status %d, headers %v", tc.query, w.Code, w.Header())
 		}
 	}
 }
@@ -123,11 +143,11 @@ func TestAgentUploadURLControls(t *testing.T) {
 	}
 }
 
-func (s *downloadStore) Put(bucket, key string, data []byte, _ ...string) error {
+func (s *downloadStore) Put(ctx context.Context, bucket, key string, data []byte, _ ...string) error {
 	s.objects[bucket+"/"+key] = data
 	return nil
 }
-func (s *downloadStore) Remove(bucket, key string, _ ...string) error {
+func (s *downloadStore) Remove(ctx context.Context, bucket, key string, _ ...string) error {
 	delete(s.objects, bucket+"/"+key)
 	return nil
 }
@@ -219,7 +239,7 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 
 type corruptGeneratedStore struct{ *downloadStore }
 
-func (s corruptGeneratedStore) GetContext(context.Context, string, string, ...string) ([]byte, error) {
+func (s corruptGeneratedStore) Get(context.Context, string, string, ...string) ([]byte, error) {
 	return []byte("wrong contents"), nil
 }
 

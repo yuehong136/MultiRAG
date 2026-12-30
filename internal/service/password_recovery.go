@@ -52,7 +52,7 @@ func (s *UserService) passwordRecovery() *PasswordRecoveryService {
 	}
 	var smtp common.SMTPConfig
 	if cfg := server.GetConfig(); cfg != nil {
-		smtp = cfg.SMTP
+		smtp = cfg.SMTP()
 	}
 	return NewPasswordRecoveryService(dao.DB, client, smtp)
 }
@@ -89,7 +89,7 @@ func (s *PasswordRecoveryService) ready(ctx context.Context, email string) (stri
 	if err != nil {
 		return "", common.CodeArgumentError, err
 	}
-	if cfg := server.GetConfig(); cfg != nil && cfg.Authentication.DisablePasswordLogin {
+	if cfg := server.GetConfig(); cfg != nil && cfg.Authentication().DisablePasswordLogin {
 		return "", common.CodeForbidden, fmt.Errorf("password login is disabled")
 	}
 	if _, err = s.user(ctx, s.db, normalized, false); err != nil {

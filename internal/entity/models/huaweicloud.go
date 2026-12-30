@@ -14,6 +14,7 @@ type HuaweiCloudModel struct{ *openAIChatDriver }
 
 func NewHuaweiCloudModel(urls map[string]string, suffix URLSuffix) *HuaweiCloudModel {
 	d := newGatewayChatDriver(urls, suffix, "huaweicloud")
+	d.parser = OpenAIParserConfig
 	d.buildBody = huaweiCloudChatBody
 	d.sseEvents = true
 	d.waitForStreamEOF = true

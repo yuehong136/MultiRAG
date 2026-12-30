@@ -10,7 +10,7 @@ import (
 )
 
 // DeleteMetadataKeys uses the same strict row decoder as metadata updates.
-func (e *infinityEngine) DeleteMetadataKeys(ctx context.Context, id, kb string, keys []string, tenant string) error {
+func (e *Engine) DeleteMetadataKeys(ctx context.Context, id, kb string, keys []string, tenant string) error {
 	if strings.TrimSpace(tenant) == "" || strings.TrimSpace(id) == "" || strings.TrimSpace(kb) == "" {
 		return fmt.Errorf("tenant, document and dataset are required")
 	}

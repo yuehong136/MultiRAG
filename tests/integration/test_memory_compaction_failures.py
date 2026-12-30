@@ -3,7 +3,7 @@
 import json
 from typing import Any, cast
 
-import httpx
+import httpx2
 import pytest
 import sqlalchemy as sa
 from openai import AsyncOpenAI
@@ -125,7 +125,7 @@ def test_official_openai_sdk_does_not_retry_without_provider_observer(compaction
         instances.append(instance)
         return instance
 
-    async def send(client: httpx.AsyncClient, outgoing: httpx.Request, **kwargs: Any) -> httpx.Response:
+    async def send(client: httpx2.AsyncClient, outgoing: httpx2.Request, **kwargs: Any) -> httpx2.Response:
         assert outgoing.url.host == "owned-compaction.invalid" and outgoing.url.path == "/v1/chat/completions"
         assert instances[-1].max_retries == 0
         assert sdk_instances and all(instance.max_retries == 0 for instance in sdk_instances)
@@ -134,18 +134,17 @@ def test_official_openai_sdk_does_not_retry_without_provider_observer(compaction
         assert body.get("max_completion_tokens", body.get("max_tokens")) == 1024
         wires.append(body)
         if fault == "timeout":
-            raise httpx.ReadTimeout("Controlled indeterminate provider response", request=outgoing)
-        return httpx.Response(500, request=outgoing, json={"error": {"message": "Controlled server error", "type": "server_error"}})
+            raise httpx2.ReadTimeout("Controlled indeterminate provider response", request=outgoing)
+        return httpx2.Response(500, request=outgoing, json={"error": {"message": "Controlled server error", "type": "server_error"}})
 
     monkeypatch.setattr(TenantLLMService, "model_instance_from_config", classmethod(factory))
     monkeypatch.setattr(AsyncOpenAI, "__init__", initialize_sdk)
-    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
     body = request(env)
     value = result(api_request(env, "POST", f"/memories/{mid}/context-compactions", json=body))
     assert value["operation"]["status"] == "failed" and value["artifact"]["package"] is None
     assert value["artifact"]["usage"]["provider_tokens"] is None and len(wires) == 1
     result(api_request(env, "POST", f"/memories/{mid}/context-compactions", json=body))
     assert len(wires) == 1
-    # LiteLLM owns its internal SDK cache; this request's bundle cannot claim
-    # ownership or closure of those shared client instances.
     assert instances and sdk_instances
+    assert all(client.is_closed() for client in sdk_instances)

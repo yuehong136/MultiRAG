@@ -37,7 +37,7 @@ def test_rest_generation_modes_and_persisted_dialog(rest_chat_contract: RestChat
                 else:
                     assert response.json()["code"] == 0, response.text
                 ctx.runtime["journal"].event("generation-provider-witness", protocol="rest", mode=mode, model=model, stream=stream, request=extra, effective=ctx.provider["calls"][-1]["gen_conf"])
-                expected = saved if mode != "direct" else {}
+                expected = {**(saved if mode != "direct" else {}), "thinking": "disabled"}
                 if extra.get("top_p") == 0:
                     expected = {**expected, "temperature": 0, "top_p": 0, "frequency_penalty": 0, "presence_penalty": 0, "max_tokens": 0}
                 assert ctx.provider["calls"][-1]["gen_conf"] == expected

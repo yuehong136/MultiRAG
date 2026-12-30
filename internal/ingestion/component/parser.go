@@ -126,7 +126,7 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 	}
 	parser := &ParserComponent{Param: p, Setups: setups}
 	if err := parser.Check(); err != nil {
-		return nil, fmt.Errorf("Parser: %w", err)
+		return nil, fmt.Errorf("parser: %w", err)
 	}
 	return parser, nil
 }
@@ -138,21 +138,21 @@ func (c *ParserComponent) Check() error {
 		method, methodOK := pdf["parse_method"].(string)
 		layout, layoutOK := pdf["layout_recognizer"].(string)
 		if pdf["parse_method"] != nil && !methodOK || pdf["layout_recognizer"] != nil && !layoutOK {
-			return errors.New("Parse method abnormal. Expected a string.")
+			return errors.New("parse method abnormal. expected a string")
 		}
 		if strings.TrimSpace(method) == "" && strings.TrimSpace(layout) == "" {
-			return errors.New("Parse method abnormal. does not support empty value.")
+			return errors.New("parse method abnormal. does not support empty value")
 		}
 		lang, _ := pdf["lang"].(string)
 		if _, vision := resolvePDFVisionModelID(pdf); vision && strings.TrimSpace(lang) == "" {
-			return errors.New("PDF VLM language does not support empty value.")
+			return errors.New("PDF VLM language does not support empty value")
 		}
 	}
 	if image, ok := c.Setups["image"]; ok {
 		method, _ := image["parse_method"].(string)
 		lang, _ := image["lang"].(string)
 		if method != "ocr" && strings.TrimSpace(lang) == "" {
-			return errors.New("Image VLM language does not support empty value.")
+			return errors.New("image VLM language does not support empty value")
 		}
 	}
 	return nil
@@ -491,7 +491,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		err = ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("Parser: %w", err)
+		return nil, fmt.Errorf("parser: %w", err)
 	}
 	sortPagesByNumber(parsed)
 	lang := globals.GlobalOrInput(ctx, inputs, "lang", "")

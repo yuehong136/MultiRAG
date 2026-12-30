@@ -90,3 +90,30 @@ def test_generated_files_survive_message_end_without_inline_data_or_shared_proof
     unrelated = AgentCompletionAccumulator()
     unrelated.add({"event": "workflow_finished", "data": {"outputs": {"content": "other answer"}}})
     assert "downloads" not in unrelated.finish()["data"]
+
+
+@pytest.mark.parametrize("kind", ["node_started", "node_finished"])
+def test_non_json_diagnostics_keep_the_node_identity_and_the_following_answer(kind: str) -> None:
+    identity = {"component_id": "LLM:one", "component_name": "Answer", "component_type": "LLM"}
+    envelope = {"event": kind, "message_id": "m", "task_id": "t", "session_id": "s", "run_id": "r", "created_at": 7}
+    cyclic: dict[str, Any] = {}
+    cyclic["self"] = cyclic
+    for bad in (object(), float("nan"), float("inf"), cyclic):
+        raw = {**envelope, "data": {**identity, "inputs": {"query": "private"}, "outputs": {"bad": bad}}, "debug": "private"}
+        frame = normalize_agent_event(raw)
+        assert frame == {**envelope, "data": identity}
+        assert raw["data"]["outputs"]["bad"] is bad
+        for key in ("code", "retcode"):
+            with pytest.raises((TypeError, ValueError)):
+                normalize_agent_event({**raw, key: 500})
+        for missing in identity:
+            with pytest.raises((TypeError, ValueError)):
+                normalize_agent_event({**raw, "data": {**raw["data"], missing: None}})
+        aggregate = AgentCompletionAccumulator()
+        aggregate.add(frame)
+        aggregate.add(normalize_agent_event({"event": "message", "data": {"content": "answer"}}))
+        aggregate.add(normalize_agent_event({"event": "workflow_finished", "data": {}}))
+        assert aggregate.finish(require_terminal=True)["data"]["content"] == "answer"
+        for other in ("message", "workflow_finished", "error", "tool_result"):
+            with pytest.raises((TypeError, ValueError)):
+                normalize_agent_event({**raw, "event": other})

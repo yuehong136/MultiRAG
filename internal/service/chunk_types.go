@@ -32,7 +32,8 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/server"
+	serverconfig "multirag/internal/server/config"
+
 	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 )
@@ -41,7 +42,7 @@ import (
 type ChunkService struct {
 	models     *ModelProviderService
 	docEngine  engine.DocEngine
-	engineType server.EngineType
+	engineType serverconfig.EngineType
 
 	kbDAO *dao.KnowledgebaseDAO
 }
@@ -69,6 +70,7 @@ func NewChunkServiceWithModels(provider *ModelProviderService, documentEngines .
 
 // RetrievalTestRequest retrieval test request
 type RetrievalTestRequest struct {
+	sourceMode             nlp.SourceMode
 	answer                 *answerRetrievalOptions
 	DatasetIDs             []string               `json:"dataset_ids" binding:"required"`
 	Question               string                 `json:"question" binding:"required"`
@@ -110,7 +112,7 @@ type RetrievalTestResponse struct {
 //  2. Apply metadata filter if specified (auto/semi_auto uses LLM, manual uses provided conditions)
 //  3. Apply cross_languages transformation if requested (translate question)
 //  4. Apply keyword extraction if requested (append keywords to question)
-//  5. Get rank features via LabelQuestion() - tag-based weights or pagerank_fld fallback
+//  5. Get rank features via LabelQuestionContext() - tag-based weights or pagerank_fld fallback
 //  6. Call RetrievalService.Retrieval() which:
 //     - Computes query embedding
 //     - Performs hybrid search (text + vector) with rank features
@@ -262,9 +264,12 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		return nil, err
 	}
 
-	embdID, err := ValidateDatasetEmbeddingModels(ctx, kbRecords, modelProvider, true)
-	if err != nil {
-		return nil, err
+	var embdID string
+	if req.sourceMode != nlp.SourceSparse {
+		embdID, err = ValidateDatasetEmbeddingModels(ctx, kbRecords, modelProvider, true)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	graphChats := make(map[string]*models.ChatModel)
@@ -397,6 +402,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 	}
 
 	retrievalReq := &nlp.RetrievalRequest{
+		SourceMode:             req.sourceMode,
 		TenantIDs:              tenantIDs,
 		Question:               modifiedQuestion,
 		KbIDs:                  kbIDs,

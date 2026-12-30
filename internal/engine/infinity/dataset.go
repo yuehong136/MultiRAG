@@ -39,7 +39,7 @@ import (
 // CreateChunkStore creates a dataset table in Infinity
 // indexName is the table name prefix (e.g., "multirag_<tenant_id>")
 // The full table name is built as "{indexName}_{datasetID}"
-func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datasetID string, vectorSize int, parserID string) error {
+func (e *Engine) CreateChunkStore(ctx context.Context, indexName, datasetID string, vectorSize int, parserID string) error {
 	if vectorSize <= 0 {
 		return fmt.Errorf("positive vector dimension is required")
 	}
@@ -49,7 +49,7 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 	// Get database
 	db, release, err := e.client.checkoutDatabase(ctx, "CreateChunkStore")
 	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
+		return fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
@@ -57,7 +57,7 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 }
 
 // The insert path already owns a lease, including first-write provisioning.
-func (e *infinityEngine) createChunkStore(ctx context.Context, db *infinity.Database, tableName string, vecSize int, parserID string) error {
+func (e *Engine) createChunkStore(ctx context.Context, db *infinity.Database, tableName string, vecSize int, parserID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func (e *infinityEngine) createChunkStore(ctx context.Context, db *infinity.Data
 	// Create table
 	table, err := db.CreateTable(tableName, columns, infinity.ConflictTypeIgnore)
 	if err != nil {
-		return fmt.Errorf("Failed to create table: %w", err)
+		return fmt.Errorf("failed to create table: %w", err)
 	}
 	common.Debug("Infinity created table", zap.String("tableName", tableName))
 
@@ -217,7 +217,7 @@ func (e *infinityEngine) createChunkStore(ctx context.Context, db *infinity.Data
 // Auto-create the table if it doesn't exist
 // Transform chunks before insert (see transformChunkFields)
 // Delete existing rows with matching IDs before insert
-func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, tableNamePrefix string, knowledgebaseID string) ([]string, error) {
+func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, tableNamePrefix string, knowledgebaseID string) ([]string, error) {
 	if err := validateChunkScope(tableNamePrefix, knowledgebaseID); err != nil {
 		return nil, err
 	}
@@ -245,7 +245,7 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 
 	db, release, err := e.client.checkoutDatabase(ctx, "InsertChunks")
 	if err != nil {
-		return nil, fmt.Errorf("Failed to get database: %w", err)
+		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
@@ -253,7 +253,7 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	if err != nil {
 		// Table doesn't exist, try to create it
 		if !isMissingTable(err) {
-			return nil, fmt.Errorf("Failed to get table %s: %w", tableName, err)
+			return nil, fmt.Errorf("failed to get table %s: %w", tableName, err)
 		}
 
 		// Infer vector size from chunks
@@ -283,12 +283,12 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 
 		// Create table
 		if err := e.createChunkStore(ctx, db, tableName, vectorSize, parserID); err != nil {
-			return nil, fmt.Errorf("Failed to create table: %w", err)
+			return nil, fmt.Errorf("failed to create table: %w", err)
 		}
 
 		table, err = db.GetTable(tableName)
 		if err != nil {
-			return nil, fmt.Errorf("Failed to get table after creation: %w", err)
+			return nil, fmt.Errorf("failed to get table after creation: %w", err)
 		}
 	}
 
@@ -362,7 +362,7 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	// Insert chunks to dataset
 	_, err = table.Insert(insertChunks)
 	if err != nil {
-		return nil, fmt.Errorf("Failed to insert chunks to dataset: %w", err)
+		return nil, fmt.Errorf("failed to insert chunks to dataset: %w", err)
 	}
 
 	common.Info("InfinityConnection.InsertChunks result", zap.String("tableName", tableName), zap.Int("count", len(insertChunks)))
@@ -371,13 +371,13 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 
 // UpdateChunks updates chunks in a dataset table
 // Table name format: {tableNamePrefix}_{knowledgebaseID}
-func (e *infinityEngine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string) error {
+func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string) error {
 	if strings.HasPrefix(tableNamePrefix, "memory_") {
 		return e.updateSingleMemoryMessage(ctx, tableNamePrefix, knowledgebaseID, condition, newValue)
 	}
 	return e.updateChunks(ctx, condition, newValue, tableNamePrefix, knowledgebaseID, true)
 }
-func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string, bindDataset bool) error {
+func (e *Engine) updateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string, bindDataset bool) error {
 	if err := validateChunkScope(tableNamePrefix, knowledgebaseID); err != nil {
 		return err
 	}
@@ -417,15 +417,17 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 
 	db, release, err := e.client.checkoutDatabase(ctx, "updateChunks")
 	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
+		return fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
-		return fmt.Errorf("Failed to get table %s: %w", tableName, err)
+		if isMissingTable(err) {
+			return fmt.Errorf("%w: %s", types.ErrIndexNotFound, tableName)
+		}
+		return fmt.Errorf("get table %s: %w", tableName, err)
 	}
-
 	clmns, err := tableColumns(table)
 	if err != nil {
 		return err
@@ -436,26 +438,6 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 	if err != nil {
 		return err
 	}
-	if target, ok := newValue["available_int"].(int); ok && len(newValue) == 1 && condition["doc_id"] != nil {
-		if _, hasParent := clmns["mom_id"]; hasParent {
-			parent, readErr := documentAvailabilityParents(table, filter)
-			if readErr != nil {
-				return readErr
-			}
-			if parent == "" {
-				_, err = table.Update(filter, map[string]interface{}{"available_int": target})
-				return err
-			}
-			if _, err := table.Update("("+filter+") AND ("+parent+")", map[string]interface{}{"available_int": 0}); err != nil {
-				return err
-			}
-			_, err = table.Update("("+filter+") AND NOT ("+parent+")", map[string]interface{}{"available_int": target})
-		} else {
-			_, err = table.Update(filter, map[string]interface{}{"available_int": target})
-		}
-		return err
-	}
-
 	// Process remove operation first
 	removeValue := make(map[string]interface{})
 	if removeData, ok := newValue["remove"].(map[string]interface{}); ok {
@@ -588,6 +570,32 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 		}
 	}
 
+	if target, ok := newValue["available_int"].(int); ok && condition["doc_id"] != nil && condition["id"] == nil {
+		filter = documentSourceFilter(filter, clmns)
+		if target != 0 && target != 1 {
+			return fmt.Errorf("invalid availability")
+		}
+		if _, hasParent := clmns["mom_id"]; hasParent {
+			parent, readErr := documentAvailabilityParents(table, filter)
+			if readErr != nil {
+				return readErr
+			}
+			if parent == "" {
+				_, err = table.Update(filter, newValue)
+				return err
+			}
+			newValue["available_int"] = 0
+			if _, err := table.Update("("+filter+") AND ("+parent+")", newValue); err != nil {
+				return err
+			}
+			newValue["available_int"] = target
+			_, err = table.Update("("+filter+") AND NOT ("+parent+")", newValue)
+		} else {
+			_, err = table.Update(filter, newValue)
+		}
+		return err
+	}
+
 	// Execute the main update
 	if len(newValue) == 0 {
 		return nil
@@ -595,7 +603,7 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s, newValue=%v", tableName, filter, newValue))
 	_, err = table.Update(filter, newValue)
 	if err != nil {
-		return fmt.Errorf("Failed to update chunks: %w", err)
+		return fmt.Errorf("failed to update chunks: %w", err)
 	}
 
 	common.Info("InfinityConnection.UpdateChunks completes", zap.String("tableName", tableName))
@@ -604,6 +612,6 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 
 // UpdateDataset is the independent DocumentStatusStore contract. Its private
 // connection and the service's SQL lock/recovery continue to own status changes.
-func (e *infinityEngine) UpdateDataset(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
+func (e *Engine) UpdateDataset(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
 	return e.updateChunks(ctx, condition, newValue, base, dataset, false)
 }

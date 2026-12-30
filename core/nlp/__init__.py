@@ -1,8 +1,12 @@
 import copy
 import logging
+import math
 import random
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import chardet
@@ -11,7 +15,8 @@ from cn2an import cn2an
 from PIL import Image
 from word2number import w2n
 
-from common.token_utils import num_tokens_from_string
+from common.token_utils import encoder, num_tokens_from_string
+from core.nlp.delim import DelimiterPattern, compile_delimiter_pattern, normalize_text_newlines
 
 from . import rag_tokenizer
 
@@ -344,28 +349,11 @@ def tokenize(d: Any, txt: Any, eng: Any, language: str | None = None) -> None:
     d["content_sm_ltks"] = rag_tokenizer.for_language(language).fine_grained_tokenize(d["content_ltks"])
 
 
-def split_with_pattern(d: Any, pattern: str, content: str, eng: Any, language: str | None = None) -> list[dict[str, Any]]:
+def split_with_pattern(d: Any, pattern: DelimiterPattern, content: str, eng: Any, language: str | None = None) -> list[dict[str, Any]]:
     docs = []
-
-    # Validate and compile regex pattern before use
-    try:
-        compiled_pattern = re.compile(r"(%s)" % pattern, flags=re.DOTALL)
-    except re.error as e:
-        logging.warning(f"Invalid delimiter regex pattern '{pattern}': {e}. Falling back to no split.")
-        # Fallback: return content as single chunk
+    for start, end in pattern.spans(content):
         dd = copy.deepcopy(d)
-        tokenize(dd, content, eng, language=language)
-        return [dd]
-
-    txts = list(compiled_pattern.split(content))
-    for j in range(0, len(txts), 2):
-        txt = txts[j]
-        if not txt:
-            continue
-        if j + 1 < len(txts):
-            txt += txts[j + 1]
-        dd = copy.deepcopy(d)
-        tokenize(dd, txt, eng, language=language)
+        tokenize(dd, content[start:end], eng, language=language)
         docs.append(dd)
     return docs
 
@@ -1145,54 +1133,176 @@ def naive_merge(sections: str | list, chunk_token_num: int = 128, delimiter: str
     return chunks
 
 
-def _sentence_pieces(text: str, delimiters: str, budget: int) -> list[str]:
-    # Without a budget nothing is oversized: layout parsers pass 0 to keep each of their blocks as one chunk.
-    if not delimiters or budget <= 0 or num_tokens_from_string(text) < budget:
-        return [text]
-    # Keep punctuation attached to its sentence, including runs such as “？！”.
-    return re.split(rf"(?<={delimiters})(?!{delimiters})", text)
+@dataclass(frozen=True)
+class TextSpan:
+    source: int
+    start: int
+    end: int
+
+    def positions(self, values: list[Any], length: int) -> list[Any]:
+        if not length or not values:
+            return []
+        first = self.start * len(values) // length
+        last = (self.end * len(values) + length - 1) // length
+        return values[first:last]
+
+
+def _count_tokens(text: str) -> int:
+    # Reserved token spellings are ordinary user text in documents.
+    return num_tokens_from_string(text) or (len(encoder.encode_ordinary(text)) if text else 0)
+
+
+def _split_oversized_unit(text: str, budget: int) -> Iterator[tuple[int, int]]:
+    # Token offsets can repeat when the tokenizer cuts through a Unicode scalar.
+    # Encode the unsplit input once, then only re-check bounded candidate slices.
+    tokens = encoder.encode_ordinary(text)
+    _, offsets = encoder.decode_with_offsets(tokens)
+    offsets.append(len(text))
+    start = 0
+    while start < len(text):
+        token_start = bisect_left(offsets, start)
+        end = max(start + 1, offsets[min(len(tokens), token_start + budget)])
+        while end > start + 1 and _count_tokens(text[start:end]) > budget:
+            end -= 1
+        yield start, end
+        start = end
+
+
+def _paragraph_spans(text: str, budget: int, pattern: DelimiterPattern | None) -> Iterator[tuple[int, int]]:
+    if _count_tokens(text) <= budget:
+        yield 0, len(text)
+        return
+    spans = list(pattern.spans(text)) if pattern else []
+    for start, end in spans or [(0, len(text))]:
+        piece = text[start:end]
+        if _count_tokens(piece) <= budget:
+            yield start, end
+            continue
+        for left, right in _split_oversized_unit(piece, budget):
+            yield start + left, start + right
+
+
+def split_records(paragraphs: list[str], pattern: DelimiterPattern) -> Iterator[tuple[str, list[TextSpan]]]:
+    """Match whole literals across parser fragments and project each result back onto its sources."""
+    # Between independent paragraphs supply one newline. A literal cut in two
+    # by a parser byte limit must survive that join, even across several rows.
+    raw = "".join(paragraphs)
+    matches = pattern.regex.finditer(raw)
+    match = next(matches, None)
+    parts: list[str] = []
+    offsets: list[tuple[int, int, int]] = []
+    cursor = size = 0
+    for index, text in enumerate(paragraphs):
+        if not text:
+            continue
+        while match and match.end() <= cursor:
+            match = next(matches, None)
+        if parts and not (match and match.start() < cursor) and not parts[-1].endswith("\n") and not text.startswith("\n"):
+            parts.append("\n")
+            size += 1
+        parts.append(text)
+        offsets.append((size, size + len(text), index))
+        size += len(text)
+        cursor += len(text)
+
+    joined = "".join(parts)
+    first = 0
+    for start, end in pattern.spans(joined):
+        while first < len(offsets) and offsets[first][1] <= start:
+            first += 1
+        spans: list[TextSpan] = []
+        for i in range(first, len(offsets)):
+            left, right, index = offsets[i]
+            if left >= end:
+                break
+            spans.append(TextSpan(index, max(start - left, 0), min(end, right) - left))
+        if spans:
+            yield joined[start:end], spans
+
+
+def merge_paragraphs(paragraphs: list[str], budget: int, pattern: DelimiterPattern | None, percent: int | float = 0) -> Iterator[tuple[str, list[TextSpan]]]:
+    """Merge normalized paragraphs. Track source spans separately from inserted newlines."""
+    current = ""
+    spans: list[TextSpan] = []
+    prefix_length = 0
+    running_tokens = 0
+    target = max(1, int(budget * (100 - percent) / 100))
+    for index, text in enumerate(paragraphs):
+        if not text:
+            continue
+        if pattern and pattern.wrapped:
+            for start, end in pattern.spans(text):
+                yield text[start:end], [TextSpan(index, start, end)]
+            continue
+        if budget <= 0:
+            yield text, [TextSpan(index, 0, len(text))]
+            continue
+        for start, end in _paragraph_spans(text, target, pattern):
+            piece = text[start:end]
+            joiner = "\n" if spans and spans[-1].source != index and not current.endswith("\n") and not piece.startswith("\n") else ""
+            # A BPE merge can make the combined count smaller than the sum.
+            # Keep a stable piece budget and separately account for joiners.
+            piece_tokens = _count_tokens(piece)
+            projected_tokens = running_tokens + piece_tokens
+            projected = current + joiner + piece
+            if spans and (projected_tokens > budget or _count_tokens(projected) > budget):
+                yield current, spans
+                # Only original content may seed the next overlap. Never chain the last prefix.
+                width = math.ceil((len(current) - prefix_length) * percent / 100)
+                keep = width
+                while keep and _count_tokens(current[-keep:] + joiner + piece) > budget:
+                    keep //= 2
+                projected = piece
+                previous = spans
+                spans = []
+                if keep:
+                    projected = current[-keep:] + joiner + piece
+                    for span in reversed(previous):
+                        if spans and spans[-1].source != span.source and not paragraphs[span.source].endswith("\n") and not paragraphs[spans[-1].source].startswith("\n"):
+                            keep -= 1
+                        if keep <= 0:
+                            break
+                        spans.append(TextSpan(span.source, max(span.start, span.end - keep), span.end))
+                        keep -= span.end - span.start
+                    spans.reverse()
+                prefix_length = len(projected) - len(piece)
+                projected_tokens = _count_tokens(projected) if prefix_length else piece_tokens
+            current = projected
+            running_tokens = projected_tokens
+            if spans and spans[-1].source == index and spans[-1].end == start:
+                spans[-1] = TextSpan(index, spans[-1].start, end)
+            else:
+                spans.append(TextSpan(index, start, end))
+    if spans:
+        yield current, spans
 
 
 def naive_merge_with_images(texts: list, images: list, chunk_token_num: int = 128, delimiter: str = "\n。；！？", overlapped_percent: int | float = 0) -> tuple[list[str], list[Any]]:
-    from deepdoc.parser.pdf_parser import RAGFlowPdfParser
-
     if not texts or len(texts) != len(images):
         return [], []
-    custom = set(re.findall(r"`([^`]+)`", delimiter))
-    pattern = "|".join(re.escape(t) for t in sorted(custom, key=len, reverse=True))
-    delimiters = "" if custom else get_delimiters(delimiter)
-    chunks: list[str] = [] if custom else [""]
-    result_images: list[Any] = [] if custom else [None]
-    fraction = (100 - overlapped_percent) / 100.0
-    tokens = 0
-    for entry, image in zip(texts, images, strict=True):
-        text, pos = (entry, "")
+    paragraphs: list[str] = []
+    positions: list[list[str]] = []
+    for entry in texts:
+        text, pos = entry, ""
         if isinstance(entry, (tuple, list)):
             text = entry[0]
             pos = entry[1] if len(entry) > 1 else ""
-        # Explicit backtick separators define independent chunks regardless of size.
-        text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-        pieces = re.split(pattern, text) if custom else _sentence_pieces(text, delimiters, chunk_token_num)
-        for index, piece in enumerate(pieces):
-            if not custom and not piece and index:
-                continue
-            segment = ("\n" if custom or index == 0 else "") + piece
-            count = num_tokens_from_string(segment)
-            tag = pos if pos and count >= 8 else ""
-            if custom or not chunks[-1] or tokens > chunk_token_num * fraction:
-                if not custom and overlapped_percent:
-                    previous = RAGFlowPdfParser.remove_tag(chunks[-1])
-                    segment = previous[int(len(previous) * fraction) :] + segment
-                    count = num_tokens_from_string(segment)
-                chunks.append(segment if tag in segment else segment + tag)
-                result_images.append(image)
-                tokens = count
-            else:
-                chunks[-1] += segment if tag in chunks[-1] else segment + tag
-                # A section can span chunks. Attach its image once to each chunk.
-                if index == 0 and image is not None:
-                    result_images[-1] = concat_img(result_images[-1], image)
-                tokens += count
+        paragraphs.append(normalize_text_newlines(text or ""))
+        positions.append((re.findall(r"@@[\t0-9.-]+?##", pos) or [pos]) if pos else [])
+    chunks: list[str] = []
+    result_images: list[Any] = []
+    for body, spans in merge_paragraphs(paragraphs, chunk_token_num, compile_delimiter_pattern(delimiter), overlapped_percent):
+        tags: dict[str, None] = {}
+        image = None
+        for span in spans:
+            source = span.source
+            for tag in span.positions(positions[source], len(paragraphs[source])):
+                if tag not in body:
+                    tags[tag] = None
+            if images[source] is not None:
+                image = concat_img(image, images[source])
+        chunks.append(body + "".join(tags))
+        result_images.append(image)
     return chunks, result_images
 
 
@@ -1255,120 +1365,36 @@ def concat_img(img1: Any, img2: Any) -> Any:
     return new_image
 
 
-def _build_cks(sections, delimiter):
-    cks = []
-    tables = []
-    images = []
+def _build_cks(sections: list, delimiter: str) -> tuple[list[dict[str, Any]], list[int], list[int], bool]:
+    cks: list[dict[str, Any]] = []
+    tables: list[int] = []
+    images: list[int] = []
+    pattern = compile_delimiter_pattern(delimiter)
+    custom = bool(pattern and pattern.wrapped)
+    buffer: list[str] = []
 
-    # extract custom delimiters wrapped by backticks: `##`, `---`, etc.
-    custom_delimiters = [m.group(1) for m in re.finditer(r"`([^`]+)`", delimiter)]
-    has_custom = bool(custom_delimiters)
+    def append(text: str, kind: str, image: Any = None) -> None:
+        cks.append({"text": text, "image": image, "ck_type": kind, "tk_nums": _count_tokens(text)})
 
-    if has_custom:
-        # escape delimiters and build alternation pattern, longest first
-        custom_pattern = "|".join(re.escape(t) for t in sorted(set(custom_delimiters), key=len, reverse=True))
-        # capture delimiters so they appear in re.split results
-        pattern = r"(%s)" % custom_pattern
+    def flush() -> None:
+        if buffer and pattern:
+            body = "\n".join(buffer)
+            for start, end in pattern.spans(body):
+                append(body[start:end], "text")
+            buffer.clear()
 
-    seg = ""
     for text, image, table in sections:
-        # normalize text: ensure string and prepend newline for continuity
-        if not text:
-            text = ""
-        else:
-            text = "\n" + str(text)
-
-        if table:
-            # table chunk
-            ck_text = text + str(table)
-            idx = len(cks)
-            cks.append(
-                {
-                    "text": ck_text,
-                    "image": image,
-                    "ck_type": "table",
-                    "tk_nums": num_tokens_from_string(ck_text),
-                }
-            )
-            tables.append(idx)
-            continue
-
-        if image:
-            # image chunk (text kept as-is for context)
-            idx = len(cks)
-            cks.append(
-                {
-                    "text": text,
-                    "image": image,
-                    "ck_type": "image",
-                    "tk_nums": num_tokens_from_string(text),
-                }
-            )
-            images.append(idx)
-            continue
-
-        # pure text chunk(s)
-        if has_custom:
-            split_sec = re.split(pattern, text)
-            for sub_sec in split_sec:
-                # ① empty or whitespace-only segment → flush current buffer
-                if not sub_sec or not sub_sec.strip():
-                    if seg and seg.strip():
-                        s = seg.strip()
-                        cks.append(
-                            {
-                                "text": s,
-                                "image": None,
-                                "ck_type": "text",
-                                "tk_nums": num_tokens_from_string(s),
-                            }
-                        )
-                    seg = ""
-                    continue
-
-                # ② matched custom delimiter (allow surrounding whitespace)
-                if re.fullmatch(custom_pattern, sub_sec.strip()):
-                    if seg and seg.strip():
-                        s = seg.strip()
-                        cks.append(
-                            {
-                                "text": s,
-                                "image": None,
-                                "ck_type": "text",
-                                "tk_nums": num_tokens_from_string(s),
-                            }
-                        )
-                    seg = ""
-                    continue
-
-                # ③ normal text content → accumulate
-                seg += sub_sec
-        else:
-            # no custom delimiter: emit the text as a single chunk
-            if text and text.strip():
-                t = text.strip()
-                cks.append(
-                    {
-                        "text": t,
-                        "image": None,
-                        "ck_type": "text",
-                        "tk_nums": num_tokens_from_string(t),
-                    }
-                )
-
-    # final flush after loop (only when custom delimiters are used)
-    if has_custom and seg and seg.strip():
-        s = seg.strip()
-        cks.append(
-            {
-                "text": s,
-                "image": None,
-                "ck_type": "text",
-                "tk_nums": num_tokens_from_string(s),
-            }
-        )
-
-    return cks, tables, images, has_custom
+        text = normalize_text_newlines(str(text or ""))
+        if table or image is not None:
+            flush()
+            (tables if table else images).append(len(cks))
+            append(text + str(table or ""), "table" if table else "image", image)
+        elif custom:
+            buffer.append(text)
+        elif text.strip():
+            append(text, "text")
+    flush()
+    return cks, tables, images, custom
 
 
 def _add_context(cks, idx, context_size):
@@ -1447,28 +1473,25 @@ def _add_context(cks, idx, context_size):
     cks[idx]["context_below"] = "".join(parts_below) if parts_below else ""
 
 
-def _merge_cks(cks, chunk_token_num, has_custom):
-    merged = []
-    image_idxs = []
-    prev_text_ck = -1
+def _merge_cks(cks: list[dict[str, Any]], chunk_token_num: int, has_custom: bool, delimiter: str) -> tuple[list[dict[str, Any]], list[int]]:
+    merged: list[dict[str, Any]] = []
+    image_idxs: list[int] = []
+    pending: list[str] = []
 
-    for i in range(len(cks)):
-        ck_type = cks[i]["ck_type"]
+    def flush() -> None:
+        for text in naive_merge(pending, chunk_token_num, delimiter):
+            merged.append({"text": text, "image": None, "ck_type": "text", "tk_nums": _count_tokens(text)})
+        pending.clear()
 
-        if ck_type != "text":
-            merged.append(cks[i])
-            if ck_type == "image":
-                image_idxs.append(len(merged) - 1)
+    for ck in cks:
+        if ck["ck_type"] == "text" and not has_custom:
+            pending.append(ck["text"])
             continue
-
-        if prev_text_ck < 0 or merged[prev_text_ck]["tk_nums"] >= chunk_token_num or has_custom:
-            merged.append(cks[i])
-            prev_text_ck = len(merged) - 1
-            continue
-
-        merged[prev_text_ck]["text"] = (merged[prev_text_ck].get("text") or "") + (cks[i].get("text") or "")
-        merged[prev_text_ck]["tk_nums"] = merged[prev_text_ck].get("tk_nums", 0) + cks[i].get("tk_nums", 0)
-
+        flush()
+        if ck["ck_type"] == "image":
+            image_idxs.append(len(merged))
+        merged.append(ck)
+    flush()
     return merged, image_idxs
 
 
@@ -1492,7 +1515,7 @@ def naive_merge_docx(
         for i in images:
             _add_context(cks, i, image_context_size)
 
-    merged_cks, merged_image_idx = _merge_cks(cks, chunk_token_num, has_custom)
+    merged_cks, merged_image_idx = _merge_cks(cks, chunk_token_num, has_custom, delimiter)
 
     return merged_cks, merged_image_idx
 
@@ -1500,25 +1523,6 @@ def naive_merge_docx(
 def extract_between(text: str, start_tag: str, end_tag: str) -> list[str]:
     pattern = re.escape(start_tag) + r"(.*?)" + re.escape(end_tag)
     return re.findall(pattern, text, flags=re.DOTALL)
-
-
-def get_delimiters(delimiters: str):
-    dels = []
-    s = 0
-    for m in re.finditer(r"`([^`]+)`", delimiters, re.I):
-        f, t = m.span()
-        dels.append(m.group(1))
-        dels.extend(list(delimiters[s:f]))
-        s = t
-    if s < len(delimiters):
-        dels.extend(list(delimiters[s:]))
-
-    dels.sort(key=lambda x: -len(x))
-    dels = [re.escape(d) for d in dels if d]
-    dels = [d for d in dels if d]
-    dels_pattern = "|".join(dels)
-
-    return dels_pattern
 
 
 class Node:

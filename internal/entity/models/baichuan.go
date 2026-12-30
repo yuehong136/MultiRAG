@@ -12,6 +12,7 @@ type BaichuanModel struct{ *openAIChatDriver }
 
 func NewBaichuanModel(baseURL map[string]string, suffix URLSuffix) *BaichuanModel {
 	d := newOpenAIChatDriver(baseURL, suffix, "BaiChuan", openAIChatBody)
+	d.parser = OpenAIParserConfig
 	d.waitForStreamEOF = true
 	return &BaichuanModel{d}
 }

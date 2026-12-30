@@ -197,7 +197,7 @@ def probe_database(*, db_type: str, database: str, username: str, host: str, por
                         raise RuntimeError("Database probe returned an unexpected result.")
                     _assert_one(rows[0])
     else:
-        raise DatabaseProbePolicyError("Unsupported database type.")
+        raise DatabaseProbePolicyError("unsupported database type")
 
 
 def _db2_close(driver: Any, conn: Any) -> None:

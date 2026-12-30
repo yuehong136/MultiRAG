@@ -39,14 +39,6 @@ type AgentUploadDescriptor struct {
 	PreviewURL *string `json:"preview_url"`
 }
 
-type AgentUploadObjectChecker interface {
-	ObjectExistsContext(context.Context, string, string) (bool, error)
-}
-
-type agentUploadObjectRemover interface {
-	RemoveContext(context.Context, string, string, ...string) error
-}
-
 type preparedAgentUpload struct {
 	descriptor AgentUploadDescriptor
 	content    []byte
@@ -122,10 +114,6 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 	if store == nil {
 		return nil, common.CodeServerError, fmt.Errorf("runtime upload storage is unavailable")
 	}
-	checker, ok := store.(AgentUploadObjectChecker)
-	if !ok {
-		return nil, common.CodeServerError, fmt.Errorf("runtime upload storage cannot confirm object absence")
-	}
 	prepared := make([]preparedAgentUpload, len(files))
 	for i, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -153,7 +141,7 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 			MIMEType: mimeType, CreatedBy: userID, CreatedAt: float64(time.Now().UnixNano()) / float64(time.Second),
 		}}
 	}
-	descriptors, err := storePreparedUploads(ctx, userID, store, checker, prepared)
+	descriptors, err := storePreparedUploads(ctx, userID, store, prepared)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -164,13 +152,13 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 }
 
 // Both upload gateways must publish a verified payload and descriptor as one batch.
-func storePreparedUploads(ctx context.Context, userID string, store storage.Storage, checker AgentUploadObjectChecker, prepared []preparedAgentUpload) ([]AgentUploadDescriptor, error) {
+func storePreparedUploads(ctx context.Context, userID string, store storage.Storage, prepared []preparedAgentUpload) ([]AgentUploadDescriptor, error) {
 	bucket := userID + "-downloads"
 	allocated := make(map[string]struct{}, len(prepared))
 	// Fresh UUID keys are checked, never reused after a failed write. Checking
 	// both objects also protects historical descriptors whose payload is gone.
 	for i := range prepared {
-		id, err := allocateAgentUploadID(ctx, bucket, checker, allocated)
+		id, err := allocateAgentUploadID(ctx, bucket, store, allocated)
 		if err != nil {
 			return nil, err
 		}
@@ -183,7 +171,7 @@ func storePreparedUploads(ctx context.Context, userID string, store storage.Stor
 	}
 	var attempted []string
 	fail := func(cause error) ([]AgentUploadDescriptor, error) {
-		return nil, compensateAgentUploads(ctx, store, checker, bucket, attempted, cause)
+		return nil, compensateAgentUploads(ctx, store, bucket, attempted, cause)
 	}
 	for _, upload := range prepared {
 		if err := ctx.Err(); err != nil {
@@ -202,20 +190,20 @@ func storePreparedUploads(ctx context.Context, userID string, store storage.Stor
 			}
 			// The storage API is synchronous. Let each write finish before
 			// observing cancellation, so no late write escapes compensation.
-			if err := store.Put(bucket, object.key, object.content); err != nil {
+			if err := store.Put(ctx, bucket, object.key, object.content); err != nil {
 				return fail(fmt.Errorf("store runtime upload: %w", err))
 			}
 			if err := ctx.Err(); err != nil {
 				return fail(err)
 			}
-			exists, err := checker.ObjectExistsContext(ctx, bucket, object.key)
+			exists, err := store.ObjectExists(ctx, bucket, object.key)
 			if err != nil {
 				return fail(fmt.Errorf("verify runtime upload existence: %w", err))
 			}
 			if !exists {
 				return fail(fmt.Errorf("runtime upload was not persisted"))
 			}
-			actual, err := store.Get(bucket, object.key)
+			actual, err := store.Get(ctx, bucket, object.key)
 			if err != nil {
 				return fail(fmt.Errorf("verify runtime upload bytes: %w", err))
 			}
@@ -237,7 +225,7 @@ func storePreparedUploads(ctx context.Context, userID string, store storage.Stor
 	return descriptors, nil
 }
 
-func allocateAgentUploadID(ctx context.Context, bucket string, checker AgentUploadObjectChecker, allocated map[string]struct{}) (string, error) {
+func allocateAgentUploadID(ctx context.Context, bucket string, store storage.Storage, allocated map[string]struct{}) (string, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -248,7 +236,7 @@ func allocateAgentUploadID(ctx context.Context, bucket string, checker AgentUplo
 		}
 		free := true
 		for _, key := range []string{id, id + ".upload.json"} {
-			exists, err := checker.ObjectExistsContext(ctx, bucket, key)
+			exists, err := store.ObjectExists(ctx, bucket, key)
 			if err != nil {
 				return "", fmt.Errorf("reserve runtime upload key: %w", err)
 			}
@@ -265,7 +253,7 @@ func allocateAgentUploadID(ctx context.Context, bucket string, checker AgentUplo
 	return "", fmt.Errorf("unable to allocate a fresh runtime upload key")
 }
 
-func compensateAgentUploads(ctx context.Context, store storage.Storage, checker AgentUploadObjectChecker, bucket string, keys []string, cause error) error {
+func compensateAgentUploads(ctx context.Context, store storage.Storage, bucket string, keys []string, cause error) error {
 	if len(keys) == 0 {
 		return cause
 	}
@@ -273,17 +261,12 @@ func compensateAgentUploads(ctx context.Context, store storage.Storage, checker 
 	defer cancel()
 	var failures []error
 	for _, key := range keys {
-		var err error
-		if remover, ok := store.(agentUploadObjectRemover); ok {
-			err = remover.RemoveContext(cleanupCtx, bucket, key)
-		} else {
-			err = store.Remove(bucket, key)
-		}
+		err := store.Remove(cleanupCtx, bucket, key)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("remove runtime upload object: %w", err))
 		}
 		// Read back every deletion independently, including failed deletes.
-		exists, err := checker.ObjectExistsContext(cleanupCtx, bucket, key)
+		exists, err := store.ObjectExists(cleanupCtx, bucket, key)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("confirm runtime upload cleanup: %w", err))
 		} else if exists {

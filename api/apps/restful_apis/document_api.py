@@ -45,8 +45,9 @@ from api.utils.api_utils import (
     get_result,
     server_error_response,
 )
+from api.utils.browser_fetch import BrowserFetchError
 from api.utils.document_update_contract import DocumentUpdatePatch
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.validation_utils import DocumentIngestRequest, validate_upload_parser_config
 from common.constants import RetCode, TaskStatus
 from common.metadata_config import MetadataField
@@ -126,6 +127,8 @@ async def upload_info(
         return get_result(data=await FileService.upload_infos(db, principal.platform_user_id, file, url))
     except UploadInfoArgumentError as exc:
         return get_error_argument_result(str(exc))
+    except BrowserFetchError as exc:
+        return get_result(retcode=RetCode.SERVER_ERROR, retmsg=str(exc))
     except UploadInfoCleanupError as exc:
         return get_result(retcode=RetCode.EXCEPTION_ERROR, retmsg=str(exc))
     except Exception:
@@ -380,9 +383,11 @@ async def upload_documents(
             return get_result(data=result)
         except document_api_service.DocumentCreationError as e:
             return get_error_data_result(retmsg=str(e), retcode=e.retcode)
-        except Exception:
-            logger.exception("Web document creation failed")
-            return get_error_data_result(retmsg="Internal server error")
+        except BrowserFetchError as exc:
+            return get_error_data_result(retmsg=str(exc), retcode=RetCode.SERVER_ERROR)
+        except Exception as exc:
+            logger.error("Web document creation failed (%s)", type(exc).__name__)
+            return get_error_data_result(retmsg="Web document creation failed.", retcode=RetCode.SERVER_ERROR)
 
     if mode == "empty":
         try:
@@ -473,9 +478,9 @@ def _metadata_document_ids(
     metas = DocMetadataService.get_flatted_meta_by_kbs(db, [dataset_id])
     doc_ids: set[str] | None = None
 
-    if metadata_condition:
+    if metadata_condition.get("conditions"):
         doc_ids = set(meta_filter(metas, convert_conditions(metadata_condition), metadata_condition.get("logic", "and")))
-        if metadata_condition.get("conditions") and not doc_ids:
+        if not doc_ids:
             return []
 
     if metadata:
@@ -507,10 +512,10 @@ def _document_query_values(*groups: list[str] | None) -> list[str]:
 def _merge_metadata_query(request: Request, metadata: dict[str, Any]) -> Response | None:
     """The Web serializer may repeat metadata[key] or metadata[key][] alongside JSON."""
     for key, value in request.query_params.multi_items():
-        if not key.startswith("metadata[") or not key.endswith("]") or not value.strip():
+        if not key.startswith("metadata[") or not value.strip():
             continue
         name = key.removeprefix("metadata[").removesuffix("[]").removesuffix("]")
-        if not name or "[" in name or "]" in name:
+        if not key.endswith("]") or not name or "[" in name or "]" in name:
             return get_error_data_result(retmsg="Invalid metadata filter key.")
         prior = metadata.setdefault(name, [])
         if not isinstance(prior, list):
@@ -519,12 +524,12 @@ def _merge_metadata_query(request: Request, metadata: dict[str, Any]) -> Respons
     return None
 
 
-@router.get("/datasets/{dataset_id}/documents", summary="获取文档列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/datasets/{dataset_id}/documents", summary="获取文档列表", dependencies=[Depends(parse_pagination)])
 async def list_documents(
     dataset_id: str,
     request: Request,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(30, ge=1, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time"),
     desc: bool = Query(True),
     list_type: str | None = Query(None, alias="type", description="filter=返回过滤面板聚合统计（忽略分页）"),
@@ -550,7 +555,13 @@ async def list_documents(
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     """统一 web 会话与 API token 的 RESTful 文档列表入口；``type=filter`` 返回过滤面板聚合统计。"""
+    if orderby not in {"create_time", "update_time", "name"}:
+        return get_error_data_result(retmsg=f"invalid orderby field: {orderby}", retcode=RetCode.ARGUMENT_ERROR)
     keywords = keywords.strip() if keywords else None
+    if len(request.query_params.getlist("id")) > 1:
+        return get_error_data_result(retmsg="Use ids for multiple document IDs.")
+    if any(not value.strip() for key in ("id", "ids", "ids[]") for value in request.query_params.getlist(key)):
+        return get_error_data_result(retmsg="Document IDs cannot be blank")
     document_id = document_id.strip() if document_id else None
     document_ids = _document_query_values(document_ids, document_ids_array)
     suffix = _document_query_values(suffix, suffix_array)
@@ -569,14 +580,29 @@ async def list_documents(
         return get_error_data_result(retmsg=f"Invalid filter run status conditions: {', '.join(sorted(invalid_statuses))}")
 
     if document_id and document_ids:
-        return get_error_data_result(retmsg=f"Should not provide both 'id':{document_id} and 'ids':{document_ids}")
+        return get_error_data_result(retmsg=f"should not provide both 'id':{document_id} and 'ids':{document_ids}")
 
     metadata_condition_value, error = _parse_object_query_param(metadata_condition, "metadata_condition")
     if error is not None:
         return error
+    conditions = metadata_condition_value.get("conditions", [])
+    if metadata_condition_value.get("logic", "and") not in ("and", "or") or not isinstance(conditions, list):
+        return get_error_data_result(retmsg="Invalid metadata condition.")
+    for condition in conditions:
+        if (
+            not isinstance(condition, dict)
+            or not isinstance(condition.get("name"), str)
+            or not condition["name"].strip()
+            or not isinstance(condition.get("comparison_operator"), str)
+            or "value" not in condition
+        ):
+            return get_error_data_result(retmsg="Invalid metadata condition.")
     metadata_value, error = _parse_object_query_param(metadata, "metadata")
     if error is not None:
         return error
+    for values in metadata_value.values():
+        if any(isinstance(value, (dict, list)) for value in (values if isinstance(values, list) else [values])):
+            return get_error_data_result(retmsg="Metadata values must be scalars or arrays of scalars.")
     error = _merge_metadata_query(request, metadata_value)
     if error is not None:
         return error
@@ -670,7 +696,6 @@ async def list_documents(
 async def delete_documents(
     dataset_id: str,
     request: DeleteDocumentsRequest,
-    db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     """删除数据集中的文档（web 会话与 API token 统一入口）。
@@ -680,39 +705,10 @@ async def delete_documents(
     - 删除范围包含文档记录、文件关联、存储对象与解析任务。
     """
 
-    def _delete(s: Session) -> Response:
-        if not KnowledgebaseService.accessible(s, kb_id=dataset_id, user_id=tenant_id):
-            return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
+    if request.ids and len(set(request.ids)) != len(request.ids):
+        return get_error_data_result(retmsg="Duplicate document ids.", retcode=RetCode.ARGUMENT_ERROR)
 
-        doc_ids = request.ids or []
-        if not request.delete_all and not doc_ids:
-            return get_error_data_result(retmsg=f"should either provide doc ids or set delete_all(true), dataset: {dataset_id}.")
-        if request.delete_all and "ids" in request.model_fields_set:
-            return get_error_data_result(retmsg=f"should not provide both doc ids and delete_all(true), dataset: {dataset_id}.")
-
-        dataset_doc_ids = {doc.id for doc in DocumentService.query(s, kb_id=dataset_id)}
-        if request.delete_all:
-            doc_ids = list(dataset_doc_ids)
-        else:
-            invalid_ids = [doc_id for doc_id in doc_ids if doc_id not in dataset_doc_ids]
-            if invalid_ids:
-                return get_error_data_result(retmsg=f"These documents do not belong to dataset {dataset_id} or Document not found: {', '.join(invalid_ids)}")
-
-        unique_doc_ids, duplicate_messages = check_duplicate_ids(doc_ids, "document")
-        if duplicate_messages:
-            logger.warning("delete_documents received duplicated ids: %s", duplicate_messages)
-        doc_ids = unique_doc_ids
-
-        try:
-            errors = FileService.delete_docs(s, doc_ids, tenant_id)
-        except Exception as exc:
-            return server_error_response(exc)
-        if errors:
-            return get_error_data_result(retmsg=str(errors))
-
-        return get_result(data={"deleted": len(doc_ids)})
-
-    return await db.run_sync(_delete)  # TODO(async-phase4)
+    return await document_api_service.delete_dataset_documents_async(dataset_id, tenant_id, request.ids, delete_all=request.delete_all, ids_provided="ids" in request.model_fields_set)
 
 
 @router.post("/datasets/{dataset_id}/documents/parse", summary="解析数据集中的文档")

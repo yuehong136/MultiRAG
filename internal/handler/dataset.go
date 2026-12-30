@@ -29,7 +29,6 @@ import (
 	"multirag/internal/engine/types"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -54,10 +53,83 @@ type searchDatasetService interface {
 	SearchDataset(ctx context.Context, datasetID, userID string, req *service.SearchDatasetRequest) (*service.SearchDatasetsResponse, error)
 }
 
-type listDatasetsExt struct {
-	Keywords string   `json:"keywords,omitempty"`
-	OwnerIDs []string `json:"owner_ids,omitempty"`
-	ParserID string   `json:"parser_id,omitempty"`
+type datasetListOptions struct {
+	page, size int
+	order      string
+	desc       bool
+	owners     []string
+	ids        []string
+}
+
+func datasetListParams(c *gin.Context) (datasetListOptions, error) {
+	opt := datasetListOptions{order: c.DefaultQuery("orderby", "create_time")}
+	q := c.Request.URL.Query()
+	for key, values := range q {
+		switch key {
+		case "ids":
+			if q.Has("id") || q.Get("type") == "filter" {
+				return opt, errors.New("ids cannot be combined with id or type=filter")
+			}
+			seen := make(map[string]bool)
+			for _, group := range values {
+				for _, token := range strings.Split(group, ",") {
+					raw := strings.TrimSpace(token)
+					if len(raw) != 32 && len(raw) != 36 {
+						return opt, errors.New("Invalid UUID format")
+					}
+					normalized, err := service.NormalizeDatasetID(raw)
+					if err != nil {
+						return opt, err
+					}
+					if seen[normalized] {
+						return opt, errors.New("Duplicate dataset ids")
+					}
+					seen[normalized] = true
+					opt.ids = append(opt.ids, normalized)
+				}
+			}
+			if len(opt.ids) == 0 {
+				return opt, errors.New("Dataset ids cannot be empty")
+			}
+			continue
+		case "owner_ids":
+			for _, list := range values {
+				for _, id := range strings.Split(list, ",") {
+					if id = strings.TrimSpace(id); id != "" {
+						opt.owners = append(opt.owners, id)
+					}
+				}
+			}
+			continue
+		case "keywords", "parser_id", "id", "name", "page", "page_size", "orderby", "desc", "type", "include_parsing_status":
+		default:
+			return opt, fmt.Errorf("Extra inputs are not permitted: %s", key)
+		}
+		if len(values) != 1 {
+			return opt, fmt.Errorf("%s must be supplied only once", key)
+		}
+	}
+	var err error
+	opt.page, opt.size, err = common.ParsePagination(q)
+	if err != nil {
+		return opt, err
+	}
+	if opt.order != "create_time" && opt.order != "update_time" {
+		return opt, errors.New("Input should be 'create_time' or 'update_time'")
+	}
+	switch strings.ToLower(c.DefaultQuery("desc", "true")) {
+	case "true", "1", "yes", "y", "on", "t":
+		opt.desc = true
+	case "false", "0", "no", "n", "off", "f":
+	default:
+		return opt, errors.New("Input should be a valid boolean, unable to interpret input")
+	}
+	if q.Has("id") {
+		if _, err := service.NormalizeDatasetID(strings.TrimSpace(q.Get("id"))); err != nil {
+			return opt, err
+		}
+	}
+	return opt, nil
 }
 
 // NewDatasetsHandler creates a new datasets handler.
@@ -87,6 +159,11 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		return
 	}
 
+	opt, err := datasetListParams(c)
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
+	}
 	if c.Query("type") == "filter" {
 		data, err := h.datasetsService.ListDatasetFilters(c.Request.Context(), user.ID)
 		if err != nil {
@@ -97,55 +174,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		return
 	}
 
-	page := 1
-	if pageStr := c.Query("page"); pageStr != "" {
-		if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
-			page = p
-		}
-	}
-
-	pageSize := 30
-	if pageSizeStr := c.Query("page_size"); pageSizeStr != "" {
-		if ps, err := strconv.Atoi(pageSizeStr); err == nil && ps > 0 {
-			pageSize = ps
-		}
-	}
-
-	orderby := "create_time"
-	if queryOrderby := c.Query("orderby"); queryOrderby != "" {
-		orderby = queryOrderby
-	}
-
-	desc := true
-	if descStr := c.Query("desc"); descStr != "" {
-		desc = strings.ToLower(descStr) == "true"
-	}
-
-	keywords := ""
-	parserID := ""
-	var ownerIDs []string
-
-	// Direct query fields take precedence over the same filter in ext.
-	if extStr := c.Query("ext"); extStr != "" {
-		var ext listDatasetsExt
-		if err := json.Unmarshal([]byte(extStr), &ext); err != nil {
-			common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
-			return
-		}
-		keywords = ext.Keywords
-		parserID = ext.ParserID
-		ownerIDs = ext.OwnerIDs
-	}
-
-	if value, ok := c.GetQuery("keywords"); ok {
-		keywords = value
-	}
-	if value, ok := c.GetQuery("parser_id"); ok {
-		parserID = value
-	}
-	if values, ok := c.GetQueryArray("owner_ids"); ok {
-		ownerIDs = values
-	}
+	keywords, parserID := c.Query("keywords"), c.Query("parser_id")
 	var includeParsingStatus bool
 	switch strings.ToLower(c.Query("include_parsing_status")) {
 	case "1", "true", "t", "yes", "y", "on":
@@ -160,12 +189,13 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		c.Request.Context(),
 		c.Query("id"),
 		c.Query("name"),
-		page,
-		pageSize,
-		orderby,
-		desc,
+		opt.ids,
+		opt.page,
+		opt.size,
+		opt.order,
+		opt.desc,
 		keywords,
-		ownerIDs,
+		opt.owners,
 		parserID,
 		user.ID,
 		includeParsingStatus,
@@ -182,31 +212,44 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	})
 }
 
-// Fail explicitly instead of applying a default when an old client attempts
-// to select a parser through the retired field.
 func bindDatasetWrite(c *gin.Context, req any) error {
-	var keys map[string]json.RawMessage
-	if err := c.ShouldBindBodyWithJSON(&keys); err != nil {
+	if c.ContentType() != "application/json" {
+		return errors.New("Unsupported content type: Expected application/json")
+	}
+	nullable := map[string]bool{"parser_config": true, "description": true, "avatar": true, "language": true, "embedding_model": true, "auto_metadata_config": true}
+	var fields map[string]json.RawMessage
+	if err := bindObjectJSONNullable(c, &fields, nullable); err != nil {
 		return err
 	}
-	for key := range keys {
-		switch strings.ToLower(key) {
-		case "parser_id", "pipeline_id", "parse_type":
-			if key != strings.ToLower(key) {
-				return fmt.Errorf("invalid parser selection field %q", key)
+	_, update := req.(*service.UpdateDatasetRequest)
+	for field := range fields {
+		switch field {
+		case "name", "permission", "embedding_model", "parser_config", "language", "parse_type":
+		case "parser_id", "pipeline_id":
+			if _, ok := fields["parse_type"]; !ok {
+				return errors.New("parse_type is required when selecting a parser")
 			}
-			if raw, ok := keys["parse_type"]; !ok || string(raw) == "null" {
-				return fmt.Errorf("parse_type is required when selecting a parser")
+		case "avatar", "description", "auto_metadata_config", "pagerank", "connectors", "similarity_threshold", "vector_similarity_weight":
+			if !update {
+				return fmt.Errorf("Extra inputs are not permitted: %s", field)
 			}
+		default:
+			return fmt.Errorf("Extra inputs are not permitted: %s", field)
 		}
 	}
-	if _, retired := keys["chunk_method"]; retired {
-		return fmt.Errorf("Use parser_id for builtin parsers")
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
 	}
-	if update, ok := req.(*service.UpdateDatasetRequest); ok {
-		_, update.ParserConfigProvided = keys["parser_config"]
+	if err = json.Unmarshal(raw, req); err != nil {
+		return errors.New("Invalid dataset field type")
 	}
-	return c.ShouldBindBodyWithJSON(req)
+	if u, ok := req.(*service.UpdateDatasetRequest); ok {
+		_, u.ParserConfigProvided = fields["parser_config"]
+	} else if _, present := fields["name"]; !present {
+		return errors.New("name is required")
+	}
+	return nil
 }
 
 // CreateDataset handles POST /api/v1/datasets.
@@ -219,7 +262,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 
 	var req service.CreateDatasetRequest
 	if err := bindDatasetWrite(c, &req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
@@ -244,11 +287,13 @@ func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 		IDs       *[]string `json:"ids"`
 		DeleteAll bool      `json:"delete_all,omitempty"`
 	}
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
-			return
-		}
+	if c.ContentType() != "application/json" {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Unsupported content type: Expected application/json")
+		return
+	}
+	if err := bindExactObjectJSON(c, &req, "ids", "delete_all"); err != nil || (req.IDs != nil && req.DeleteAll) {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid dataset deletion selector")
+		return
 	}
 
 	var ids []string
@@ -552,15 +597,14 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 		return
 	}
 
-	datasetID := strings.TrimSpace(c.Param("dataset_id"))
-	if datasetID == "" {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "dataset id is required")
+	datasetID, err := service.NormalizeDatasetID(strings.TrimSpace(c.Param("dataset_id")))
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
-
 	var req service.UpdateDatasetRequest
 	if err := bindDatasetWrite(c, &req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
@@ -861,11 +905,11 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	}
 
 	if req.Page == nil {
-		defaultPage := 1
+		defaultPage := common.DefaultPage
 		req.Page = &defaultPage
 	}
 	if req.Size == nil {
-		defaultSize := 30
+		defaultSize := common.DefaultPageSize
 		req.Size = &defaultSize
 	}
 	if req.TopK == nil {
@@ -1001,11 +1045,8 @@ func validateSearchDatasetRequest(datasetID string, req *service.SearchDatasetRe
 }
 
 func validateSearchParams(page, size, topK *int, similarityThreshold, vectorSimilarityWeight *float64) error {
-	if page != nil && *page < 1 {
-		return fmt.Errorf("page must be greater than or equal to 1")
-	}
-	if size != nil && *size < 1 {
-		return fmt.Errorf("size must be greater than or equal to 1")
+	if err := common.ValidatePagination(page, nil, size); err != nil {
+		return err
 	}
 	if topK != nil && *topK < 1 {
 		return fmt.Errorf("top_k must be greater than or equal to 1")

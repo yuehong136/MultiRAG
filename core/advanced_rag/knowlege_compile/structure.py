@@ -18,6 +18,7 @@ import datetime
 import heapq
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from itertools import count
 from typing import Any, TypeVar
@@ -27,6 +28,7 @@ import xxhash
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
+from core.graphrag.utils import chat_limiter
 from core.prompts.generator import gen_json
 
 from ._common import bounded_map, knowledge_compile_gen_conf
@@ -121,7 +123,20 @@ class PooledChatModel:
 
     async def async_chat(self, system: str, history: list[Row], gen_conf: Row | None = None, **kwargs: Any) -> str:
         gen_conf = knowledge_compile_gen_conf(self.chat_model, gen_conf)
-        return await self.pool.call(self.priority, lambda: self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs))
+
+        async def invoke() -> str:
+            async with chat_limiter:
+                return await self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs)
+
+        return await self.pool.call(self.priority, invoke)
+
+
+async def _request_json(system: str, prompt: str, chat: Any, *, gen_conf: Row) -> Any:
+    if isinstance(chat, PooledChatModel):
+        # Admission belongs to the actual call, after its priority ticket is ready.
+        return await gen_json(system, prompt, chat, gen_conf=gen_conf)
+    async with chat_limiter:
+        return await gen_json(system, prompt, chat, gen_conf=gen_conf)
 
 
 async def _finish_native(work: Awaitable[_T]) -> _T:
@@ -300,7 +315,7 @@ def _struct_render_type_fields(fields: list, language: str, *, kind: str) -> tup
     return "\n".join(lines), skeleton
 
 
-def _struct_hypergraph_prompts(parser_config: dict, language: str = "en") -> tuple[str, str]:
+def _struct_hypergraph_prompts(parser_config: Row, language: str = "en", *, rechunk: bool = False) -> tuple[str, str]:
     autotype = _struct_infer_type(parser_config)
     guideline = _struct_get(parser_config, "guideline", default={}) or {}
     output = _struct_get(parser_config, "output", default={}) or {}
@@ -338,12 +353,26 @@ def _struct_hypergraph_prompts(parser_config: dict, language: str = "en") -> tup
     if ent_desc:
         node_parts.append(f"## Entity Description:\n{ent_desc}")
     node_parts.append(f"## Entity Fields:\n{ent_fields_text}")
-    node_parts.append(
-        "## Response Format:\n"
-        "Reply with a single JSON object of the form: "
-        f'{{"items": [{ent_skel}, ...]}}.\n'
-        f'Auto-type: "{_struct_infer_type(parser_config)}". ' + ("Items must be unique. " if autotype == "set" else "") + "Return JSON only, no commentary."
-    )
+    if rechunk:
+        rules = _struct_localize(parser_config.get("rechunk_rules"), language)
+        node_parts.append(
+            "## Semantic grouping:\n"
+            "Group adjacent input passages in source order. Use each passage exactly once. "
+            "Use t1-t3 to abbreviate consecutive IDs. Keep tables, figures and code blocks intact. "
+            "Only return grouping metadata. Never return or rewrite the source text.\n"
+            f"{rules}\n\n"
+            "## Response Format:\n"
+            'Return a single JSON object {"chunks":[{"id":"c1","source_chunk_ids":["t1-t3"]}],'
+            f'"items":[{ent_skel}]}}. Each item must use source_chunk_ids containing only the supporting group IDs, e.g. ["c1"]. '
+            "Return JSON only, no commentary."
+        )
+    else:
+        node_parts.append(
+            "## Response Format:\n"
+            "Reply with a single JSON object of the form: "
+            f'{{"items": [{ent_skel}, ...]}}.\n'
+            f'Auto-type: "{_struct_infer_type(parser_config)}". ' + ("Items must be unique. " if autotype == "set" else "") + "Return JSON only, no commentary."
+        )
     node_prompt = "\n\n".join(node_parts)
 
     if not relations_cfg:
@@ -423,12 +452,94 @@ def _struct_payload_chunk_ids(payload: Row, batch_ids: list[str]) -> list[str]:
     return list(dict.fromkeys(cid for value in raw if isinstance(value, (str, int)) and (cid := str(value).strip()) in allowed)) or list(batch_ids)
 
 
-async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: Any, language: str) -> tuple[list[dict], list[dict]]:
-    node_prompt, edge_prompt_template = _struct_hypergraph_prompts(parser_config, language)
+def _struct_expand_source_chunk_ids(raw: Any, source_texts: dict[str, str]) -> list[str]:
+    """Bound work and allocation to the actual batch, even for malformed ranges."""
+    values = [raw] if isinstance(raw, str) else raw
+    if not isinstance(values, list):
+        return []
+    selected: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if value in source_texts:
+            selected.add(value)
+        elif match := re.fullmatch(r"t(\d{1,10})\s*-\s*t(\d{1,10})", value, flags=re.IGNORECASE):
+            first, last = sorted(map(int, match.groups()))
+            selected.update(k for k in source_texts if k.startswith("t") and k[1:].isdecimal() and first <= int(k[1:]) <= last)
+    return [key for key in source_texts if key in selected]
 
+
+def _group_sources(raw: Any, candidates: list[Row], doc_id: str) -> tuple[list[Row], dict[str, list[str]]]:
+    # Only the actual in-memory input may supply content or addresses. Headings
+    # that look like prompt delimiters in a source cannot inject new rows.
+    texts = {row["id"]: row["text"] for row in candidates}
+    table_keys = {row["id"]: row["table_key"] for row in candidates if row.get("table_key") is not None}
+    owners: dict[str, int] = {}
+    labels: dict[int, str] = {}
+    for index, group in enumerate(raw if isinstance(raw, list) else []):
+        if not isinstance(group, dict):
+            continue
+        label = group.get("id")
+        if isinstance(label, str) and label.strip():
+            labels[index] = label.strip()
+        for cid in _struct_expand_source_chunk_ids(group.get("source_chunk_ids"), texts):
+            owners.setdefault(cid, index)
+    # Emit in source order. Split non-contiguous or atomic ranges rather than
+    # moving, omitting or duplicating any passage. A repeated label can only
+    # refer to its first group.
+    spans: list[list[str]] = []
+    previous: Row = {}
+    for row in candidates:
+        cid = row["id"]
+        if previous and cid in owners and owners[cid] == owners.get(previous["id"]) and not (row.get("atomic") or previous.get("atomic")) and row["ordinal"] == previous["ordinal"] + 1:
+            spans[-1].append(cid)
+        else:
+            spans.append([cid])
+        previous = row
+    groups: list[Row] = []
+    aliases: dict[str, list[str]] = {}
+    seen: dict[str, int] = {}
+    for ids in spans:
+        text = "\n\n".join(texts[cid] for cid in ids)
+        # The pipeline preserves a separate metadata identity for equal rows
+        # on different sheets. Freeze it before emitting graph citations.
+        key = _stable_row_id("semantic", doc_id, *ids, text)
+        if ids[0] in table_keys:
+            key = xxhash.xxh64(f"\0table:{table_keys[ids[0]]}\0{text}{doc_id}".encode()).hexdigest()
+        groups.append({"id": key, "source_chunk_ids": ids, "text": text})
+        owner = owners.get(ids[0])
+        if owner is not None and (label := labels.get(owner)) and seen.setdefault(label, owner) == owner:
+            aliases.setdefault(label, []).append(key)
+    return groups, aliases
+
+
+def _formal_addresses(items: list[Row], aliases: dict[str, list[str]]) -> None:
+    for item in items:
+        ids = item.get("source_chunk_ids")
+        if isinstance(ids, str):
+            ids = [ids]
+        item["source_chunk_ids"] = list(dict.fromkeys(key for value in (ids if isinstance(ids, list) else []) if isinstance(value, str) for key in aliases.get(value.strip(), [])))
+
+
+async def _extract_graph(
+    text: str, parser_config: Row, chat_mdl: Any, language: str, *, candidates: list[Row] | None = None, doc_id: str = "", check: Callable[[], None] | None = None
+) -> tuple[list[Row], list[Row], list[Row]]:
+    node_prompt, edge_prompt_template = _struct_hypergraph_prompts(parser_config, language, rechunk=candidates is not None)
     user_prompt = _STRUCT_USER_PROMPT.format(text=text)
-    node_res = await gen_json(node_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
+    if candidates is not None:
+        user_prompt = f"## Source passages:\n{text}\n\nGroup passages and extract items using the new group IDs. Return JSON only."
+    node_res = await _request_json(node_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     nodes = _struct_unwrap_items(node_res)
+    groups: list[Row] = []
+    if check:
+        check()
+    if candidates is not None:
+        if not isinstance(node_res, dict) or not isinstance(node_res.get("items"), list):
+            raise ValueError("Invalid semantic grouping response")
+        groups, aliases = _group_sources(node_res.get("chunks"), candidates, doc_id)
+        _formal_addresses(nodes, aliases)
+        user_prompt = _STRUCT_USER_PROMPT.format(text="\n\n".join(_struct_source_segment(row["id"], row["text"]) for row in groups))
 
     id_field = _struct_entity_id_field(parser_config)
     known_keys = []
@@ -442,13 +553,34 @@ async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: A
     known_str = "- " + "\n- ".join(known_keys) if known_keys else "(none)"
 
     if not edge_prompt_template:
-        return nodes, []
+        return nodes, [], groups
 
     edge_prompt = edge_prompt_template.replace("{known_nodes}", known_str)
-    edge_res = await gen_json(edge_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
+    edge_res = await _request_json(edge_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     edges = _struct_unwrap_items(edge_res)
 
+    if candidates is not None:
+        if not isinstance(edge_res, dict) or not isinstance(edge_res.get("items"), list):
+            raise ValueError("Invalid semantic relation response")
+        _formal_addresses(edges, {row["id"]: [row["id"]] for row in groups})
+    return nodes, edges, groups
+
+
+async def _struct_extract_hypergraph(text: str, parser_config: Row, chat_mdl: Any, language: str) -> tuple[list[Row], list[Row]]:
+    nodes, edges, _ = await _extract_graph(text, parser_config, chat_mdl, language)
     return nodes, edges
+
+
+async def extract_semantic_batch(candidates: list[Row], doc_id: str, config: Row, chat: Any, language: str, check: Callable[[], None]) -> tuple[list[Row], Row]:
+    check()
+    source = "\n\n".join(_struct_source_segment(row["id"], row["text"]) for row in candidates)
+    nodes, edges, groups = await _extract_graph(source, config, chat, language, candidates=candidates, doc_id=doc_id, check=check)
+    check()
+    return groups, {
+        "sources": {g["id"]: _stable_row_id(g["text"]) for g in groups},
+        "nodes": nodes,
+        "edges": edges,
+    }
 
 
 def _struct_payload_description(payload: dict) -> str:
@@ -687,7 +819,8 @@ async def _struct_process_batch(
     semaphore: Any,
     compilation_template_id: str | None = None,
     compilation_template_kind: str | None = None,
-) -> list[dict]:
+    prepared: Row | None = None,
+) -> list[Row]:
     """Process one packed batch end-to-end (extract → embed → ES docs).
 
     ``packed`` is the per-batch shape produced by
@@ -711,7 +844,10 @@ async def _struct_process_batch(
         # placeholder is filled from this batch's extracted nodes — see
         # _struct_extract_hypergraph. Parallelism across batches is fine; the
         # two stages within one batch are strictly sequential.
-        items, relations = await _struct_extract_hypergraph(combined_text, parser_config, chat_mdl, language)
+        if prepared is None:
+            items, relations = await _struct_extract_hypergraph(combined_text, parser_config, chat_mdl, language)
+        else:
+            items, relations = prepared["nodes"], prepared["edges"]
 
         payloads = items + relations
         kinds = ["entity"] * len(items) + ["relation"] * len(relations)
@@ -728,7 +864,7 @@ async def _struct_process_batch(
                 payload,
                 autotype,
                 doc_id,
-                _struct_payload_chunk_ids(payload, batch_ids),
+                payload["source_chunk_ids"] if prepared is not None else _struct_payload_chunk_ids(payload, batch_ids),
                 vec,
                 kind,
                 src_field=src_field,
@@ -748,6 +884,15 @@ async def _struct_process_batch(
         async with semaphore:
             return await _run()
     return await _run()
+
+
+async def compile_prepared_batch(prepared: Row, chunks: list[Row], template: Row, embedding: Any, doc_id: str, language: str) -> list[Row]:
+    """Embed the staged extraction only after confirming the indexed source snapshot."""
+    config = template["config"]
+    packed = [{"chunk_id": chunk["id"], "text": chunk["content_with_weight"]} for chunk in chunks]
+    if prepared["sources"] != {entry["chunk_id"]: _stable_row_id(entry["text"]) for entry in packed}:
+        raise TaskCanceledException("Semantic compilation source changed")
+    return await _struct_process_batch(packed, 0, 1, _struct_infer_type(config), config, None, embedding, doc_id, language, None, None, template["id"], template["kind"], prepared)
 
 
 async def compile_structure_from_text(
@@ -964,9 +1109,9 @@ async def _struct_merge_pair(existing: dict, incoming: dict, chat_mdl: Any) -> d
         item_incoming=json.dumps(incoming_payload, ensure_ascii=False),
     )
     system_prompt = MERGE_SYSTEM_PROMPT + "\n\n" + MERGE_DECISION_INSTRUCTION
-    if num_tokens_from_string(system_prompt + user_prompt) > int(getattr(chat_mdl, "max_length", 8192) * 0.75):
+    if (window := getattr(chat_mdl, "max_length", 0)) and window > 0 and num_tokens_from_string(system_prompt + user_prompt) > int(window * 0.75):
         return None
-    res = await gen_json(system_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}))
+    res = await _request_json(system_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}))
     if not isinstance(res, dict):
         return None
     if res.get("duplicated") is not True:
@@ -1294,13 +1439,13 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
     system, prompt = MERGE_SYSTEM_PROMPT + "\n" + _GROUP_PROMPT, json.dumps(payload, ensure_ascii=False)
     # Never accept a decision made against a truncated group. Split batches
     # first and leave an oversized individual decision as separate rows.
-    if num_tokens_from_string(system + prompt) > int(getattr(chat, "max_length", 8192) * 0.75):
+    if (window := getattr(chat, "max_length", 0)) and window > 0 and num_tokens_from_string(system + prompt) > int(window * 0.75):
         if len(groups) > 1:
             middle = len(groups) // 2
             return await _judge_group_batch(groups[:middle], chat) + await _judge_group_batch(groups[middle:], chat)
         return [([], None)]
     try:
-        response = await gen_json(system, prompt, chat, gen_conf=knowledge_compile_gen_conf(chat, {"temperature": 0.0}))
+        response = await _request_json(system, prompt, chat, gen_conf=knowledge_compile_gen_conf(chat, {"temperature": 0.0}))
     except TaskCanceledException:
         raise
     except Exception:
@@ -1316,6 +1461,7 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
             not isinstance(indices, list)
             or not indices
             or any(type(j) is not int or not 0 <= j < len(docs) for j in indices)
+            or len(indices) != len(set(indices))
             or not isinstance(merged, dict)
             or not merged
             or (old.get("knowledge_graph_kwd") == "entity" and not _entity_name(merged))
@@ -1324,6 +1470,49 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
             continue
         result.append((sorted(set(indices)), _struct_apply_merge_invariants(old, merged)))
     return result
+
+
+def _merge_limits(chat: Any) -> tuple[int, int]:
+    """Token budgets for one judgment batch, including the estimated reply."""
+    config = getattr(chat, "model_config", None)
+    window = config.get("max_tokens") if isinstance(config, dict) and "max_tokens" in config else getattr(chat, "max_length", None)
+    if type(window) is not int or window < 5:
+        return 0, 0
+    output = knowledge_compile_gen_conf(chat).get("max_completion_tokens")
+    return window // 5, output // 5 if type(output) is int and output > 0 else 0
+
+
+def _merge_batches(groups: dict[str, list[Row]], survivors: dict[str, Row], chat: Any) -> list[list[tuple[Row, list[Row]]]]:
+    """Schedule each survivor once per round; consume pending rows in source order."""
+    total_limit, output_limit = _merge_limits(chat)
+    batches: list[list[tuple[Row, list[Row]]]] = []
+    batch: list[tuple[Row, list[Row]]] = []
+    width = total = output = 0
+    for key, group in groups.items():
+        old = survivors[key]
+        left = num_tokens_from_string(old["content_with_weight"])
+        selected: list[Row] = []
+        for incoming in group:
+            right = num_tokens_from_string(incoming["content_with_weight"])
+            answer = max(left, right)
+            cost = left + right + answer
+            if width and (width >= _ES_DEDUP_LLM_BATCH_SIZE or (total_limit and total + cost > total_limit) or (output_limit and output + answer > output_limit)):
+                if selected:
+                    # Later candidates must be compared against the updated survivor.
+                    break
+                batches.append(batch)
+                batch = []
+                width = total = output = 0
+            selected.append(incoming)
+            total += cost
+            output += answer
+            width += 1
+        if selected:
+            batch.append((old, selected))
+            del group[: len(selected)]
+    if batch:
+        batches.append(batch)
+    return batches
 
 
 async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: str, threshold: float, check: Callable[[], None]) -> tuple[list[Row], int, dict[str, str]]:
@@ -1359,19 +1548,9 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
         return await _judge_group_batch(batch, chat)
 
     reembed: dict[str, Row] = {}
-    width = _ES_DEDUP_LLM_BATCH_SIZE
-    for offset in range(0, max(map(len, groups.values()), default=0), width):
-        batches: list[list[tuple[Row, list[Row]]]] = []
-        used = 0
-        for key, group in groups.items():
-            docs = group[offset : offset + width]
-            if not docs:
-                continue
-            if not batches or used + len(docs) > width:
-                batches.append([])
-                used = 0
-            batches[-1].append((survivors[key], docs))
-            used += len(docs)
+    while any(groups.values()):
+        check()
+        batches = _merge_batches(groups, survivors, chat)
         results = await bounded_map(batches, _ES_DEDUP_LLM_CONCURRENCY, judge)
         check()
         for batch, decisions in zip(batches, results, strict=True):
@@ -1817,7 +1996,7 @@ async def validate_and_correct_chain(
             except Exception:
                 pass
 
-        res = await gen_json(
+        res = await _request_json(
             "You correct extracted graph relations to satisfy a strict-chain constraint.",
             prompt,
             chat_mdl,

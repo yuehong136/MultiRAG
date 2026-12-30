@@ -108,7 +108,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	if err != nil || number < 1 || number > 65535 {
 		t.Fatal("exact loopback port required")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	setup, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -235,10 +235,10 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		}
 		return base64.StdEncoding.EncodeToString(raw)
 	}
-	if err = server.FromConfigFile(filepath.Join(private, "config.yaml")); err != nil {
+	if err = server.Init(filepath.Join(private, "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	oldSecret := server.GetSecretKey()
@@ -357,35 +357,59 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		}
 	})
 
-	for _, path := range []string{connectorPath, "/v1/connector/list"} {
-		run("list-owned-member"+path, "member", "GET", path+"?tenant_id=owner", "", true, func(result map[string]any) {
-			rows := result["data"].([]any)
-			if len(rows) != 1 {
-				t.Error("joined connectors leaked into the personal list", rows)
-				return
-			}
-			row := rows[0].(map[string]any)
-			if len(row) != 4 || row["id"] != "mine" || row["name"] != "mine" || row["source"] != "rest-api" || row["status"] != "5" {
+	run("list-owned-member"+connectorPath, "member", "GET", connectorPath+"?tenant_id=owner", "", true, func(result map[string]any) {
+		rows := result["data"].([]any)
+		if len(rows) != 1 {
+			t.Error("joined connectors leaked into the personal list", rows)
+			return
+		}
+		row := rows[0].(map[string]any)
+		if len(row) != 4 || row["id"] != "mine" || row["name"] != "mine" || row["source"] != "rest-api" || row["status"] != "5" {
+			t.Error(row)
+		}
+	})
+	run("list-invited"+connectorPath, "invited", "GET", connectorPath, "", true, func(result map[string]any) {
+		if rows := result["data"].([]any); len(rows) != 0 {
+			t.Error(rows)
+		}
+	})
+	run("list-owner"+connectorPath, "owner", "GET", connectorPath, "", true, func(result map[string]any) {
+		rows := result["data"].([]any)
+		if len(rows) != 2 {
+			t.Error(rows)
+		}
+		for _, row := range rows {
+			if name := row.(map[string]any)["name"]; name != "connector" && name != "saved" {
 				t.Error(row)
 			}
-		})
-		run("list-invited"+path, "invited", "GET", path, "", true, func(result map[string]any) {
-			if rows := result["data"].([]any); len(rows) != 0 {
-				t.Error(rows)
+		}
+	})
+	run("list-unauthenticated"+connectorPath, "", "GET", connectorPath, "", false, nil)
+	for _, retired := range []string{"/v1/connector/list", "/v1/user/logout"} {
+		t.Run("retired"+retired, func(t *testing.T) {
+			j := testsupport.NewCase(t)
+			j.Event("reserve-request", map[string]any{"path": retired, "method": "GET"})
+			before := snapshot(t)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, live.URL+retired, nil)
+			if err != nil {
+				t.Fatal(err)
 			}
-		})
-		run("list-owner"+path, "owner", "GET", path, "", true, func(result map[string]any) {
-			rows := result["data"].([]any)
-			if len(rows) != 2 {
-				t.Error(rows)
+			token, err := utility.SignUserJWT("member", server.GetSecretKey())
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, row := range rows {
-				if name := row.(map[string]any)["name"]; name != "connector" && name != "saved" {
-					t.Error(row)
-				}
+			req.Header.Set("Authorization", "Bearer "+token)
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
 			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusNotFound || snapshot(t) != before {
+				t.Fatalf("retired route still active: %d", res.StatusCode)
+			}
+			j.Event("independent-SQL-readback", map[string]any{"http_status": res.StatusCode, "unchanged": true})
 		})
-		run("list-unauthenticated"+path, "", "GET", path, "", false, nil)
+
 	}
 	run("list-member-detail-still-authorized", "member", "GET", connectorPath+"/connector", "", true, nil)
 	run("list-foreign-detail-denied", "foreign", "GET", connectorPath+"/connector", "", false, nil)

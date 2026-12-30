@@ -723,3 +723,40 @@ def test_slow_case_summary_combines_phases_across_worker_reports(pytestconfig: p
     monkeypatch.setattr(pytestconfig.option, "test_report_dir", "report")
     pytest_terminal_summary(terminal, pytestconfig)
     assert [call.args[0] for call in terminal.write_line.call_args_list] == ["**** [10.000s] slow", "***  [5.000s] medium", "**   [1.000s] combined"]
+
+
+def test_serenedb_selection_and_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = suite_paths("serenedb")
+    assert INTEGRATION / "test_serenedb_doc_store.py" in paths
+    assert set(paths) <= set(suite_paths("all"))
+    assert not set(paths).intersection(suite_paths("core"))
+    assert required_services([INTEGRATION / "test_serenedb_chat_sql.py"]) == {"serenedb"}
+    assert required_services([INTEGRATION / "test_serenedb_skill_core.py"]) == {"serenedb", "postgresql", "redis", "minio"}
+    assert services.service_images()["serenedb"].startswith("serenedb/serenedb:")
+    monkeypatch.setenv("SERENEDB_DSN", "application")
+    monkeypatch.delenv("SERENEDB_TEST_DSN", raising=False)
+    with services.ServiceManager({"serenedb": {"host": "production"}}, allow_containers=False) as manager:
+        with pytest.raises(services.ServiceError, match="not ready"):
+            manager.ensure("serenedb")
+    assert os.environ["SERENEDB_DSN"] == "application"
+    monkeypatch.setenv("SERENEDB_TEST_DSN", "isolated")
+    monkeypatch.setattr(services, "probe", lambda *_: None)
+    with services.ServiceManager({}) as manager:
+        manager.ensure("serenedb")
+        assert os.environ["SERENEDB_DSN"] == "isolated"
+        assert "isolated" not in json.dumps(manager.ready)
+    assert os.environ["SERENEDB_DSN"] == "application"
+
+
+def test_serenedb_broken_dedicated_endpoint_never_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: Any) -> None:
+        raise ValueError("password=private")
+
+    monkeypatch.setattr(services, "probe", fail)
+    monkeypatch.setattr(services.ServiceManager, "_start", lambda *_: pytest.fail("configured endpoint must not be replaced"))
+    monkeypatch.setenv("SERENEDB_TEST_DSN", "invalid")
+    monkeypatch.delenv("SERENEDB_DSN", raising=False)
+    with services.ServiceManager({}) as manager, pytest.raises(services.ServiceError) as error:
+        manager.ensure("serenedb")
+    assert "private" not in str(error.value)
+    assert "SERENEDB_DSN" not in os.environ

@@ -1,16 +1,15 @@
 """Baidu's active OpenAI-compatible adapter retains every streamed chunk."""
 
 import json
-from contextlib import asynccontextmanager
-from typing import Any
 
 import httpx2
-from openai import AsyncOpenAI
+import pytest
 
+from common import model_http
 from core.llm import ChatModel
 
 
-async def test_baidu_raw_key_real_sdk_stream_preserves_all_chunks() -> None:
+async def test_baidu_raw_key_real_sdk_stream_preserves_all_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 
     requests: list[str] = []
@@ -32,25 +31,24 @@ async def test_baidu_raw_key_real_sdk_stream_preserves_all_chunks() -> None:
         payload = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=payload)
 
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    clients: list[httpx2.AsyncClient] = []
+    new_client = model_http.async_sdk_client
+
+    def capture(*args: str) -> httpx2.AsyncClient:
+        client = new_client(*args)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(model_http, "async_sdk_client", capture)
+    monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", httpx2.MockTransport(handler).handle_async_request)
     model = ChatModel["BaiduYiyan"]("fixture-baidu-raw", "ernie-fixture", "https://fixture.invalid/v2", provider="BaiduYiyan", max_retries=0)
-    original = model._completion
     GLOBAL_LOGGING_WORKER.start()
     try:
-        async with AsyncOpenAI(api_key=model.api_key, base_url=model.base_url, http_client=http, max_retries=0) as sdk:
-
-            @asynccontextmanager
-            async def completion(options: dict[str, Any]) -> Any:
-                async with original({**options, "client": sdk}) as response:
-                    yield response
-
-            model._completion = completion
-            result = [chunk async for chunk in model.async_chat_streamly("", [{"role": "user", "content": "hello"}], {})]
-            assert result[:2] == ["first", "second"] and "".join(result[:-1]) == "firstsecond"
-            assert isinstance(result[-1], int) and result[-1] == 14
-            assert requests == ["/v2/chat/completions"]
+        result = [chunk async for chunk in model.async_chat_streamly("", [{"role": "user", "content": "hello"}], {})]
+        assert result[:2] == ["first", "second"] and "".join(result[:-1]) == "firstsecond"
+        assert isinstance(result[-1], int) and result[-1] == 14
+        assert requests == ["/v2/chat/completions"]
     finally:
         await GLOBAL_LOGGING_WORKER.stop()
         await GLOBAL_LOGGING_WORKER.clear_queue()
-        await http.aclose()
-        assert http.is_closed and GLOBAL_LOGGING_WORKER._worker_task is None and not GLOBAL_LOGGING_WORKER._running_tasks
+        assert len(clients) == 1 and clients[0].is_closed and GLOBAL_LOGGING_WORKER._worker_task is None and not GLOBAL_LOGGING_WORKER._running_tasks

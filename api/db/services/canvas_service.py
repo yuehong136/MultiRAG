@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import AsyncGenerator
@@ -14,7 +15,6 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-import tiktoken
 from anyio import CancelScope
 from sqlalchemy import Integer, Select, String, and_, asc, func, literal, or_, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import desc as sa_desc
 
 from agent.a2ui import validate_client_a2ui_messages
-from api.db import VALID_CANVAS_CATEGORIES, TenantPermission, UserTenantRole
+from api.db import VALID_CANVAS_CATEGORIES, CanvasCategory, TenantPermission, UserTenantRole
 from api.db.db_models import AgentExecutionOrigin, API4Conversation, CanvasTemplate, CompilationTemplateGroup, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant, normalize_update_data
 from api.db.services.agent_execution_service import execution_context, principal_for_resource_tenant, restore_execution_snapshot, save_agent_session, snapshot_digest
 from api.db.services.api_service import API4ConversationService
@@ -36,9 +36,95 @@ from api.identity.principal import Principal
 from api.identity.run_context import RunContext
 from api.utils.agent_completion import AgentCompletionAccumulator, normalize_agent_event
 from api.utils.api_utils import get_data_openai
-from common.constants import LLMType, StatusEnum
+from common.constants import StatusEnum
 from common.misc_utils import get_uuid
+from common.token_utils import encoder as tiktoken_encoder
 from core.utils.task_runtime import finish_runtime, require_runtime_finish
+
+
+def is_ingestion_canvas(category: str, dsl: object) -> bool:
+    """Classify the executable snapshot, including a relabelled or resumed pipeline."""
+    if category == CanvasCategory.DataFlow:
+        return True
+    if isinstance(dsl, str):
+        try:
+            dsl = json.loads(dsl)
+        except ValueError:
+            # Malformed definitions are rejected by the relevant DSL validator.
+            return False
+    components = dsl.get("components") if isinstance(dsl, dict) else None
+    if not isinstance(components, dict):
+        return False
+
+    from agent.component import component_class
+    from core.flow.base import ProcessBase
+
+    for node in components.values():
+        obj = node.get("obj") if isinstance(node, dict) else None
+        name = obj.get("component_name") if isinstance(obj, dict) else None
+        if not isinstance(name, str):
+            continue
+        try:
+            component = component_class(name)
+        except AssertionError:
+            continue
+        if isinstance(component, type) and issubclass(component, ProcessBase):
+            return True
+    return False
+
+
+class InvalidLogMessageID(ValueError):
+    """An untrusted URL segment cannot be part of an execution key."""
+
+
+async def read_canvas_logs(canvas: UserCanvas, message_id: str, *, shared: bool) -> list[dict[str, Any]] | dict[str, Any]:
+    """Read an authorized execution. Only the preview queue owns canvas-scoped keys."""
+    from core.utils.redis_conn import REDIS_CONN
+
+    if not re.fullmatch(r"[0-9a-f]{32}", message_id):
+        raise InvalidLogMessageID("Invalid message ID.")
+    dataflow = canvas.canvas_category == CanvasCategory.DataFlow
+    if (shared or not dataflow) and is_ingestion_canvas(canvas.canvas_category, canvas.dsl):
+        raise PermissionError("Agent not found.")
+
+    redis = REDIS_CONN.REDIS
+    if redis is None:
+        raise RuntimeError("Agent log storage is unavailable.")
+    if dataflow:
+        task_id = canvas.id
+    else:
+        index = await asyncio.to_thread(redis.get, f"agent-log-task:{canvas.id}:{message_id}")
+        if index is None:
+            return {}
+        task_id = json.loads(index)
+        if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+            raise RuntimeError("Invalid Agent log mapping.")
+
+    raw = await asyncio.to_thread(redis.get, f"{task_id}-{message_id}-logs")
+    if raw is None:
+        return {}
+    steps = json.loads(raw)
+    if not isinstance(steps, list):
+        raise RuntimeError("Invalid Agent log.")
+    timeline = []
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("component_id"), str) or not step["component_id"] or not isinstance(step.get("trace"), list) or not step["trace"]:
+            raise RuntimeError("Invalid Agent log step.")
+        calls = []
+        for call in step["trace"]:
+            if not isinstance(call, dict):
+                raise RuntimeError("Invalid Agent log record.")
+            if dataflow:
+                continue
+            elapsed = call.get("elapsed_time")
+            if not isinstance(call.get("tool_name"), str) or not call["tool_name"].strip() or not isinstance(call.get("path"), str):
+                raise RuntimeError("Invalid Agent tool log.")
+            if elapsed is not None and (type(elapsed) not in (float, int) or not math.isfinite(elapsed) or elapsed < 0):
+                raise RuntimeError("Invalid Agent tool duration.")
+            if shared:
+                calls.append({"path": call["path"], "tool_name": call["tool_name"], "elapsed_time": elapsed})
+        timeline.append({"component_id": step["component_id"], "trace": calls} if shared else step)
+    return timeline or {}
 
 
 class CanvasTemplateService(CommonService):
@@ -52,36 +138,6 @@ class CanvasTemplateService(CommonService):
         """Keep multilingual data intact and order equal timestamps consistently."""
         statement = select(cls.model).order_by(cls.model.create_time.desc(), cls.model.id.asc())
         return list(db.scalars(statement).all())
-
-    @classmethod
-    def list_for_tenant(cls, db: Session, tenant_id: str) -> list[dict[str, Any]]:
-        from api.db.joint_services.tenant_model_service import get_tenant_default_model_by_type
-
-        rows = cls.list_templates(db)
-        if not rows:
-            return []
-        defaults: dict[LLMType, str] = {}
-        for capability in (LLMType.CHAT, LLMType.IMAGE2TEXT):
-            try:
-                defaults[capability] = get_tenant_default_model_by_type(db, tenant_id, capability)["id"] or ""
-            except (LookupError, ValueError):
-                defaults[capability] = ""
-        result = []
-        for row in rows:
-            dto = row.to_dict()
-            dsl = dto["dsl"] = copy.deepcopy(dto.get("dsl"))
-            if isinstance(dsl, dict):
-                forms = [component.get("obj", {}).get("params", {}) for component in dsl.get("components", {}).values()]
-                forms.extend(node.get("data", {}).get("form", {}) for node in dsl.get("graph", {}).get("nodes", []))
-                for form in forms:
-                    if not isinstance(form, dict):
-                        continue
-                    form.pop("tenant_llm_id", None)
-                    if "llm_id" in form:
-                        ability = LLMType.IMAGE2TEXT if form.get("llm_filter") == "image2text" else LLMType.CHAT
-                        form["llm_id"] = defaults[ability]
-            result.append(dto)
-        return result
 
 
 class DataFlowTemplateService(CommonService):
@@ -406,6 +462,8 @@ class UserCanvasService(CommonService):
         else:
             dsl = cvs.dsl
 
+        if is_ingestion_canvas(cvs.canvas_category, dsl):
+            raise PermissionError("Document processing requires a dataflow preview.")
         if not isinstance(dsl, str):
             dsl = json.dumps(dsl, ensure_ascii=False)
 
@@ -521,6 +579,8 @@ async def prepare_agent_run(db: AsyncSession, agent_id: str, caller_id: str, *, 
         if principal is not None:
             latest = await db.scalar(select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time.desc()).limit(1))
             version_title = latest.title if latest is not None else None
+    if is_ingestion_canvas(canvas.canvas_category, dsl):
+        raise PermissionError("Document processing requires a dataflow preview.")
     if principal is not None and run_context is None:
         run_context = execution_context(principal=principal, tenant_id=canvas.user_id, agent_id=agent_id, dsl=dsl, published_revision_id=revision_id)
     return PreparedAgentRun(agent_id, caller_id, canvas.user_id, dsl if isinstance(dsl, str) else json.dumps(dsl, ensure_ascii=False), version_title, conversation, run_context, builder)
@@ -594,9 +654,11 @@ async def completion(
     if prepared_run is None or private_candidate:
         # Beta/ordinary SDK runs have an owner credential, not TEAM authority.
         # Validate the path even on resume before restoring any uploaded bytes.
-        owner = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id))
-        if owner != runtime_tenant_id:
+        canvas_category = await db.scalar(select(UserCanvas.canvas_category).where(UserCanvas.id == agent_id, UserCanvas.user_id == runtime_tenant_id))
+        if canvas_category is None:
             raise PermissionError("Agent does not belong to the authenticated tenant.")
+        if canvas_category == CanvasCategory.DataFlow:
+            raise PermissionError("Document processing requires a dataflow preview.")
     runtime_dsl = prepared_run.dsl if prepared_run is not None else None
     if session_id:
         session = await db.get(API4Conversation, session_id)
@@ -610,6 +672,8 @@ async def completion(
         del session
     if runtime_dsl is None:
         runtime_dsl = await db.run_sync(lambda s: UserCanvasService.get_agent_dsl_with_release(s, agent_id, release_mode=release_mode == "true", tenant_id=tenant_id)[1])  # TODO(async-phase4)
+    if prepared_run is None and session_id and is_ingestion_canvas(CanvasCategory.Agent, runtime_dsl):
+        raise PermissionError("Document processing requires a dataflow preview.")
     files, inputs = await FileService.resolve_agent_runtime_inputs(prepared_run.caller_id if prepared_run is not None else tenant_id, files, inputs, dsl=runtime_dsl)
 
     def _setup(s: Session) -> tuple[dict[str, Any], str, str]:
@@ -968,7 +1032,6 @@ async def completion_openai(
     - 流模式成功才发送 [DONE]；失败发送 error 对象，不伪造 choices
     - 非流模式：成功返回完整对象；失败返回 error 对象
     """
-    tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
     prompt_tokens = len(tiktoken_encoder.encode(str(question)))
     # The answer has no place for sound, so none is made.
     run_kwargs = {**kwargs, "query": question, "audio_output": "none"}

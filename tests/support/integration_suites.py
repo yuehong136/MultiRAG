@@ -43,6 +43,7 @@ DATABASE_TESTS = frozenset(
         "test_rest_list_pagination_order.py",
         "test_retired_canvas_templates.py",
         "test_dataset_raptor_scope.py",
+        "test_raptor_settings_migration.py",
         "test_document_existence.py",
         "test_enterprise_subject_repository.py",
         "test_evaluation_token_usage.py",
@@ -199,7 +200,7 @@ SERIAL_STORAGE_TESTS = frozenset(
 )
 PARALLEL_TESTS = (DATABASE_TESTS | ISOLATED_STORAGE_TESTS) - SERIAL_STORAGE_TESTS
 
-SUITES = ("core", "db", "system", "infinity", "elasticsearch", "consumer", "all", "eval", "eval-generation", "acceptance")
+SUITES = ("core", "db", "system", "infinity", "serenedb", "elasticsearch", "consumer", "all", "eval", "eval-generation", "acceptance")
 
 
 def suite_paths(suite: str) -> list[Path]:
@@ -216,6 +217,8 @@ def suite_paths(suite: str) -> list[Path]:
         return [path for path in files if path.name in DATABASE_TESTS]
     if suite == "system":
         return [INTEGRATION / name for name in ("test_database_process_recovery.py", "test_worker_process_recovery.py")]
+    if suite == "serenedb":
+        return [path for path in files if path.name.startswith("test_serenedb_")]
     if suite == "infinity":
         return [path for path in files if path.name in INFINITY_TESTS]
     if suite == "elasticsearch":
@@ -281,13 +284,20 @@ def suite_paths(suite: str) -> list[Path]:
             )
         ]
     if suite == "core":
-        return [path for path in files if path.name not in INFINITY_TESTS and path.name not in ELASTICSEARCH_TESTS]
+        return [path for path in files if path.name not in INFINITY_TESTS and path.name not in ELASTICSEARCH_TESTS and not path.name.startswith("test_serenedb_")]
     return files
 
 
 def required_services(paths: list[Path]) -> set[str]:
     required: set[str] = set()
     for path in paths:
+        if path.name.startswith("test_serenedb_"):
+            required.add("serenedb")
+            if path.name in {"test_serenedb_lifecycle.py", "test_serenedb_metadata.py", "test_serenedb_skill_core.py"}:
+                required.update(("postgresql", "redis"))
+            if path.name == "test_serenedb_skill_core.py":
+                required.add("minio")
+            continue
         if path.name == "test_file_document_attach_locks.py":
             # This suite also imports the normal file-conversion entry point.
             required.update(("postgresql", "redis", "minio", "milvus"))

@@ -42,6 +42,9 @@ class _PipelineBundle(LLMBundle):
         self.db = None
         self.max_length = 1024
 
+    def clone(self) -> _PipelineBundle:
+        return _PipelineBundle()
+
     def chat(
         self,
         system: str,
@@ -263,8 +266,10 @@ async def test_deep_researcher_web_retrieval_requires_capability(
     async def retrieve_from_kb(
         *,
         question: str,
+        must_not: dict[str, str],
     ) -> dict[str, list[dict[str, str]]]:
         assert question == "search query"
+        assert must_not == {"exists": "compile_kwd"}
         return {
             "chunks": [{"chunk_id": "kb-chunk"}],
             "doc_aggs": [{"doc_id": "kb-doc"}],
@@ -674,6 +679,7 @@ def test_chat_normal_retrieval_uses_shared_web_search_decision(
     dialog_pipeline_stubs: _PipelineProbe,
     enabled: bool,
 ) -> None:
+    dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] = " \ttavily-key\n "
     gate_calls = _patch_web_search_decision(monkeypatch, enabled)
 
     with pytest.raises(_GenerationReached):
@@ -691,6 +697,9 @@ def test_chat_normal_retrieval_uses_shared_web_search_decision(
         (dialog_pipeline_stubs.dialog.prompt_config, enabled),
     ]
     assert len(dialog_pipeline_stubs.tavily_calls) == int(enabled)
+    if enabled:
+        assert dialog_pipeline_stubs.tavily_calls[0][0] == "tavily-key"
+    assert dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] == " \ttavily-key\n "
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -700,6 +709,7 @@ async def test_async_chat_normal_retrieval_uses_shared_web_search_decision(
     dialog_pipeline_stubs: _PipelineProbe,
     enabled: bool,
 ) -> None:
+    dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] = " \ttavily-key\n "
     gate_calls = _patch_web_search_decision(monkeypatch, enabled)
 
     with pytest.raises(_GenerationReached):
@@ -716,6 +726,9 @@ async def test_async_chat_normal_retrieval_uses_shared_web_search_decision(
         (dialog_pipeline_stubs.dialog.prompt_config, enabled),
     ]
     assert len(dialog_pipeline_stubs.tavily_calls) == int(enabled)
+    if enabled:
+        assert dialog_pipeline_stubs.tavily_calls[0][0] == "tavily-key"
+    assert dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] == " \ttavily-key\n "
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -1057,7 +1070,7 @@ def knowledge_answer_case(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
     supplied = {"knowledge": "caller"} if case in {"caller", "retrieved"} else {}
     answer = "answer [ID:0]" if case == "retrieved" else "answer"
     if case == "configured":
-        dialog_pipeline_stubs.dialog.prompt_config["empty_response"] = "no evidence"
+        dialog_pipeline_stubs.dialog.prompt_config["empty_response"] = '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>'
     bundle = _PipelineBundle()
     kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit", parser_config={})
     monkeypatch.setattr(dialog_service, "get_models", lambda *_: ([kb], bundle, None, bundle, None))
@@ -1094,7 +1107,7 @@ def knowledge_answer_case(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
 def _assert_knowledge_answer(events: list[dict[str, Any]], case: str, prompts: list[str]) -> None:
     last = events[-1]
     if case == "configured":
-        assert last["answer"] == "no evidence" and not prompts
+        assert last["answer"] == '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>' and not prompts
         assert last["reference"]["chunks"] == []
         return
     assert len(prompts) == 1
@@ -1116,7 +1129,7 @@ def test_chat_knowledge_answer(db: Session, dialog_pipeline_stubs: _PipelineProb
     if case == "configured":
         assert [event["final"] for event in events] == ([False, True] if stream else [True])
         if stream:
-            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+            assert events[0] == {"answer": '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>', "reference": {}, "final": False}
         assert "### Query:" in events[-1]["prompt"]
 
 
@@ -1128,7 +1141,7 @@ async def test_async_chat_knowledge_answer(async_db: AsyncSession, dialog_pipeli
     if case == "configured":
         assert [event["final"] for event in events] == ([False, True] if stream else [True])
         if stream:
-            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+            assert events[0] == {"answer": '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>', "reference": {}, "final": False}
         assert "### Query:" in events[-1]["prompt"]
     if stream:
         assert events[-1]["final"] is True
@@ -1279,7 +1292,10 @@ async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
     scope = {} if on_message else {"doc_ids": doc_ids}
     messages = [*probe.messages[:-1], {**probe.messages[-1], **({"doc_ids": [part for part in doc_ids.split(",") if part]} if on_message else {})}]
     fetch = AsyncMock(return_value={"chunks": [], "doc_aggs": []})
-    sql = AsyncMock(side_effect=AssertionError("unscoped table query"))
+    selected = doc_ids.split(",") if doc_ids else []
+    # A table miss may fall through to retrieval. An empty selection must
+    # never reach SQL, and both paths must honor the same document IDs.
+    sql = AsyncMock(return_value=None)
     monkeypatch.setattr(dialog_service, "use_sql", sql)
     monkeypatch.setattr(dialog_service.KnowledgebaseService, "get_field_map", classmethod(lambda *_: {"raw": "string"}))
     monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
@@ -1289,5 +1305,15 @@ async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
     else:
         responses = await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, messages, db, stream=False, internet=False, **scope)))
     assert len(responses) == 1 and responses[0]["answer"] == "No selected document matched."
-    assert fetch.await_count == 1 and fetch.call_args.kwargs["doc_ids"] == (["d1", "d2"] if doc_ids else [])
-    sql.assert_not_awaited()
+    if selected:
+        sql.assert_awaited_once()
+        assert sql.await_args.kwargs["doc_ids"] == selected
+    else:
+        sql.assert_not_awaited()
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs["doc_ids"] == selected
+
+
+@pytest.mark.parametrize("key", [" ", "\t\n", None, True, 1, ["key"], {"key": "non-string"}])
+def test_chat_search_requires_a_nonempty_text_key(key: object) -> None:
+    assert not dialog_service._should_use_web_search({"tavily_api_key": key}, True)

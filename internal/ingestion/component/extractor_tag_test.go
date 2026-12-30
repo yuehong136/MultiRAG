@@ -195,7 +195,7 @@ func TestExtractorTagsAuthorizedSource(t *testing.T) {
 	db, store := withFileComponentTestDB(t), withMemoryStorage(t)
 	data := []byte("apple pear,fruit")
 	seedTagSource(t, db, "folder", data)
-	if err := store.Put("folder", "examples.csv", data); err != nil {
+	if err := store.Put(t.Context(), "folder", "examples.csv", data); err != nil {
 		t.Fatal(err)
 	}
 	tagger := &tagModel{}

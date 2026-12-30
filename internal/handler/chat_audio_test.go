@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -147,10 +148,10 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 	}
 	recordOwnedOptInTestBinary(t)
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if server.FromConfigFile(config) != nil || !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_chat_audio_") || server.GetConfig().Database.Host != "127.0.0.1" {
+	if server.Init(config) != nil || !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_chat_audio_") || server.GetConfig().Database().Host != "127.0.0.1" {
 		t.Fatal("invalid private chat audio config")
 	}
 	if err := dao.InitDB(t.Context(), true); err != nil {
@@ -161,7 +162,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	dsn, err := dao.PostgresDSN(server.GetConfig().Database)
+	dsn, err := dao.PostgresDSN(server.GetConfig().Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,17 +171,38 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal("open readback")
 	}
 	defer readback.Close()
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned chat audio acceptance")
+	sample, err := base64.StdEncoding.DecodeString("UklGRi4AAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQoAAAAAAAAAAAAAAAAA")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var calls atomic.Int32
 	provider := newOwnedOptInHTTPServer(t, "chat-audio-provider", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if r.URL.Path == "/audio.wav" {
+			if r.Method != "GET" || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected download identity")
+			}
+			w.Header().Set("Content-Type", "audio/wav")
+			w.Write(sample)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer fixture-audio" || r.Method != "POST" {
 			t.Error("incorrect provider credentials")
 		}
 		switch r.URL.Path {
+		case "/office/api/v1/services/aigc/multimodal-generation/generation":
+			var payload struct {
+				Model string
+				Input map[string]string
+			}
+			if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Model != "qwen3-tts-flash" || payload.Input["voice"] != "Cherry" || payload.Input["language_type"] != "English" || payload.Input["text"] != "Welcome" {
+				t.Error("native settings lost")
+			}
+			fmt.Fprintf(w, `{"output":{"audio":{"url":"http://%s/audio.wav"}}}`, r.Host)
 		case "/v1/audio/speech":
 			var p map[string]any
 			if json.NewDecoder(r.Body).Decode(&p) != nil || p["model"] != "tts-1" || p["response_format"] != "mp3" || p["voice"] != "alloy" {
@@ -266,7 +288,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 	}
 	m.SetAudioModels(modelsService)
 	app := gin.New()
-	r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, m, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, m, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, modelsService), nil, nil, nil, nil)
 	r.Setup(app)
 	api := newOwnedOptInHTTPServer(t, "chat-audio-api", app)
 	path := api.URL + "/api/v1/chat/audio/"
@@ -355,4 +377,49 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal("binding changed or disabled model called", err, rows, calls.Load())
 	}
 	t.Log("11 authenticated provider calls, no tenant binding rewrites or unauthorized provider access")
+	// The native provider endpoint can return WAV. The separate chat player
+	// requests MP3 explicitly and must never send a WAV with an MP3 label.
+	nativeID := strings.Repeat("c", 32)
+	create(&entity.TenantModelProvider{ID: "native-provider", TenantID: "owner-audio", ProviderName: "Tongyi-Qianwen"})
+	nativeExtra, _ := json.Marshal(map[string]string{"base_url": provider.URL + "/office/compatible-mode/v1", "region": "default"})
+	create(&entity.TenantModelInstance{ID: "native-instance", ProviderID: "native-provider", InstanceName: "native", APIKey: "fixture-audio", Extra: string(nativeExtra), Status: "active"})
+	create(&entity.TenantModel{ID: nativeID, ProviderID: "native-provider", InstanceID: "native-instance", ModelName: "qwen3-tts-flash", ModelType: int(entity.ModelTypeTTS), Status: "active", Extra: `{"max_tokens":0,"model_types":["tts"]}`})
+	nativeSpeech := func(stream bool) *http.Request {
+		raw, _ := json.Marshal(map[string]any{"model_id": nativeID, "text": "Welcome", "stream": stream, "tts_config": map[string]any{"params": map[string]string{"language_type": "English"}}})
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, api.URL+"/api/v1/audio/speech", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req
+	}
+	call(nativeSpeech(false), "other", "denied")
+	if calls.Load() != before {
+		t.Fatal("another tenant reached native synthesis")
+	}
+	encoded := base64.StdEncoding.EncodeToString(sample)
+	for _, stream := range []bool{false, true} {
+		want := "application/json"
+		if stream {
+			want = "text/event-stream"
+		}
+		result := call(nativeSpeech(stream), "owner", want)
+		if strings.Count(result, encoded) != 1 || !strings.Contains(result, `"format":"wav"`) || stream && (!strings.Contains(result, "event: done") || strings.Count(result, "event: message") != 1) {
+			t.Fatalf("native speech: %s", result)
+		}
+	}
+	if _, err = readback.Exec("UPDATE t_ai_tenants SET tenant_tts_id=$1 WHERE id='owner-audio'", nativeID); err != nil {
+		t.Fatal(err)
+	}
+	driver, name, binding, err := modelsService.DefaultAudioModel(t.Context(), "owner", entity.ModelTypeTTS)
+	if _, ok := driver.(*models.AliyunModel); err != nil || !ok || name != "qwen3-tts-flash" || binding.RegisteredModelID != nativeID {
+		t.Fatalf("native model not selected: %T %q %v", driver, name, err)
+	}
+	call(speak("unsupported format"), "owner", "denied")
+	if calls.Load() != before+4 {
+		t.Fatal("expected only two native synthesis calls and two audio downloads", calls.Load())
+	}
+	if err = readback.QueryRow("SELECT count(*) FROM t_ai_tenants WHERE tenant_tts_id=$1", nativeID).Scan(&rows); err != nil || rows != 1 {
+		t.Fatal("speech binding changed")
+	}
 }

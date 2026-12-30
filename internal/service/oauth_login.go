@@ -34,7 +34,7 @@ func oauthConfig(channel string) (oauth.Config, error) {
 	if cfg == nil {
 		return oauth.Config{}, ErrOAuthInvalidChannel
 	}
-	provider, ok := cfg.OAuth[channel]
+	provider, ok := cfg.OAuth()[channel]
 	if !ok || channel == "" {
 		return oauth.Config{}, ErrOAuthInvalidChannel
 	}

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"strings"
 	"time"
@@ -32,14 +33,65 @@ import (
 	"multirag/internal/utility"
 )
 
+// DeploymentUploadMaxBytes reads the shared deployment limit for managed files.
+func DeploymentUploadMaxBytes() int64 {
+	return common.GetMaxMultipartRequestBodyBytes()
+}
+
+func readDeploymentUploadData(r io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, fmt.Errorf("invalid deployment upload limit")
+	}
+	n := maxBytes
+	if n < math.MaxInt64 {
+		n++
+	}
+	data, err := io.ReadAll(io.LimitReader(r, n))
+	if err != nil {
+		return nil, fmt.Errorf("read uploaded file: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file size exceeds deployment upload limit of %d bytes", maxBytes)
+	}
+	return data, nil
+}
+
+// Reject the whole selection before creating directories or publishing the
+// first file. Multipart files are seekable, including those spooled to disk.
+func validateUploadSizes(files []*multipart.FileHeader, maxBytes int64) error {
+	if len(files) == 0 || maxBytes <= 0 {
+		return fmt.Errorf("no files or invalid deployment upload limit")
+	}
+	remaining := maxBytes
+	for _, header := range files {
+		if header == nil || header.Size < 0 || header.Size > remaining {
+			return fmt.Errorf("files exceed deployment upload limit of %d bytes", maxBytes)
+		}
+		src, err := header.Open()
+		if err != nil {
+			return fmt.Errorf("open uploaded file: %w", err)
+		}
+		size, err := src.Seek(0, io.SeekEnd)
+		closeErr := src.Close()
+		if err != nil || closeErr != nil || size != header.Size {
+			return fmt.Errorf("cannot verify uploaded file size")
+		}
+		remaining -= size
+	}
+	return nil
+}
+
 // UploadFile uploads files to a folder
-func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
+func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string, files []*multipart.FileHeader, maxBytes int64) ([]map[string]interface{}, error) {
 	release, lockErr := coresvc.LockCoreFileMutation(ctx, tenantID, parentID)
 	if lockErr != nil {
 		return nil, lockErr
 	}
 	defer release()
 	if err := dao.GuardSkillFile(parentID); err != nil {
+		return nil, err
+	}
+	if err := validateUploadSizes(files, maxBytes); err != nil {
 		return nil, err
 	}
 	if parentID == "" {
@@ -80,9 +132,22 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 					return nil, fmt.Errorf("failed to get document count: %w", err)
 				}
 				if docCount >= maxNum {
-					return nil, fmt.Errorf("Exceed the maximum file number of a free user!")
+					return nil, fmt.Errorf("exceed the maximum file number of a free user")
 				}
 			}
+		}
+
+		src, err := fileHeader.Open()
+		if err != nil {
+			return nil, fmt.Errorf("failed to open uploaded file: %w", err)
+		}
+		data, err := readDeploymentUploadData(src, min(maxBytes, max(1, fileHeader.Size)))
+		closeErr := src.Close()
+		if err != nil {
+			return nil, err
+		}
+		if closeErr != nil || int64(len(data)) != fileHeader.Size {
+			return nil, fmt.Errorf("uploaded file changed during read")
 		}
 
 		// Mirror the Python file_obj_names: prepend an empty leading segment
@@ -124,24 +189,10 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 		}
 		fileType := utility.FilenameType(fileObjNames[fileLen-1])
 
-		location := fileObjNames[fileLen-1]
-		for storageImpl.ObjExist(lastFolder.ID, location) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			location += "_"
-		}
-
-		src, err := fileHeader.Open()
+		location, err := freeLocation(ctx, storageImpl, lastFolder.ID, fileObjNames[fileLen-1])
 		if err != nil {
-			return nil, fmt.Errorf("failed to open uploaded file: %w", err)
+			return nil, err
 		}
-		data := make([]byte, fileHeader.Size)
-		if _, err := io.ReadFull(src, data); err != nil {
-			src.Close()
-			return nil, fmt.Errorf("failed to read file data: %w", err)
-		}
-		src.Close()
 
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -163,7 +214,7 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			}
 			putErr = blobs.Put(lastFolder.ID, location, data)
 		} else {
-			putErr = storageImpl.Put(lastFolder.ID, location, data)
+			putErr = storageImpl.Put(ctx, lastFolder.ID, location, data)
 		}
 		if err := putErr; err != nil {
 			return nil, fmt.Errorf("failed to store file: %w", err)

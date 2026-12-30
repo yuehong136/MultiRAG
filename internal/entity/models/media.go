@@ -207,6 +207,16 @@ func CloneMediaParams(params map[string]any) (map[string]any, error) {
 
 // SpeechFormat uses the explicit format first, then known provider parameter paths.
 func SpeechFormat(config *TTSConfig) (string, error) {
+	format, err := RequestedSpeechFormat(config)
+	if err == nil && format == "" {
+		format = "mp3"
+	}
+	return format, err
+}
+
+// RequestedSpeechFormat returns the caller's explicit choice, if any.
+// Providers with a native audio format decide what to send when it is omitted.
+func RequestedSpeechFormat(config *TTSConfig) (string, error) {
 	format := ""
 	if config != nil {
 		values := []any{}
@@ -238,10 +248,7 @@ func SpeechFormat(config *TTSConfig) (string, error) {
 			format = config.Format
 		}
 	}
-	if format == "" {
-		format = "mp3"
-	}
-	if !ValidAudioFormat(format) {
+	if format != "" && !ValidAudioFormat(format) {
 		return "", fmt.Errorf("invalid speech format")
 	}
 	return format, nil

@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	serverconfig "multirag/internal/server/config"
 	datasetsvc "multirag/internal/service/dataset"
 
 	"context"
@@ -53,10 +54,10 @@ func (e *countingGraphEngine) DeleteChunks(ctx context.Context, condition map[st
 
 type graphLiveConfig struct {
 	Tenant      string
-	Database    server.DatabaseConfig
-	Redis       server.RedisConfig
-	ES          server.ElasticsearchConfig
-	Infinity    server.InfinityConfig
+	Database    serverconfig.DatabaseConfig
+	Redis       serverconfig.RedisConfig
+	ES          serverconfig.ElasticsearchConfig
+	Infinity    serverconfig.InfinityConfig
 	DatasetIDs  map[string]string
 	ResourceDir string
 }
@@ -83,7 +84,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 	if cfg.Redis.Host != "127.0.0.1" && cfg.Redis.Host != "localhost" {
 		t.Fatal("owned loopback graph Redis required")
 	}
-	if err := redisengine.Init(&cfg.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), cfg.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -92,15 +93,15 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 		}
 	})
 	t.Chdir(filepath.Join("..", ".."))
-	if err = common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err = common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	kind := server.EngineType(os.Getenv("MULTIRAG_ENGINE_LIVE_KIND"))
-	if kind != server.EngineInfinity && kind != server.EngineElasticsearch {
+	kind := serverconfig.EngineType(os.Getenv("MULTIRAG_ENGINE_LIVE_KIND"))
+	if kind != serverconfig.EngineInfinity && kind != serverconfig.EngineElasticsearch {
 		t.Fatal("explicit engine kind required")
 	}
 	secret := strings.Repeat("owned-graph-", 4)
-	if err = server.InitVariables(statusSigningStore{secret: secret}); err != nil {
+	if err = server.InitVariables(t.Context(), statusSigningStore{secret: secret}); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned graph acceptance")
@@ -177,7 +178,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 	if err = db.Create(&entity.APIToken{TenantID: cfg.Tenant, Token: apiToken}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err = engine.Init(&server.DocEngineConfig{Type: kind, ES: &cfg.ES, Infinity: &cfg.Infinity}); err != nil {
+	if err = engine.InitWithConfig(serverconfig.DocEngineConfig{Type: kind, ES: &cfg.ES, Infinity: &cfg.Infinity}); err != nil {
 		t.Fatal(err)
 	}
 	store := engine.Get()
@@ -340,7 +341,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 	}
 
 	// Exercise actual query/delete failures without changing borrowed services.
-	if kind == server.EngineElasticsearch {
+	if kind == serverconfig.EngineElasticsearch {
 		toggle := func(action string) {
 			t.Helper()
 			req, err := http.NewRequest("POST", cfg.ES.Hosts+"/"+base+"/_"+action, nil)

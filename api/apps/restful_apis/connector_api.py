@@ -17,12 +17,8 @@ Routes are mounted under ``/api/v1`` by ``api.apps.register_page``:
     POST   /connectors/box/oauth/web/result         轮询 Box OAuth 结果
 
 业务逻辑在 ``api/apps/services/connector_api_service.py``（CRUD）与
-``api/apps/services/connector_oauth_service.py``（OAuth 流程）；旧的 ``/v1/connector/*``
-端点留在 ``api/apps/connector_app.py`` 并已标 deprecated。
-
-**OAuth 回调新旧路径并存不是冗余**：``*_WEB_OAUTH_REDIRECT_URI`` 的默认值仍指向
-``/v1/connector/...``，且这些 URI 注册在 Google/Box 应用后台，单方面改路径会让存量授权
-流 404（上游改了路由却没改默认值，默认配置下回调即断）。
+``api/apps/services/connector_oauth_service.py``（OAuth 流程）。
+外部提供方仍注册的回调地址由 connector_app 按 redirect_uri 单独挂载。
 
 鉴权：按 id 定位的操作先过 ``ConnectorService.accessible``——连接器 config 里存着数据源
 凭证，缺这一关等于任意登录用户可读写他人凭证。
@@ -44,7 +40,7 @@ from api.db.db_models import get_async_db
 from api.db.services.connector_service import ConnectorAuthorizationError
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from common.constants import RetCode
 
 router = APIRouter()
@@ -243,11 +239,11 @@ async def rm_connector(
         return server_error_response(e)
 
 
-@router.get("/connectors/{connector_id}/logs", summary="获取同步日志", response_description="同步日志列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/connectors/{connector_id}/logs", summary="获取同步日志", response_description="同步日志列表", dependencies=[Depends(parse_pagination)])
 async def list_logs(
     connector_id: str,
-    page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(15, description="每页条数", ge=1, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
 ):

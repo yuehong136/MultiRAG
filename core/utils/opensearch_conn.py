@@ -32,7 +32,8 @@ from common.constants import PAGERANK_FLD, TAG_FLD
 from common.decorator import singleton
 from common.doc_store.doc_store_base import EXACT_SCORE_NO_VECTOR, DocStoreConnection, FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
 from common.doc_store.pagerank import pagerank_script
-from common.doc_store.search_metadata import SearchMetadata
+from common.doc_store.search_bulk import bulk_failures
+from common.doc_store.search_metadata import SearchMetadata, missing_search_index
 from common.file_utils import get_project_base_directory
 from core.nlp import is_english, rag_tokenizer
 
@@ -353,7 +354,7 @@ class OSConnection(SearchMetadata, DocStoreConnection):
         logger.error(f"OSConnection.get timeout for {ATTEMPT_TIME} times!")
         raise Exception("OSConnection.get timeout.")
 
-    def insert(self, documents: list[dict], indexName: str, knowledgebaseId: str = None) -> list[str]:
+    def insert(self, documents: list[dict], indexName: str, knowledgebaseId: str | None = None, *, refresh: str | bool = "wait_for") -> list[str]:
         # Refers to https://opensearch.org/docs/latest/api-reference/document-apis/bulk/
         operations = []
         for d in documents:
@@ -364,30 +365,21 @@ class OSConnection(SearchMetadata, DocStoreConnection):
             operations.append({"index": {"_index": indexName, "_id": meta_id}})
             operations.append(d_copy)
 
-        res = []
-        for _ in range(ATTEMPT_TIME):
+        for attempt in range(ATTEMPT_TIME):
             try:
-                res = []
-                r = self.os.bulk(index=(indexName), body=operations, refresh="wait_for", timeout=60)
-                if r["errors"] is False:
-                    return res
-
-                for item in r["items"]:
-                    for action in ["create", "delete", "index", "update"]:
-                        if action in item and "error" in item[action]:
-                            res.append(str(item[action]["_id"]) + ":" + str(item[action]["error"]))
-                return res or ["OpenSearch bulk write failed without item errors"]
-            except Exception as e:
-                res = [str(e)]
-                logger.warning("OSConnection.insert got exception: " + str(e))
-                if re.search(r"(Timeout|time out)", str(e), re.IGNORECASE):
+                response = self.os.bulk(index=indexName, body=operations, refresh=refresh, timeout=60)
+                return bulk_failures(response, documents, "OpenSearch")
+            except ConnectionTimeout:
+                logger.warning("OpenSearch bulk request timed out")
+                if attempt + 1 < ATTEMPT_TIME:
                     time.sleep(3)
-                    continue
-                return res
-        return res
+            except Exception as error:
+                logger.warning("OpenSearch bulk request failed (%s)", type(error).__name__)
+                return ["OpenSearch bulk request failed"]
+        return ["OpenSearch bulk request timed out"]
 
-    def update(self, condition: dict, newValue: dict, indexName: str, knowledgebaseId: str) -> bool:
-        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update, scoped_chunk_script
+    def update(self, condition: dict[str, Any], newValue: dict[str, Any], indexName: str, knowledgebaseId: str, *, allow_missing_index: bool = False) -> bool:
+        from common.doc_store.availability import availability_script, availability_search_parents, complete_update_by_query, scoped_chunk_script
 
         availability = set(newValue) == {"available_int"} and "doc_id" in condition
         if availability:
@@ -468,8 +460,12 @@ class OSConnection(SearchMetadata, DocStoreConnection):
                     parents = availability_search_parents(self.os, indexName, bqry.to_dict())
                     ubq = ubq.script(**availability_script(int(newValue["available_int"]), parents))
                 response = ubq.execute()
-                return complete_availability_update(response) if availability else True
+                if availability or allow_missing_index:
+                    return complete_update_by_query(response, allow_empty=allow_missing_index and not availability)
+                return True
             except Exception as e:
+                if allow_missing_index and not availability and missing_search_index(e, indexName):
+                    return True
                 logger.error("OSConnection.update got exception: " + str(e) + "\n".join(scripts))
                 if re.search(r"(timeout|connection|conflict)", str(e).lower()):
                     continue

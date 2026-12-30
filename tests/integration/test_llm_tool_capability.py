@@ -25,7 +25,7 @@ from api.db.db_models import LLM, LLMFactories, Tenant, TenantModel, TenantModel
 from api.db.joint_services.tenant_model_service import get_model_config_by_id
 from api.db.services.llm_service import LLMBundle
 from api.db.services.tenant_llm_service import TenantLLMService
-from common import resources, settings
+from common import model_http, resources, settings
 from tests.support import event_loop
 from tests.support.registered_model import model_owner, register_model
 
@@ -78,7 +78,8 @@ def test_saved_bedrock_and_huggingface_models_use_registered_consumers(bootstrap
 
     def post(url: str, **kwargs: Any) -> requests.Response:
         assert url == "http://provider.invalid/prefix/rerank"
-        assert kwargs["timeout"] == 30
+        assert kwargs["timeout"] == 30 and kwargs["allow_redirects"] is False
+        assert kwargs["json"] == {"query": "query", "texts": ["zero", "high"], "raw_scores": False, "truncate": True}
         calls.append(kwargs)
         response = requests.Response()
         response.status_code = 200
@@ -87,7 +88,7 @@ def test_saved_bedrock_and_huggingface_models_use_registered_consumers(bootstrap
         return response
 
     monkeypatch.setattr(litellm, "completion", completion)
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     try:
         with Session(engine) as db:
             config = get_model_config_by_id(db, vision_id, tenant_id=owner)

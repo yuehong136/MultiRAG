@@ -277,8 +277,9 @@ def test_short_chinese_citations_and_tree_revocation(search_api: Json, monkeypat
     assert not w.call(w.sources, {"page": 1, "query": "行星带"})["items"]
     base = f"/datasets/{w.kb}"
     label = base + "/skills/" + w.content["skill_kwd"]
-    assert w.call(base + "/any_skill") == {"has": True}
-    assert w.call(base + "/skills")["skill_with_weight"]
+    probe = requests.head(w.env["base"] + "/api/v1" + base + "/skills", headers={"Authorization": "Bearer " + w.env["jwt"]}, timeout=30)
+    assert probe.status_code == 200 and probe.content == b"" and "no-store" in probe.headers["Cache-Control"]
+    assert w.call(base + "/skills")["tree"]
     assert w.call(label)["id"] == w.node
     with Session(w.env["engine"]) as db:
         doc = db.get(Document, w.doc)
@@ -286,9 +287,10 @@ def test_short_chinese_citations_and_tree_revocation(search_api: Json, monkeypat
         doc.status = "0"
         db.commit()
     w.call(w.sources, {"page": 1, "query": "片名"}, 404)
-    assert w.call(base + "/any_skill") == {"has": False}
-    assert w.call(base + "/skills") is None
-    assert w.call(label) is None
+    probe = requests.head(w.env["base"] + "/api/v1" + base + "/skills", headers={"Authorization": "Bearer " + w.env["jwt"]}, timeout=30)
+    assert probe.status_code == 404 and probe.content == b"" and "no-store" in probe.headers["Cache-Control"]
+    assert w.call(base + "/skills")["tree"] == []
+    w.call(label, expect=404)
 
 
 def test_generated_manifest_tracks_regeneration_membership_and_cleanup(search_api: Json, monkeypatch: pytest.MonkeyPatch) -> None:

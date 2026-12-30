@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,12 +15,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from common import model_http
 from common.aimlapi_utils import model_headers
 from common.asyncio_utils import finish_owned_work
 from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
 from core.llm import aimlapi_endpoint, greenpt_endpoint
+from core.llm.gemini import gemini_base
 from core.llm.openrouter_auth import decode_openrouter_key
 
 MAX_MODELS = 100
@@ -41,6 +44,7 @@ class ModelMetadata:
     max_tokens: int = 8192
     features: list[str] = field(default_factory=list)
     display_name: str = ""
+    max_output: int | None = None
 
 
 def fish_access_token(key: str) -> str:
@@ -96,7 +100,7 @@ def endpoint(base_url: str) -> str:
 
 
 def identifier(value: Any) -> str:
-    if not isinstance(value, str) or not value or len(value) > 128 or value != value.strip() or "@" in value or any(ord(char) < 32 for char in value):
+    if not isinstance(value, str) or not value or len(value) > 128 or value != value.strip() or not value.isprintable():
         raise DiscoveryError("Invalid model identity in remote inventory")
     return value
 
@@ -145,6 +149,14 @@ def context_length(*values: Any) -> int:
             raise DiscoveryError("Invalid model context length")
         return value
     return 8192
+
+
+def output_limit(value: Any) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or not 0 <= value <= 2147483647:
+        raise DiscoveryError("Invalid model output limit")
+    return value
 
 
 def _string_list(value: Any) -> list[str]:
@@ -210,7 +222,8 @@ class Base(ABC):
             raise DiscoveryError("Model discovery transport or response failed") from None
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), limits=httpx.Limits(max_connections=CONCURRENCY), follow_redirects=False, trust_env=False)
+        transport = model_http.AsyncModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME, self.base_url), limits=httpx.Limits(max_connections=CONCURRENCY))
+        return httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), transport=transport, follow_redirects=False, trust_env=False)
 
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[httpx.AsyncClient]:
@@ -219,6 +232,65 @@ class Base(ABC):
             yield client
         finally:
             await finish_owned_work(client.aclose())
+
+
+class Gemini(Base):
+    _FACTORY_NAME = "Gemini"
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        base = gemini_base(self.base_url)
+        token = access_token(self.api_key)
+        if not token:
+            raise DiscoveryError("Gemini requires an API key")
+        rows: dict[str, ModelMetadata] = {}
+        pages: set[str] = set()
+        cursor = ""
+        total = 0
+        try:
+            async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
+                while True:
+                    raw = await self._request(client, "GET", base + "/models", headers={"x-goog-api-key": token}, params={"pageToken": cursor} if cursor else {})
+                    if raw.get("error") is not None:
+                        raise DiscoveryError("Gemini inventory unavailable")
+                    items = _complete_rows(raw, "models", MAX_INVENTORY_MODELS - total)
+                    total += len(items)
+                    for item in items:
+                        name = identifier(item.get("name")).removeprefix("models/")
+                        display = identifier(item.get("displayName") or name)
+                        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", name) or any(value == token or (len(token) >= 8 and token in value) for value in (name, display)):
+                            raise DiscoveryError("Invalid Gemini model identity")
+                        actions = _string_list(item.get("supportedGenerationMethods", []))
+                        types = []
+                        if "generateContent" in actions:
+                            types.append("chat")
+                        if "embedContent" in actions or "batchEmbedContents" in actions:
+                            types.append("embedding")
+                        if actions and not types:
+                            continue
+                        limit = context_length(item.get("inputTokenLimit"), 0)
+                        if previous := rows.get(name):
+                            if previous.model_types != types or previous.max_tokens != limit:
+                                raise DiscoveryError("Inconsistent Gemini model declaration")
+                            continue
+                        # A missing action list requires a matching configured model.
+                        rows[name] = ModelMetadata(name, types, limit, display_name=display)
+                    cursor = raw.get("nextPageToken", "")
+                    if cursor == "":
+                        return list(rows.values())
+                    if (
+                        not isinstance(cursor, str)
+                        or len(cursor) > 4096
+                        or cursor != cursor.strip()
+                        or not cursor.isprintable()
+                        or cursor in pages
+                        or len(pages) >= 127
+                        or cursor == token
+                        or (len(token) >= 8 and token in cursor)
+                    ):
+                        raise DiscoveryError("Invalid Gemini page token")
+                    pages.add(cursor)
+        except TimeoutError:
+            raise DiscoveryError("Gemini discovery timed out") from None
 
 
 def huggingface_inference_headers(key: str | None, base: str) -> dict[str, str]:
@@ -345,8 +417,9 @@ class OpenAIAPICompatible(Base):
                 return None
             supported = supported | {"speech2text", "tts"}
         types = [value for value in inferred if value in supported]
-        context = context_length(*(model.get(key) for key in ("max_tokens", "max_completion_tokens", "context_length", "max_model_len")))
-        return ModelMetadata(name, types, context, [], name) if types else None
+        context = context_length(model.get("context_length"), model.get("max_model_len"), model.get("max_tokens"))
+        output = output_limit(model.get("max_completion_tokens")) if {"chat", "image2text"}.intersection(types) else None
+        return ModelMetadata(name, types, context, [], name, output) if types else None
 
     async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
         base = endpoint(self.base_url)
@@ -373,6 +446,24 @@ class OpenAIAPICompatible(Base):
                 return result
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
+
+
+class Jina(OpenAIAPICompatible):
+    _FACTORY_NAME = "Jina"
+    _SUPPORTED = {"chat", "embedding", "rerank"}
+
+    def __init__(self, api_key: str, base_url: str = "") -> None:
+        super().__init__(api_key, base_url or "https://api.jina.ai/v1")
+
+
+class TongyiQianwen(OpenAIAPICompatible):
+    _FACTORY_NAME = "Tongyi-Qianwen"
+    _SUPPORTED = OpenAIAPICompatible._SUPPORTED | {"speech2text", "tts"}
+
+    def __init__(self, api_key: str, base_url: str = "") -> None:
+        if not access_token(api_key):
+            raise ValueError("Supply a Tongyi-Qianwen API key")
+        super().__init__(api_key, base_url)
 
 
 class NVIDIA(OpenAIAPICompatible):
@@ -487,6 +578,8 @@ class GreenPT(OpenAIAPICompatible):
 
     def _metadata(self, model: dict[str, Any]) -> ModelMetadata | None:
         name = identifier(model.get("id"))
+        if "@" in name:
+            raise DiscoveryError("Invalid GreenPT model identity")
         if name in {"green-s", "green-s-pro"}:
             return ModelMetadata(name, ["speech2text"], 0, display_name=name)
         if "ocr" in name.lower():
@@ -603,8 +696,8 @@ class OpenRouter(OpenAIAPICompatible):
         if types == ["embedding"]:
             return ModelMetadata(name, types, context_length(model.get("context_length"), top.get("context_length")), [], name)
         features = (["is_tools"] if "tools" in parameters else []) + (["thinking"] if {"reasoning", "include_reasoning"} & set(parameters) else [])
-        context = context_length(top.get("max_completion_tokens"), model.get("context_length"), top.get("context_length"))
-        return ModelMetadata(name, types, context, features, name)
+        context = context_length(model.get("context_length"), top.get("context_length"))
+        return ModelMetadata(name, types, context, features, name, output_limit(top.get("max_completion_tokens")))
 
     async def get_model_list(self) -> list[ModelMetadata]:
         base = endpoint(self.base_url or "https://openrouter.ai/api/v1")
@@ -839,6 +932,8 @@ class AIMLAPI(Base):
             if not capability or not row.get("id"):
                 continue
             name = identifier(row["id"])
+            if "@" in name:
+                raise DiscoveryError("Invalid AIMLAPI model identity")
             if name not in merged:
                 info = row.get("info")
                 length = context_length(info.get("contextLength") if isinstance(info, dict) else None)

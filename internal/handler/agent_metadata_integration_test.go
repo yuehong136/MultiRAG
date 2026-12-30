@@ -109,17 +109,17 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldKey := server.GetSecretKey()
-	if err = server.FromConfigFile(path); err != nil {
+	if err = server.Init(path); err != nil {
 		t.Fatal("private signing config")
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("signing setup")
 	}
 	t.Cleanup(func() { server.SetSecretKey(oldKey) })
 	license := local.GetAdminStatus()
 	local.SetAdminStatus(0, "controlled after10bbe G")
 	t.Cleanup(func() { local.SetAdminStatus(license.Status, license.Reason) })
-	if err = common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err = common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	must := func(v any) {
@@ -358,7 +358,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	if _, code, err := service.NewAgentService().DeleteAgentSessions(ctx, "owner", "shared", service.DeleteAgentSessionsRequest{DeleteAll: true}); err == nil || code != common.CodeServerError || snapshot("t_ai_api4conversations") != beforeSessions {
 		t.Fatal("cancelled bulk delete side effect", code, err)
 	}
-	if _, err := dao.NewAPITokenDAO().GetUserByAPIToken(ctx, dao.DB, "owner-key"); err == nil {
+	if _, err := dao.NewAPITokenDAO().GetByAPIToken(ctx, dao.DB, "owner-key"); err == nil {
 		t.Fatal("token lookup ignored cancellation")
 	}
 	ids, err := dao.NewAPI4ConversationDAO().ListIDsByAgentID(t.Context(), dao.DB, "shared")
@@ -531,8 +531,28 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	third := create("owner", "Sales", "agent_canvas")
 	create("foreign", "FAQ", "agent_canvas")
 	request("PUT", agents+"/"+first, "owner", `{"title":"FAQ"}`, common.CodeSuccess)
+	replied := request("PUT", agents+"/"+first, "owner", `{"permission":" TEAM "}`, common.CodeSuccess)
+	var actual string
+	var stamp int64
+	if err := read.QueryRow("SELECT permission,update_time FROM t_ai_user_canvases WHERE id=$1", first).Scan(&actual, &stamp); err != nil || actual != "team" || stamp <= 0 {
+		t.Fatal("owner permission change not persisted", err, actual, stamp)
+	}
 	before := snapshot("t_ai_user_canvases")
 	versions := snapshot("t_ai_user_canvas_version")
+	unchanged := request("PUT", agents+"/"+first, "owner-key", `{"permission":" Team "}`, common.CodeSuccess)
+	for _, result := range []map[string]any{replied, unchanged} {
+		if fmt.Sprint(result["data"].(map[string]any)["update_time"]) != strconv.FormatInt(stamp, 10) {
+			t.Fatal("save timestamp did not match committed row", result)
+		}
+	}
+	for _, payload := range []string{`{"permission":" "}`, `{"permission":null}`, `{"permission":"everyone","title":"Denied"}`} {
+		request("PUT", agents+"/"+first, "owner", payload, common.CodeArgumentError)
+	}
+	for _, actor := range []string{"member", "foreign"} {
+		for _, payload := range []string{`{"permission":" TEAM "}`, `{"permission":"me","title":"Denied"}`, `{"description":"Denied"}`, `{"dsl":` + chart + `}`} {
+			request("PUT", agents+"/"+first, actor, payload, common.CodeOperatingError)
+		}
+	}
 	request("POST", agents, "owner", `{"title":" FAQ ","dsl":`+chart+`}`, common.CodeDataError)
 	request("PUT", agents+"/"+second, "owner", `{"canvas_category":"agent_canvas"}`, common.CodeDataError)
 	request("PUT", agents+"/"+third, "owner", `{"title":" FAQ ","dsl":`+chart+`}`, common.CodeDataError)

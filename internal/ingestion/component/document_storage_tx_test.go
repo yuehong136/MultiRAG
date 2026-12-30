@@ -75,7 +75,7 @@ func TestDocumentStorageTransaction(t *testing.T) {
 	if err := db.Create(&entity.Document{ID: docID, KbID: "kb", Location: &fallback, Status: &status, ParserConfig: entity.JSONMap{}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put("kb", fallback, []byte("previous")); err != nil {
+	if err := store.Put(t.Context(), "kb", fallback, []byte("previous")); err != nil {
 		t.Fatal(err)
 	}
 	read := func(source *gorm.DB, want string) {
@@ -104,7 +104,7 @@ func TestDocumentStorageTransaction(t *testing.T) {
 		if err := tx.Create(&entity.File2Document{ID: "map" + id, FileID: &id, DocumentID: &docID}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Put("folder", location, []byte(id)); err != nil {
+		if err := store.Put(t.Context(), "folder", location, []byte(id)); err != nil {
 			t.Fatal(err)
 		}
 	}

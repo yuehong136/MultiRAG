@@ -55,7 +55,7 @@ func (c *MultiRAGClient) searchPayload(cmd *Command) (map[string]interface{}, er
 	ids := make([]string, 0, len(names))
 	seen := make(map[string]bool, len(names))
 	for _, name := range names {
-		id, err := c.getDatasetID(name)
+		id, err := c.getDatasetIDByName(name)
 		if err != nil {
 			return nil, err
 		}

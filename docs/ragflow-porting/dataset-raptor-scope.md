@@ -3,22 +3,14 @@
 Dataset 的创建与设置接口使用 `parser_config.raptor.scope` 表示生成范围，
 接受 `"file"`（单文件）和 `"dataset"`（全数据集）。创建时省略该字段默认
 `"file"`；历史配置缺少 scope 时，现有表单和执行消费者也使用 `"file"`。
-无需迁移历史 JSON 配置。
+仅缺少范围字段的配置无需迁移。仍包含旧聚类选项的存量记录须先按[数据库迁移说明](../database-migration.md)离线盘点。
 
 ```json
-{"parser_config":{"raptor":{"scope":"dataset"}}}
+{"parser_config":{"raptor":{"scope":"dataset","clustering_threshold":0.3,"clustering_ratio":0.5,"max_token":512}}}
 ```
 
-- `POST /api/v1/datasets` 的 RAPTOR 模型声明该字段；未知创建扩展可放在
-  `parser_config.ext` 或 `parser_config.raptor.ext`，其他既有严格字段校验保持。
-- `PUT /api/v1/datasets/{id}` 合并明确提供的字段。只修改 scope 不会重置
-  RAPTOR 其他设置、未知配置、自动元数据或 Pipeline 关联；省略 scope 保留原值。
-  显式非法值返回 HTTP 422，包含其他修改的请求不会部分写入。
-- 旧的 `ext.parser_config` 覆盖入口同样检查有效配置中的 scope，保留原有覆盖顺序。
-  RAPTOR 的执行 scope 位于 RAPTOR 顶层，`raptor.ext` 保持扩展数据的含义。
-- Web 设置表单在读取、校验、提交和重载时保留 parser、RAPTOR、GraphRAG 及
-  metadata 字段中的未知属性，包含 `ext` 和元数据限制。显式关闭 RAPTOR 不会
-  因表单默认值被重新启用。
+- 创建和修改知识库时直接填写 `parser_config.raptor`。按相邻片段余弦相似度的分位数切分，分位数越高越容易切开。分组比例限制每层生成的组数。两项都接受 0 到 1，默认分别为 0.3 和 0.5。摘要目标长度为 512 到 2048 的整数，默认 512。
+- 只修改范围会保留原有摘要、元数据和管道设置。文档局部解析更新只合并显式提交的字段，0 和 false 也会保存。非法值、已停用的聚类字段和旧扩展封装都会使整次请求失败。
 - 显式选择内置 `chunk_method` 仍按现有规则退出 Pipeline；scope 更新不会
   扩展 Pipeline 选择能力，也不改变 document PATCH 的严格局部更新合同。
 

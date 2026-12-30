@@ -140,11 +140,11 @@ func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File, u
 				return err
 			}
 			if shared == 0 {
-				remover, ok := storage.GetStorageFactory().GetStorage().(docsvc.ContextRemover)
-				if !ok {
+				remover := storage.GetStorageFactory().GetStorage()
+				if remover == nil {
 					return errors.New("file storage removal unavailable")
 				}
-				if err := remover.RemoveContext(ctx, current.ParentID, *current.Location); err != nil {
+				if err := remover.Remove(ctx, current.ParentID, *current.Location); err != nil {
 					return errors.New("file storage removal failed")
 				}
 			}

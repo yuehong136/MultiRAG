@@ -14,29 +14,14 @@
 //  limitations under the License.
 //
 
-// TextParser (port-rag-flow-pipeline-to-go.md Phase 2.5 Slice 1).
-//
-// The python rag/flow/parser/parser.py:_code path (L1066) routes
-// .txt / .py / .js / .java / .c / .cpp / .h / .php / .go / .ts / .sh
-// / .cs / .kt / .sql files through deepdoc.parser.TxtParser. The Go
-// side needs a parser for these families so `text&code` resolves to a
-// real ParseResultProducer.
-//
-// TextParser fills that gap with a minimal but real implementation:
-// it splits the input into paragraph-sized items and emits the
-// python-compatible `{text, doc_type_kwd:"text"}` shape. The
-// python TxtParser additionally does layout-aware section
-// detection; the Go version is intentionally simpler because (a)
-// no production template currently relies on text&code for richer
-// structure than paragraph items.
-
 package parser
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"unicode/utf8"
+
+	"multirag/internal/parser/chunk"
 )
 
 const TextParserLibType = "text"
@@ -49,17 +34,16 @@ type TextParser struct {
 	// 8192 bytes is a conservative ceiling that prevents the
 	// downstream chunker from receiving oversized inputs.
 	maxItemBytes int
+	plainText    bool
 }
 
 func NewTextParser() *TextParser { return &TextParser{maxItemBytes: 8192} }
 
-// ParseWithResult emits one item per non-empty paragraph. The
-// output format is "json" to mirror the python TxtParser's
-// behaviour (it emits a list of items with text + doc_type_kwd).
-//
-// The items slice is always non-nil so downstream chunkers see a
-// non-empty JSON payload even for an empty input (mirrors the
-// MarkdownParser convention at markdown_parser.go:71-76).
+func (p *TextParser) ConfigureFromSetup(setup map[string]any) {
+	p.plainText = setup["output_format"] == "text"
+}
+
+// ParseWithResult normalizes line endings while preserving separators for downstream processing.
 func (p *TextParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
@@ -68,19 +52,20 @@ func (p *TextParser) ParseWithResult(ctx context.Context, filename string, data 
 	if !utf8.Valid(data) {
 		return ParseResult{Err: errInvalidUTF8}
 	}
-	items := textParserItems(data, p.maxItemBytes)
-	if items == nil {
-		items = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
+	text := chunk.NormalizeTextNewlines(string(data))
+	result := ParseResult{
+		File: map[string]any{"name": filename, "size": len(data), "encoding": "utf-8"},
 	}
-	return ParseResult{
-		OutputFormat: "json",
-		File: map[string]any{
-			"name":     filename,
-			"size":     len(data),
-			"encoding": "utf-8",
-		},
-		JSON: items,
+	if p.plainText {
+		result.OutputFormat, result.Text = "text", text
+		return result
 	}
+	result.OutputFormat = "json"
+	result.JSON = textParserItems(text, p.maxItemBytes)
+	if result.JSON == nil {
+		result.JSON = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
+	}
+	return result
 }
 
 func (p *TextParser) String() string {
@@ -96,42 +81,28 @@ type errInvalidUTF8Sentinel string
 
 func (e errInvalidUTF8Sentinel) Error() string { return string(e) }
 
-// textParserItems splits `data` into paragraph-sized chunks. The
-// split rule mirrors the python TxtParser: blank lines separate
-// paragraphs; long paragraphs are sliced at maxItemBytes boundaries.
-func textParserItems(data []byte, maxItemBytes int) []map[string]any {
+// Keep all separators for the next chunker, including leading and trailing
+// blank lines. A byte cut must not split a UTF-8 code point.
+func textParserItems(text string, maxItemBytes int) []map[string]any {
 	var items []map[string]any
-	for _, raw := range bytes.Split(data, []byte("\n\n")) {
-		text := strings.TrimSpace(string(raw))
-		if text == "" {
-			continue
-		}
-		for maxItemBytes > 0 && len(text) > maxItemBytes {
-			// Slice at the nearest newline below maxItemBytes;
-			// falls back to a hard slice when no newline exists.
-			cut := strings.LastIndex(text[:maxItemBytes], "\n")
-			if cut <= 0 {
-				cut = maxItemBytes
-				for cut > 0 && !utf8.RuneStart(text[cut]) {
-					cut--
-				}
+	for paragraph := range strings.SplitAfterSeq(text, "\n\n") {
+		for len(paragraph) > 0 {
+			cut := len(paragraph)
+			if maxItemBytes > 0 && cut > maxItemBytes {
+				cut = strings.LastIndexByte(paragraph[:maxItemBytes], '\n') + 1
 				if cut == 0 {
-					_, cut = utf8.DecodeRuneInString(text)
+					cut = maxItemBytes
+					for cut > 0 && !utf8.RuneStart(paragraph[cut]) {
+						cut--
+					}
+					if cut == 0 {
+						_, cut = utf8.DecodeRuneInString(paragraph)
+					}
 				}
 			}
-			items = append(items, map[string]any{
-				"text":         strings.TrimSpace(text[:cut]),
-				"doc_type_kwd": "text",
-			})
-			text = strings.TrimSpace(text[cut:])
+			items = append(items, map[string]any{"text": paragraph[:cut], "doc_type_kwd": "text"})
+			paragraph = paragraph[cut:]
 		}
-		if text == "" {
-			continue
-		}
-		items = append(items, map[string]any{
-			"text":         text,
-			"doc_type_kwd": "text",
-		})
 	}
 	return items
 }
