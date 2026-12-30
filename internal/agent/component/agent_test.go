@@ -19,7 +19,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cloudwego/eino/components/model"
@@ -1024,5 +1026,118 @@ func TestAgentCanvasToolBinding(t *testing.T) {
 			}
 			names[metadata.Name] = true
 		}
+	}
+}
+
+func TestAgent_LateToolAfterVisibleText(t *testing.T) {
+	for _, mode := range []string{"tool", "answer", "provider-error", "invalid-arguments", "cancel", "reader-error"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			parent := &liveAgentModel{}
+			visible, stopped := make(chan struct{}), make(chan struct{})
+			var rounds, childCalls atomic.Int32
+			parent.stream = func(ctx context.Context, input []*schema.Message, _ []model.Option) (*schema.StreamReader[*schema.Message], error) {
+				switch rounds.Add(1) {
+				case 1:
+					if len(parent.tools) != 1 {
+						return nil, errors.New("missing delegated tool")
+					}
+					name := parent.tools[0].Name
+					reader, writer := schema.Pipe[*schema.Message](0)
+					go func() {
+						defer close(stopped)
+						defer writer.Close()
+						for _, part := range []*schema.Message{{Role: schema.Assistant, ReasoningContent: "plan"}, {Content: "part"}, {Content: "part"}} {
+							if writer.Send(part, nil) {
+								return
+							}
+						}
+						select {
+						case <-visible:
+						case <-ctx.Done():
+							return
+						}
+						if mode == "answer" {
+							return
+						}
+						index := 0
+						head := schema.ToolCall{Index: &index, ID: "one", Type: "function", Function: schema.FunctionCall{Name: name, Arguments: `{"user_prompt":`}}
+						if writer.Send(&schema.Message{ToolCalls: []schema.ToolCall{head}}, nil) {
+							return
+						}
+						if mode == "provider-error" {
+							writer.Send(nil, errors.New("private fixture fault"))
+						} else if mode != "invalid-arguments" {
+							tail := schema.ToolCall{Index: &index, Function: schema.FunctionCall{Arguments: `"inspect","context":"private"}`}}
+							writer.Send(&schema.Message{ToolCalls: []schema.ToolCall{tail}}, nil)
+						}
+					}()
+					return reader, nil
+				case 2:
+					reply := input[len(input)-1]
+					if reply.Role != schema.Tool || reply.ToolCallID != "one" || !strings.Contains(reply.Content, "ok") {
+						return nil, errors.New("wrong delegated response")
+					}
+					return schema.StreamReaderFromArray([]*schema.Message{{Role: schema.Assistant, Content: "done"}}), nil
+				default:
+					return nil, errors.New("unexpected extra request")
+				}
+			}
+			ctx = WithAgentChatResolver(ctx, func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
+				if id == "parent" {
+					return parent, nil
+				}
+				if id != "child" {
+					return nil, errors.New("wrong child")
+				}
+				childCalls.Add(1)
+				return &fakeToolCallingChatModel{}, nil
+			})
+			node := NewAgentComponent(AgentParam{ModelID: "parent", UserPrompt: "question", MaxRounds: 2,
+				children: []*childAgent{{name: "helper", description: "delegate", node: NewAgentComponent(AgentParam{ModelID: "child"})}},
+			})
+			var parts []string
+			out, err := node.Invoke(runtime.WithMessageEmitter(ctx, func(text, thought string) error {
+				parts = append(parts, text+"|"+thought)
+				if len(parts) == 3 {
+					close(visible)
+					if mode == "cancel" {
+						cancel()
+					} else if mode == "reader-error" {
+						return io.ErrClosedPipe
+					}
+				}
+				return nil
+			}), nil, nil)
+			select {
+			case <-stopped:
+			case <-time.After(2 * time.Second):
+				t.Fatal("model reader was not closed")
+			}
+			want := "|plan,part|,part|"
+			if mode == "tool" {
+				want += ",done|"
+			}
+			if strings.Join(parts, ",") != want || ctx.Err() == context.DeadlineExceeded {
+				t.Fatal("truncated, buffered or replayed model output", parts, err)
+			}
+			if mode == "tool" {
+				if err != nil || rounds.Load() != 2 || childCalls.Load() != 1 || out["content"] != "partpartdone" || out["thinking"] != "plan" {
+					t.Fatal(rounds.Load(), childCalls.Load(), out, err)
+				}
+				return
+			}
+			if rounds.Load() != 1 || childCalls.Load() != 0 {
+				t.Fatal("unexpected tool dispatch or retry", rounds.Load(), childCalls.Load())
+			}
+			if mode == "answer" {
+				if err != nil || out["content"] != "partpart" || out["thinking"] != "plan" {
+					t.Fatal(out, err)
+				}
+			} else if (err == nil && out["_ERROR"] == nil) || out["content"] != nil || strings.Contains(fmt.Sprint(out), "private") {
+				t.Fatal("partial failure surfaced as success", out, err)
+			}
+		})
 	}
 }
