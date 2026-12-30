@@ -572,7 +572,8 @@ def test_session_completion_non_stream_reads_ids_from_body(monkeypatch: pytest.M
 
     async def fake_async_chat(dialog_arg: Any, messages_arg: list[dict[str, Any]], db_arg: AsyncSession, stream: bool = True, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         assert dialog_arg is not dialog
-        assert all(getattr(dialog_arg, key) == value for key, value in dialog.to_dict().items())
+        expected = {**dialog.to_dict(), "llm_setting": {"thinking": "disabled"}}
+        assert {key: getattr(dialog_arg, key) for key in expected} == expected
         assert dialog_arg.llm_setting is not dialog.llm_setting
         dialog_arg.llm_setting["max_tokens"] = 0
         assert db_arg is db_stub

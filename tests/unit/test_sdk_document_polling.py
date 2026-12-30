@@ -133,7 +133,7 @@ def test_session_second_page_errors_reject_partial_inventory(monkeypatch: pytest
 def test_public_drop_session_finds_target_beyond_first_page(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     sessions = [{"id": f"session-{index:03d}"} for index in range(101)]
     replies = [
-        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}]}}},
+        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}], "total": 1}}},
         {"body": {"code": 0, "data": sessions[:100]}},
         {"body": {"code": 0, "data": sessions[100:]}},
         {"body": {"code": 0, "data": True}},
@@ -146,11 +146,12 @@ def test_public_drop_session_finds_target_beyond_first_page(monkeypatch: pytest.
 
 def test_public_drop_session_does_not_mutate_after_second_page_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     replies = [
-        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}]}}},
+        {"body": {"code": 0, "data": {"chats": [{"id": "chat", "name": "owned"}], "total": 1}}},
         {"body": {"code": 0, "data": [{"id": f"session-{index:03d}"} for index in range(100)]}},
         {"status": 503, "body": {"code": 500, "message": "temporary failure"}},
     ]
     _, cli, calls = _client(monkeypatch, replies)
     cli.drop_chat_session({"chat_name": "owned", "session_id": "session-001"})
+    assert [call["params"]["page"] for call in calls[1:]] == [1, 2]
     assert all(call["method"] == "GET" for call in calls)
     assert "Success to drop" not in capsys.readouterr().out
