@@ -276,6 +276,10 @@ override-dependencies = [
     # Infinity/graspologic still declare numpy<2, which has no CPython 3.13 wheels.
     # Retain numba 0.61's <2.2 bound.
     "numpy>=2.1,<2.2",
+    # pyarrow wheels bundle Brotli, whose decoder allows remote code execution before
+    # 26.0.1 (GHSA-9v8h-qqgm-4m35). Infinity SDK up to 0.7.5 still declares <23, but
+    # uses pyarrow only in to_arrow(), which nothing here calls. Drop once it allows 26.
+    "pyarrow>=26.0.1,<27",
 ]
 constraint-dependencies = [
     # Exact public upstream PR #4214 patch, pending an equivalent fixed release.

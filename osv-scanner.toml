@@ -32,10 +32,6 @@ reason = "20221105 锁定：pdfplumber==0.10.4 精确 pin（谨慎抢跑档，�
 id = "GHSA-hx9q-6w63-j58v"
 reason = "orjson 修复线 3.11.5 被 mistralai==0.4.2 pin <3.11 挡死（别名 PYSEC-2026-107）；mistralai 属批次 3（随上游节奏）。复查：mistralai 升级时。"
 
-[[IgnoredVulns]]
-id = "GHSA-rgxp-2hwp-jwgg"
-reason = "pyarrow 修复线 23.0.1 被 infinity-sdk pin <23 挡死（别名 PYSEC-2026-113）；CVSS 7.0。复查：infinity-sdk 放开 pin。"
-
 # cryptography 三条：修复线 49.0.0 / 50.0.0 全被 agentrun-sdk>=0.0.23 →
 # alibabacloud-tea-openapi 的 cryptography>=3.0.0,<49.0.0 结构性挡死
 # （`uv lock --upgrade-package cryptography` 直接报 unsatisfiable；pyproject 里
@@ -81,7 +77,7 @@ reason = "orjson.loads 收到已释放的 memoryview 时读已释放内存（别
 
 [[IgnoredVulns]]
 id = "GHSA-p9cj-vqc4-6qf6"
-reason = "transformers 修复线 5.25.0（别名 CVE-2026-145808），severity high。该版要求 huggingface-hub>=2.4.0，而 datasets 5.0.1 限制 hub <2.0，datasets>=5.1.0 又要求 pyarrow>=24.0.0，被 infinity-sdk==0.7.0 的 pyarrow <23 挡死（把 pin 改为 5.25.0 后 `uv lock` 直接报 unsatisfiable）。受影响面只有 `transformers serve` 命令的 /load_model 与 /v1/audio/transcriptions 未执行 force_model 限制；我方只经 BCEmbedding、FlagEmbedding 在进程内加载向量与重排模型，代码、镜像与启动脚本都不运行 transformers serve。复查：infinity-sdk 放开 pyarrow 上界时，与 pyarrow 那条一并升级。"
+reason = "transformers 修复线 5.25.0（别名 CVE-2026-145808），severity high。该版要求 huggingface-hub>=2.4.0，而 datasets 5.0.1 限制 hub <2.0，要连同 datasets>=5.1.0 和 hub 2.x 一起升级；pyarrow 的上界已不再阻挡，这组升级还没有验证。受影响面只有 `transformers serve` 命令的 /load_model 与 /v1/audio/transcriptions 未执行 force_model 限制；我方只经 BCEmbedding、FlagEmbedding 在进程内加载向量与重排模型，代码、镜像与启动脚本都不运行 transformers serve。复查：下次升级向量模型依赖时。"
 
 [[IgnoredVulns]]
 id = "GHSA-rr9w-vmjp-9cg9"
