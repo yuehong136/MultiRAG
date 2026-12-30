@@ -111,10 +111,17 @@ def ingest_api(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> It
     sa.event.listen(Session, "before_flush", record_tasks)
 
     def record_recovery_owner(connection: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
-        if "advisory_xact_lock" in statement:
-            with env["evidence_lock"]:
-                env["ingest_manifest"].setdefault("advisory_locks", []).append(parameters["key"])
-                evidence(env, "manifest", env["ingest_manifest"])
+        if "advisory_xact_lock" not in statement:
+            return
+        if "key" in parameters:
+            key = parameters["key"]
+        else:
+            # File root creation binds both hashtextextended arguments with SQLAlchemy-generated names.
+            assert "hashtextextended(" in statement and len(parameters) == 2 and 0 in parameters.values()
+            (key,) = (value for value in parameters.values() if isinstance(value, str))
+        with env["evidence_lock"]:
+            env["ingest_manifest"].setdefault("advisory_locks", []).append(key)
+            evidence(env, "manifest", env["ingest_manifest"])
 
     sa.event.listen(env["engine"], "before_cursor_execute", record_recovery_owner)
     try:
@@ -157,7 +164,7 @@ def ingest_api(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> It
             assert db.scalar(sa.select(sa.func.count()).select_from(File2Document).where(File2Document.id.in_(manifest["link_ids"]))) == 0
             assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id.in_(manifest["file_ids"]))) == 0
             for key in manifest.get("advisory_locks", []):
-                # Document finalizers lock hashtextextended(:key, 0), while recovery uses a bigint directly.
+                # Folder and document locks hash text with seed zero. Recovery also takes a bigint directly.
                 lock_id = db.scalar(sa.text("SELECT hashtextextended(:key, 0)"), {"key": key}) if isinstance(key, str) else key
                 assert isinstance(lock_id, int)
                 unsigned = lock_id & ((1 << 64) - 1)
