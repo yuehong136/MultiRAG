@@ -1463,178 +1463,202 @@
                     "tags": "LLM,CHAT,1M",
                     "max_tokens": 1000000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-5.1",
                     "tags": "LLM,CHAT,200K",
                     "max_tokens": 200000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-5",
                     "tags": "LLM,CHAT,200K",
                     "max_tokens": 200000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-5-turbo",
                     "tags": "LLM,CHAT,200K",
                     "max_tokens": 200000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-5v-turbo",
                     "tags": "LLM,CHAT,200K",
                     "max_tokens": 200000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-4.7",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 204800,
+                    "max_tokens": 200000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-4.7-flashx",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 204800,
+                    "max_tokens": 200000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-4.6",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 204800,
+                    "max_tokens": 200000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "glm-4.6v-Flash",
                     "tags": "LLM,CHAT,IMAGE2TEXT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 32768
                 },
                 {
                     "llm_name": "glm-4.5",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 96000
                 },
                 {
                     "llm_name": "glm-4.5-x",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 96000
                 },
                 {
                     "llm_name": "glm-4.5-air",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 96000
                 },
                 {
                     "llm_name": "glm-4.5-airx",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 96000
                 },
                 {
                     "llm_name": "glm-4.5-flash",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 96000
                 },
                 {
                     "llm_name": "glm-4.5v",
                     "tags": "LLM,CHAT,IMAGE2TEXT",
-                    "max_tokens": 64000,
+                    "max_tokens": 65536,
                     "mdl_type": "image2text",
                     "is_tools": true,
-                    "thinking": true
+                    "thinking": true,
+                    "max_completion_tokens": 16384
                 },
                 {
                     "llm_name": "glm-4-plus",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 4096
                 },
                 {
                     "llm_name": "glm-4-0520",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 4096
                 },
                 {
                     "llm_name": "glm-4",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 4096
                 },
                 {
                     "llm_name": "glm-4-airx",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 8000,
+                    "max_tokens": 8192,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 4096
                 },
                 {
                     "llm_name": "glm-4-air",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 16384
                 },
                 {
                     "llm_name": "glm-4-flash",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 16384
                 },
                 {
                     "llm_name": "glm-4-flashx",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 16384
                 },
                 {
                     "llm_name": "glm-4-long",
                     "tags": "LLM,CHAT",
                     "max_tokens": 1000000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 4096
                 },
                 {
                     "llm_name": "glm-4-9b",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 8192,
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 16384
                 },
                 {
                     "llm_name": "embedding-2",
@@ -1653,6 +1677,13 @@
                     "tags": "SPEECH2TEXT",
                     "max_tokens": 4096,
                     "mdl_type": "speech2text"
+                },
+                {
+                    "llm_name": "glm-4v",
+                    "mdl_type": "image2text",
+                    "is_tools": false,
+                    "max_tokens": 16384,
+                    "max_completion_tokens": 1024
                 }
             ]
         },
@@ -1704,23 +1735,26 @@
                 {
                     "llm_name": "kimi-k3",
                     "tags": "LLM,CHAT,1M,IMAGE2TEXT",
-                    "max_tokens": 1048576,
+                    "max_tokens": 1000000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 131072
                 },
                 {
                     "llm_name": "kimi-k2.7-code",
                     "tags": "LLM,CHAT,256K,IMAGE2TEXT",
                     "max_tokens": 262144,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 131072
                 },
                 {
                     "llm_name": "kimi-k2.7-code-highspeed",
                     "tags": "LLM,CHAT,256K,IMAGE2TEXT",
                     "max_tokens": 262144,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 131072
                 },
                 {
                     "llm_name": "kimi-k2.6",
@@ -2898,31 +2932,35 @@
                     "tags": "LLM,CHAT,1.05M",
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 393216
                 },
                 {
                     "llm_name": "Pro/deepseek-ai/DeepSeek-V4-Flash",
                     "tags": "LLM,CHAT,1.05M",
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 393216
                 },
                 {
                     "llm_name": "Pro/moonshotai/Kimi-K2.6",
                     "tags": "LLM,IMAGE2TEXT,CHAT,262k",
-                    "max_tokens": 262000,
+                    "max_tokens": 262144,
                     "is_tools": true,
                     "mdl_type": [
                         "image2text",
                         "chat"
-                    ]
+                    ],
+                    "max_completion_tokens": 65536
                 },
                 {
                     "llm_name": "Pro/zai-org/GLM-5.1",
                     "tags": "LLM,CHAT,200K",
                     "max_tokens": 200000,
                     "is_tools": true,
-                    "mdl_type": "chat"
+                    "mdl_type": "chat",
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "Qwen/Qwen3.5-4B",
@@ -3337,25 +3375,28 @@
                     ]
                 },
                 {
-                    "llm_name": "qwen/qwen3-8b",
+                    "llm_name": "Qwen/Qwen3-8B",
                     "tags": "LLM,CHAT",
-                    "max_tokens": 32768,
+                    "max_tokens": 131072,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 32768
                 },
                 {
-                    "llm_name": "qwen/qwen3.5-4b",
+                    "llm_name": "Qwen/Qwen3.5-4B",
                     "tags": "LLM,CHAT",
                     "max_tokens": 262144,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 32768
                 },
                 {
-                    "llm_name": "tencent/hunyuan-mt-7b",
+                    "llm_name": "tencent/Hunyuan-MT-7B",
                     "tags": "LLM,CHAT",
                     "max_tokens": 32768,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 8192
                 }
             ]
         },
@@ -3456,14 +3497,16 @@
                     "tags": "LLM,CHAT,1.05M",
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 393216
                 },
                 {
                     "llm_name": "deepseek/deepseek-v4-pro",
                     "tags": "LLM,CHAT,1.05M",
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 393216
                 },
                 {
                     "llm_name": "qwen/qwen3-embedding-8b",
@@ -3488,6 +3531,139 @@
                     "tags": "TEXT RE-RANK",
                     "max_tokens": 8192,
                     "mdl_type": "rerank"
+                },
+                {
+                    "llm_name": "deepseek/deepseek-r1/community",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 32768
+                },
+                {
+                    "llm_name": "deepseek/deepseek-v3/community",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "deepseek/deepseek-r1",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 32768
+                },
+                {
+                    "llm_name": "deepseek/deepseek-v3",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "deepseek/deepseek-r1-distill-llama-70b",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 32768
+                },
+                {
+                    "llm_name": "deepseek/deepseek-r1-distill-qwen-32b",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 32768
+                },
+                {
+                    "llm_name": "deepseek/deepseek-r1-distill-qwen-14b",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 32768
+                },
+                {
+                    "llm_name": "deepseek/deepseek-r1-distill-llama-8b",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 32768
+                },
+                {
+                    "llm_name": "qwen/qwen-2.5-72b-instruct",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "qwen/qwen-2-vl-72b-instruct",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 32768,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "meta-llama/llama-3.2-3b-instruct",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "qwen/qwen2.5-32b-instruct",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 32768
+                },
+                {
+                    "llm_name": "baichuan/baichuan2-13b-chat",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 196608,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "meta-llama/llama-3.1-70b-instruct",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "meta-llama/llama-3.1-8b-instruct",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "01-ai/yi-1.5-34b-chat",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 16384,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "01-ai/yi-1.5-9b-chat",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 16384,
+                    "max_completion_tokens": 8192
+                },
+                {
+                    "llm_name": "thudm/glm-4-9b-chat",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 128000,
+                    "max_completion_tokens": 16384
+                },
+                {
+                    "llm_name": "qwen/qwen-2-7b-instruct",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 131072,
+                    "max_completion_tokens": 8192
                 }
             ]
         },
@@ -3980,6 +4156,16 @@
                     "max_tokens": 1000000,
                     "is_tools": true,
                     "mdl_type": "chat"
+                },
+                {
+                    "llm_name": "claude-sonnet-4-5-20250929",
+                    "mdl_type": [
+                        "chat",
+                        "image2text"
+                    ],
+                    "is_tools": false,
+                    "max_tokens": 200000,
+                    "max_completion_tokens": 64000
                 }
             ]
         },
@@ -4111,21 +4297,24 @@
                     "tags": "LLM,CHAT,128K",
                     "max_tokens": 131072,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 32768
                 },
                 {
                     "llm_name": "qwen3-0.6b",
                     "tags": "LLM,CHAT,32K",
                     "max_tokens": 32768,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 32768
                 },
                 {
                     "llm_name": "glm-4.7-flash",
                     "tags": "LLM,CHAT,200K",
                     "max_tokens": 200000,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 128000
                 },
                 {
                     "llm_name": "BAAI/bge-reranker-v2-m3",
@@ -4893,6 +5082,13 @@
                     "max_tokens": 8191,
                     "is_tools": false,
                     "mdl_type": "embedding"
+                },
+                {
+                    "llm_name": "claude-sonnet-4-5-20250929",
+                    "mdl_type": "chat",
+                    "is_tools": true,
+                    "max_tokens": 200000,
+                    "max_completion_tokens": 64000
                 }
             ]
         },

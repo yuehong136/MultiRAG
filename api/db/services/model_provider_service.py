@@ -19,6 +19,7 @@ from api.db.model_contract import (
     DEFAULT_MODEL_FIELDS,
     MODEL_TYPE_BITS,
     AddModelInput,
+    CatalogPreset,
     ConnectionCandidate,
     DiscoveredModel,
     DiscoveryInput,
@@ -91,10 +92,11 @@ def catalog(provider_name: str, region: str = "") -> list[ModelRegistration]:
     return sorted(merged.values(), key=lambda model: model.model_name)
 
 
-def public_catalog(provider_name: str, region: str = "") -> list[ModelRegistration]:
+def public_catalog(provider_name: str, region: str = "") -> list[CatalogPreset]:
     if provider_name not in {factory["name"] for factory in public_factories()}:
         raise LookupError("Provider not found")
-    return catalog(provider_name, region)
+    limits = {entry.model_name: raw["max_completion_tokens"] for entry, raw in catalog_entries(provider_name, region) if "max_completion_tokens" in raw}
+    return [CatalogPreset(**entry.model_dump(), max_output=limits.get(entry.model_name)) for entry in catalog(provider_name, region)]
 
 
 def supported_capabilities(provider_name: str) -> set[str]:
@@ -129,13 +131,17 @@ def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str
             raise ValueError("Invalid provider catalog features")
         features = list(dict.fromkeys(features))
         # Explicit feature declarations are authoritative for display and selection.
-        item = DiscoveredModel(**{**declaration.model_dump(), "is_tools": "is_tools" in features}, features=features, display_name=declaration.model_name, source="static")
+        item = DiscoveredModel(
+            **{**declaration.model_dump(), "is_tools": "is_tools" in features}, features=features, display_name=declaration.model_name, source="static", max_output=raw.get("max_completion_tokens")
+        )
         previous = merged.get(item.model_name)
         if previous is not None:
             item.model_types = list(dict.fromkeys(previous.model_types + item.model_types))
             item.features = list(dict.fromkeys(previous.features + item.features))
             item.is_tools = "is_tools" in item.features
             item.max_tokens = max(previous.max_tokens, item.max_tokens)
+            if item.max_output is None:
+                item.max_output = previous.max_output
         merged[item.model_name] = item
     if provider_name == "MinerU" and not merged:
         # MinerU's active adapter uses /file_parse, not an OpenAI model inventory.
@@ -186,6 +192,7 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
                 model_name=metadata.name,
                 model_types=metadata.model_types,
                 max_tokens=metadata.max_tokens,
+                max_output=metadata.max_output,
                 is_tools="is_tools" in metadata.features,
                 features=metadata.features,
                 display_name=metadata.display_name or metadata.name,
@@ -430,7 +437,7 @@ async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instan
 
 
 def registered_model(
-    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration | AddModelInput, *, extra: dict[str, bool] | None = None, verified: bool | None = None
+    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration | AddModelInput, *, extra: dict[str, bool | int] | None = None, verified: bool | None = None
 ) -> TenantModel:
     return TenantModel(
         provider_id=provider.id,

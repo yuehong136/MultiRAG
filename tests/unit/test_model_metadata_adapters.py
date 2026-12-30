@@ -136,7 +136,8 @@ async def test_openrouter_official_path_features_zero_and_supported_modalities(m
 
     clients = transport(monkeypatch, handler)
     result = await OpenRouter('{"api_key":"fixture-token","provider_order":["fixture"]}', base).get_model_list()
-    assert len(result) == 2 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 0
+    assert len(result) == 2 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 8192
+    assert result[0].max_output == 0 and result[1].max_output is None
     assert result[1].name == "text-embed" and result[1].model_types == ["embedding"] and not result[1].features
     assert result[0].features == ["is_tools", "thinking"] and all(client.is_closed for client in clients)
 
@@ -654,3 +655,20 @@ async def test_gemini_cancellation_closes_second_page_and_discards_first(monkeyp
     with pytest.raises(asyncio.CancelledError):
         await work
     assert len(clients) == 1 and clients[0].is_closed
+
+
+async def test_compatible_separates_generation_and_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        {"id": "chat-a", "max_tokens": 512, "context_length": 4096, "max_completion_tokens": 128},
+        {"id": "chat-b", "max_completion_tokens": 64},
+        {"id": "chat-c", "context_length": 0, "max_completion_tokens": 0},
+        {"id": "embed-d", "max_completion_tokens": 512},
+    ]
+    clients = transport(monkeypatch, lambda _request: httpx.Response(200, json={"data": rows}))
+    adapter = OpenAIAPICompatible("", "https://fixture.invalid")
+    result = await adapter.get_model_list()
+    assert [(item.max_tokens, item.max_output) for item in result] == [(4096, 128), (8192, 64), (0, 0), (8192, None)]
+    assert all(client.is_closed for client in clients)
+    rows[0]["max_completion_tokens"] = True
+    with pytest.raises(DiscoveryError):
+        await adapter.get_model_list()

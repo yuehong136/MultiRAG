@@ -1068,3 +1068,31 @@ def test_comparison_uses_the_selected_instance_of_a_shared_model_name(rest_chat_
     assert denied.json()["code"] != 0
     assert selected == ["other", "first", "other", "first"]
     assert ctx.snapshot() == before
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_chat_limits_keep_window_and_output_separate(rest_chat_contract: RestChatContract, stream: bool) -> None:
+    from api.db.db_models import TenantModel
+
+    ctx = rest_chat_contract
+    identifier = ctx.model_id("chat")
+    with Session(ctx.runtime["engine"]) as db:
+        registered = db.get_one(TenantModel, identifier)
+        registered.extra = {**registered.extra, "max_tokens": 200000, "max_output": 64000}
+        db.commit()
+    chat = ctx.create_chat(llm_id=identifier, prompt_config={"system": "Answer directly", "parameters": [], "refine_multiturn": False})
+    snapshot = ctx.snapshot()
+    for requested, expected in ((None, 64000), (128, 128), (100000, 64000), (0, 0)):
+        body: dict[str, Any] = {"chat_id": chat["id"], "messages": [{"role": "user", "content": "Question"}], "stream": stream, "store_history_messages": False}
+        if requested is not None:
+            body["max_tokens"] = requested
+        response = ctx.request("POST", "/chat/completions", json=body)
+        if stream:
+            assert sse_frames(response)[-1]["data"] is True, response.text
+        else:
+            assert response.json()["code"] == 0, response.text
+        assert ctx.provider["calls"][-1]["gen_conf"]["max_tokens"] == expected
+        assert ctx.snapshot() == snapshot
+    with Session(ctx.runtime["engine"]) as db:
+        stored = db.get_one(TenantModel, identifier)
+        assert (stored.max_tokens, stored.extra["max_output"]) == (200000, 64000)

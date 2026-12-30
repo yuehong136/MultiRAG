@@ -87,7 +87,15 @@ class DiscoveryInput(ModelInput):
     region: StrictStr = Field(default="", max_length=128)
 
 
+class CatalogPreset(ModelRegistration):
+    """Read-only preset. Registrations use max_tokens for their configurable context."""
+
+    max_tokens: StrictInt = Field(ge=0, le=2147483647, serialization_alias="context_length")
+    max_output: StrictInt | None = Field(default=None, ge=0, le=2147483647, exclude_if=lambda value: value is None)
+
+
 class DiscoveredModel(ModelRegistration):
+    max_output: StrictInt | None = Field(default=None, ge=0, le=2147483647, exclude_if=lambda value: value is None)
     features: list[Literal["is_tools", "thinking"]] = Field(default_factory=list)
     display_name: StrictStr
     source: Literal["static", "remote"]

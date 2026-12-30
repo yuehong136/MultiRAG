@@ -1,4 +1,4 @@
-"""The two catalogs retain their own token units and Kimi policy behavior."""
+"""The two catalogs preserve provider limits and Kimi policy behavior."""
 
 import json
 from pathlib import Path
@@ -22,8 +22,9 @@ def test_four_models_have_exact_identifiers_contexts_and_capabilities() -> None:
         native_models = [model for model in native["models"] if model["name"] == name]
         python_models = [model for model in factory["llm"] if model["llm_name"] == name]
         assert len(native_models) == len(python_models) == 1
-        assert native_models[0]["max_tokens"] == [1048576, 1048576, 262144, 204800][index]
-        assert python_models[0]["max_tokens"] == [1048576, 1048576, 262000, 200000][index]
+        assert native_models[0]["max_tokens"] == [1048576, 1048576, 262144, 200000][index]
+        assert python_models[0]["max_tokens"] == [1048576, 1048576, 262144, 200000][index]
+        assert native_models[0]["max_completion_tokens"] == python_models[0]["max_completion_tokens"] == [393216, 393216, 65536, 128000][index]
         assert native_models[0]["model_types"] == (["chat", "vision"] if index == 2 else ["chat"])
         assert python_models[0]["mdl_type"] == (["image2text", "chat"] if index == 2 else "chat")
         assert python_models[0]["is_tools"] is True
@@ -42,11 +43,16 @@ def test_public_catalog_exposes_pro_models_with_exact_capabilities(client: TestC
     embedding = [model for model in payload["data"]["items"] if model["model_name"] == "BAAI/bge-m3"]
     assert len(embedding) == 1
     assert embedding[0]["model_types"] == ["embedding"]
-    assert embedding[0]["max_tokens"] == 8192
+    window = "max_tokens" if discovery else "context_length"
+    assert embedding[0][window] == 8192
+    assert "max_output" not in embedding[0]
+    if not discovery:
+        assert all(not {"max_tokens", "max_completion_tokens", "content_length"}.intersection(row) for row in payload["data"]["items"])
     for index, name in enumerate(NAMES):
         models = [model for model in payload["data"]["items"] if model["model_name"] == name]
         assert len(models) == 1
-        assert models[0]["max_tokens"] == [1048576, 1048576, 262000, 200000][index]
+        assert models[0]["max_output"] == [393216, 393216, 65536, 128000][index]
+        assert models[0][window] == [1048576, 1048576, 262144, 200000][index]
         assert models[0]["model_types"] == (["image2text", "chat"] if index == 2 else ["chat"])
         assert models[0]["is_tools"] is True
         if discovery:

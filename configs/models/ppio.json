@@ -20,7 +20,8 @@
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 393216
     },
     {
       "name": "deepseek/deepseek-v4-pro",
@@ -30,97 +31,107 @@
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 393216
     },
     {
       "name": "deepseek/deepseek-r1/community",
-      "max_tokens": 64000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 32768
     },
     {
       "name": "deepseek/deepseek-v3/community",
-      "max_tokens": 64000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "deepseek/deepseek-r1",
-      "max_tokens": 64000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 32768
     },
     {
       "name": "deepseek/deepseek-v3",
-      "max_tokens": 64000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "deepseek/deepseek-r1-distill-llama-70b",
-      "max_tokens": 32000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 32768
     },
     {
       "name": "deepseek/deepseek-r1-distill-qwen-32b",
-      "max_tokens": 64000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 32768
     },
     {
       "name": "deepseek/deepseek-r1-distill-qwen-14b",
-      "max_tokens": 64000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 32768
     },
     {
       "name": "deepseek/deepseek-r1-distill-llama-8b",
-      "max_tokens": 32000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 32768
     },
     {
       "name": "qwen/qwen-2.5-72b-instruct",
-      "max_tokens": 32768,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "qwen/qwen-2-vl-72b-instruct",
@@ -130,57 +141,63 @@
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "meta-llama/llama-3.2-3b-instruct",
-      "max_tokens": 32768,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "qwen/qwen2.5-32b-instruct",
-      "max_tokens": 32000,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 32768
     },
     {
       "name": "baichuan/baichuan2-13b-chat",
-      "max_tokens": 14336,
+      "max_tokens": 196608,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "meta-llama/llama-3.1-70b-instruct",
-      "max_tokens": 32768,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "meta-llama/llama-3.1-8b-instruct",
-      "max_tokens": 32768,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "01-ai/yi-1.5-34b-chat",
@@ -190,7 +207,8 @@
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "01-ai/yi-1.5-9b-chat",
@@ -200,27 +218,30 @@
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "thudm/glm-4-9b-chat",
-      "max_tokens": 32768,
+      "max_tokens": 128000,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 16384
     },
     {
       "name": "qwen/qwen-2-7b-instruct",
-      "max_tokens": 32768,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
-      }
+      },
+      "max_completion_tokens": 8192
     },
     {
       "name": "qwen/qwen3-embedding-8b",

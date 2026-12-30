@@ -219,6 +219,6 @@ def test_moonshot_tools_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
     records = catalog("Moonshot")
-    for name, limit in {"kimi-k3": 1048576, "kimi-k2.7-code": 262144, "kimi-k2.6": 262144}.items():
+    for name, limit in {"kimi-k3": 1000000, "kimi-k2.7-code": 262144, "kimi-k2.6": 262144}.items():
         models = [model for model in records if model.model_name == name]
         assert len(models) == 1 and models[0].is_tools and models[0].max_tokens == limit and "chat" in models[0].model_types
