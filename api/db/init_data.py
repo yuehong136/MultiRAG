@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -14,11 +15,12 @@ from api.db import UserTenantRole
 from api.db.db_models import LLM, CanvasTemplate, GuardDimension, LLMFactories, db_connection
 from api.db.joint_services.memory_message_service import fix_missing_tokenized_memory, init_memory_size_cache, init_message_id_sequence
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
+from api.db.model_contract import ModelRegistration
 from api.db.schema_bootstrap import bootstrap_database_schema
 from api.db.services import UserService
 from api.db.services.document_service import DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
-from api.db.services.llm_service import LLMBundle
+from api.db.services.provider_verification import verify_model
 from api.db.services.system_settings_service import SystemSettingsService
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService
@@ -35,6 +37,35 @@ from scripts.init_ai_guard_system import init_ai_guard_system
 DEFAULT_SUPERUSER_NICKNAME = os.getenv("DEFAULT_SUPERUSER_NICKNAME", "admin")
 DEFAULT_SUPERUSER_EMAIL = os.getenv("DEFAULT_SUPERUSER_EMAIL", "admin@datav.com")
 DEFAULT_SUPERUSER_PASSWORD = os.getenv("DEFAULT_SUPERUSER_PASSWORD", "admin")
+
+# The API does not listen yet while the default models are tried.
+MODEL_PROBE_SECONDS = 10.0
+
+
+def report_default_models(configs: dict[LLMType, dict[str, Any]]) -> None:
+    """Log the default models that do not answer. They never stop startup, and together hold it no longer than the limit."""
+    answered: set[LLMType] = set()
+
+    def probe(kind: LLMType, config: dict[str, Any]) -> None:
+        try:
+            declaration = ModelRegistration(model_name=config["llm_name"], model_types=[kind.value], max_tokens=config.get("max_tokens") or 0)
+            asyncio.run(verify_model(config["llm_factory"], config.get("api_key") or "", config.get("api_base") or "", declaration))
+            answered.add(kind)
+        except Exception as error:
+            # verify_model has logged the reason. Its text is safe, others may quote the settings.
+            logging.debug("Default model probe ended with %s", type(error).__name__)
+
+    # A blocking SDK call cannot be cancelled, only left behind.
+    workers = {kind: threading.Thread(target=probe, args=(kind, config), name=f"default-{kind.value}-probe", daemon=True) for kind, config in configs.items()}
+    deadline = time.monotonic() + MODEL_PROBE_SECONDS
+    for worker in workers.values():
+        worker.start()
+    for kind, worker in workers.items():
+        worker.join(max(0.0, deadline - time.monotonic()))
+        if worker.is_alive():
+            logging.error("Default %s model did not answer within %g seconds; starting without it", kind.value, MODEL_PROBE_SECONDS)
+        elif kind not in answered:
+            logging.error("Default %s model failed its startup check", kind.value)
 
 
 def init_superuser(
@@ -77,19 +108,8 @@ def init_superuser(
 
     logging.info(f"Super user initialized. email: {email},A default password has been set; changing the password after login is strongly recommended.")
 
-    if tenant["llm_id"]:
-        chat_config = get_model_config_by_type_and_name(db, tenant["tenant_id"], LLMType.CHAT.value, tenant["llm_id"])
-        chat_mdl = LLMBundle(db, tenant["tenant_id"], chat_config)
-        msg = asyncio.run(chat_mdl.async_chat(system="", history=[{"role": "user", "content": "Hello!"}], gen_conf={}))
-        if msg.find("ERROR: ") == 0:
-            logging.error("Chat model failed initialization probe")
-
-    if tenant["embd_id"]:
-        embd_config = get_model_config_by_type_and_name(db, tenant["tenant_id"], LLMType.EMBEDDING.value, tenant["embd_id"])
-        embd_mdl = LLMBundle(db, tenant["tenant_id"], embd_config)
-        v, c = embd_mdl.encode(["Hello!"])
-        if c == 0:
-            logging.error("Embedding model failed initialization probe")
+    defaults = {LLMType.CHAT: tenant["llm_id"], LLMType.EMBEDDING: tenant["embd_id"]}
+    report_default_models({kind: get_model_config_by_type_and_name(db, tenant["tenant_id"], kind.value, name) for kind, name in defaults.items() if name})
 
 
 def init_llm_factory(db: Session) -> None:
