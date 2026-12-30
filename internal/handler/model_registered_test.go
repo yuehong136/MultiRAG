@@ -152,11 +152,12 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		var payload struct {
-			Code *int
-			Data json.RawMessage
+			Code    *int
+			Message string
+			Data    json.RawMessage
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Code == nil || (*payload.Code == 0) != success {
-			t.Fatalf("%s %s %s: status=%d code=%v data=%s error=%v", method, path, body, resp.StatusCode, payload.Code, payload.Data, err)
+			t.Fatalf("%s %s %s: status=%d message=%s data=%s error=%v", method, path, body, resp.StatusCode, payload.Message, payload.Data, err)
 		}
 		return string(payload.Data)
 	}
@@ -193,10 +194,6 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 	}
 
 	defaultPath := "/api/v1/models/default"
-	request(http.MethodPatch, defaultPath, "m-owner", `{`+byID+`,"model_type":"embedding"}`, true)
-	if !strings.Contains(request(http.MethodGet, defaultPath, "m-owner", "", true), `"model_name":"m-embed"`) {
-		t.Fatal("default model missing from GET")
-	}
 	assertDefault := func(want string) {
 		t.Helper()
 		var name string
@@ -207,6 +204,93 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 		if want == "" && registered != nil || want != "" && (registered == nil || *registered != ids["m-embed"]) {
 			t.Fatal("registered default ID differs from selected row")
 		}
+	}
+	// Single registrations may be unclassified until edited.
+	{
+		var pendingID string
+		for _, payload := range []string{
+			`{"model_name":"unclassified","max_tokens":0}`,
+			`{"model_name":"unclassified-empty","model_type":[],"max_tokens":1024}`,
+			`{"model_name":"unclassified-future","model_type":["future"," "],"max_tokens":0}`,
+		} {
+			data := request(http.MethodPost, instancePath, "m-owner", payload, true)
+			var row struct {
+				ID         string
+				ModelTypes []string `json:"model_types"`
+				Effective  string   `json:"effective_status"`
+			}
+			if json.Unmarshal([]byte(data), &row) != nil || !models.IsRegisteredModelID(row.ID) || row.ModelTypes == nil || len(row.ModelTypes) != 0 || row.Effective != "inactive" {
+				t.Fatal("unclassified model was exposed", data)
+			}
+			if pendingID == "" {
+				pendingID = row.ID
+			}
+			var count int
+			if err := read.QueryRow("SELECT COUNT(*) FROM tenant_model WHERE id=$1 AND model_type=0 AND status='active'", row.ID).Scan(&count); err != nil || count != 1 {
+				t.Fatal("model not persisted", err)
+			}
+		}
+		list := request(http.MethodGet, instancePath, "m-owner", "", true)
+		if !strings.Contains(list, pendingID) || !strings.Contains(list, ids["m-embed"]) {
+			t.Fatal("missing management row", list)
+		}
+		request(http.MethodPatch, defaultPath, "m-owner", fmt.Sprintf(`{"model_id":%q,"model_type":"embedding"}`, pendingID), false)
+		request(http.MethodPost, "/api/v1/embedding", "m-owner", fmt.Sprintf(`{"model_id":%q,"texts":["one"],"dimension":2}`, pendingID), false)
+		if embeddingCalls.Load() != 2 {
+			t.Fatal("unclassified registration reached provider")
+		}
+		corrected := fmt.Sprintf(`{"model_id":%q,"model_type":["chat"],"max_tokens":128}`, pendingID)
+		request(http.MethodPatch, instancePath+"/unclassified", "m-foreign", corrected, false)
+		request(http.MethodPatch, instancePath+"/unclassified", "m-owner", `{"model_type":["unknown"]}`, false)
+		data := request(http.MethodPatch, instancePath+"/unclassified", "m-owner", corrected, true)
+		if !strings.Contains(data, pendingID) || !strings.Contains(data, `"effective_status":"active"`) {
+			t.Fatal("type correction did not reactivate the row", data)
+		}
+		mixed := request(http.MethodPost, instancePath, "m-owner", `{"model_name":"mixed","model_type":["chat","","future","embedding"],"max_tokens":1}`, true)
+		if !strings.Contains(mixed, `"model_types":["chat","embedding"]`) {
+			t.Fatal("partial types lost", mixed)
+		}
+		for _, payload := range []string{
+			`{"model_name":"bad","model_type":["chat",null],"max_tokens":0}`,
+			`{"model_name":"bad","model_type":["chat","chat"],"max_tokens":0}`,
+			`{"model_name":"bad","model_type":[42],"max_tokens":0}`,
+			`{"model_name":"bad","model_type":null,"max_tokens":0}`,
+			`{"model_name":"bad","model_type":["future"],"thinking":true,"max_tokens":0}`,
+			`{"model_name":"bad","model_type":[],"max_tokens":-1}`,
+			`{"models":[{"model_name":"would-write","model_type":"chat","max_tokens":3},{"model_name":"bad","model_type":["future"],"max_tokens":0}]}`,
+			`{"models":[{"model_name":"bad","model_type":[],"max_tokens":0}]}`,
+		} {
+			request(http.MethodPost, instancePath, "m-owner", payload, false)
+		}
+		var count int
+		if err := read.QueryRow("SELECT COUNT(*) FROM tenant_model WHERE model_name IN ('bad','would-write')").Scan(&count); err != nil || count != 0 {
+			t.Fatal("invalid write committed", err)
+		}
+		for _, typ := range []string{"chat", "ocr"} {
+			id := pendingID
+			if typ == "ocr" {
+				request(http.MethodPost, instancePath, "m-owner", `{"model_name":"m-ocr","model_type":["ocr"],"max_tokens":0}`, true)
+				if err := read.QueryRow("SELECT id FROM tenant_model WHERE model_name='m-ocr'").Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request(http.MethodPatch, defaultPath, "m-owner", fmt.Sprintf(`{"model_id":%q,"model_type":%q}`, id, typ), true)
+			if !strings.Contains(request(http.MethodGet, defaultPath, "m-owner", "", true), id) {
+				t.Fatal("missing default", typ)
+			}
+			request(http.MethodPatch, defaultPath, "m-owner", fmt.Sprintf(`{"model_id":"","model_type":%q}`, typ), true)
+			if strings.Contains(request(http.MethodGet, defaultPath, "m-owner", "", true), id) {
+				t.Fatal("default still visible", typ)
+			}
+			if err := read.QueryRow("SELECT COUNT(*) FROM tenant_model WHERE id=$1 AND model_type>0 AND status='active'", id).Scan(&count); err != nil || count != 1 {
+				t.Fatal("clearing removed registration", err)
+			}
+			assertDefault("")
+		}
+	}
+	request(http.MethodPatch, defaultPath, "m-owner", `{`+byID+`,"model_type":"embedding"}`, true)
+	if !strings.Contains(request(http.MethodGet, defaultPath, "m-owner", "", true), `"model_name":"m-embed"`) {
+		t.Fatal("default model missing from GET")
 	}
 	const expectedDefault = "m-embed@primary@vllm"
 	assertDefault(expectedDefault)

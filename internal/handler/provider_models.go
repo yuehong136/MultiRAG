@@ -57,7 +57,12 @@ func (h *ProviderHandler) AddModel(c *gin.Context) {
 			return
 		}
 	}
-	models, code, err := h.modelProviderService.AddModel(c.Request.Context(), &service.AddModelRequest{ProviderName: c.Param("provider_name"), InstanceName: c.Param("instance_name"), Models: requests}, user.ID)
+	_, batch := fields["models"]
+	_, fullDeclaration := fields["model_types"]
+	models, code, err := h.modelProviderService.AddModel(c.Request.Context(), &service.AddModelRequest{
+		ProviderName: c.Param("provider_name"), InstanceName: c.Param("instance_name"), Models: requests,
+		Single: !batch && !fullDeclaration,
+	}, user.ID)
 	if err != nil {
 		message := err.Error()
 		if code == common.CodeServerError {
@@ -66,7 +71,7 @@ func (h *ProviderHandler) AddModel(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	if _, batch := fields["models"]; batch {
+	if batch {
 		common.SuccessWithData(c, models, "success")
 		return
 	}
@@ -80,8 +85,8 @@ func prepareCustomModelRequest(request *service.ModelRequest, provider, instance
 	if request.ProviderName != "" && request.ProviderName != provider || request.InstanceName != "" && request.InstanceName != instance {
 		return fmt.Errorf("model declaration does not match route")
 	}
-	if request.ModelName == "" || request.ModelName != strings.TrimSpace(request.ModelName) || request.ModelTypes != nil && len(request.ModelTypes) == 0 || request.ModelTypes == nil && request.ModelType == "" {
-		return fmt.Errorf("model name and type are required")
+	if request.ModelName == "" || request.ModelName != strings.TrimSpace(request.ModelName) {
+		return fmt.Errorf("model name is required")
 	}
 	request.ProviderName, request.InstanceName = provider, instance
 	return nil

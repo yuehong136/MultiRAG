@@ -152,7 +152,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 			if stored.ProviderID != instance.ProviderID {
 				return nil, fmt.Errorf("model binding provider mismatch")
 			}
-			if stored.ModelType == 0 || activeOnly && stored.Status != "active" {
+			if activeOnly && stored.Status != "active" || stored.ModelType == 0 && (activeOnly || shared) {
 				continue
 			}
 			if (shared || registeredOnly) && !modelsPackage.IsRegisteredModelID(stored.ID) {
@@ -171,7 +171,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 			types := item["model_types"].([]string)
 			if registeredOnly {
 				types = slices.DeleteFunc(types, func(s string) bool { return s == "doc_parse" })
-				if len(types) == 0 {
+				if len(types) == 0 && stored.ModelType != 0 {
 					continue
 				}
 				item["model_types"] = modelTypesForAPI(types)

@@ -300,3 +300,30 @@ func TestRegisteredInventoryMissingProviderRank(t *testing.T) {
 		t.Fatalf("unrelated tenant granted access: %v", err)
 	}
 }
+
+func TestSingleRegistrationFiltersCapabilitiesWithoutWeakeningBatch(t *testing.T) {
+	for _, raw := range []string{`{"model_name":"m","max_tokens":0}`, `{"model_name":"m","model_type":[],"max_tokens":0}`, `{"model_name":"m","model_type":["future"," "],"max_tokens":0}`} {
+		var req ModelRequest
+		if err := json.Unmarshal([]byte(raw), &req); err != nil {
+			t.Fatal(err)
+		}
+		if types, err := registrationTypes(req, true); err != nil || len(types) != 0 {
+			t.Fatal(types, err)
+		}
+		if _, err := registrationTypes(req, false); err == nil {
+			t.Fatal("incomplete batch accepted")
+		}
+	}
+	if _, err := registrationTypes(ModelRequest{ModelTypes: []string{"chat", "chat"}}, true); err == nil {
+		t.Fatal("duplicate type accepted")
+	}
+	if types, err := registrationTypes(ModelRequest{ModelTypes: []string{"chat", "", "future", "embedding"}}, true); err != nil || !reflect.DeepEqual(types, []string{"chat", "embedding"}) {
+		t.Fatal(types, err)
+	}
+	for _, bad := range []string{`[null]`, `[7]`, `false`, `null`} {
+		var req ModelRequest
+		if err := json.Unmarshal([]byte(`{"model_name":"m","model_type":`+bad+`,"max_tokens":0}`), &req); err == nil {
+			t.Fatal("accepted invalid type", bad)
+		}
+	}
+}
