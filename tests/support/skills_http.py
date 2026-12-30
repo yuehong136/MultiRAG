@@ -5,7 +5,7 @@ import json
 import threading
 import zipfile
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from uuid import uuid4
@@ -34,7 +34,19 @@ from tests.support.registered_model import register_model
 
 
 @pytest.fixture
-def skill_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+def skill_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, owned_model_http: None) -> Iterator[dict[str, Any]]:
+    cfg = CONFIGS["milvus"]
+    reader = MilvusClient(uri=cfg["hosts"], user=cfg.get("username", ""), password=cfg.get("password", ""), db_name=cfg.get("db_name") or "default")
+    try:
+        with skill_model_http(image_http_api, monkeypatch, reader) as env:
+            yield env
+    finally:
+        reader.close()
+
+
+@contextmanager
+def skill_model_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, reader: MilvusClient | None = None) -> Iterator[dict[str, Any]]:
+    """Shared local model and credentials, with Milvus only for the assets fixture."""
     from api.apps import app
     from api.skills import model_runtime
 
@@ -82,9 +94,6 @@ def skill_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) 
     provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
     provider_thread.start()
-    cfg = CONFIGS["milvus"]
-    reader = MilvusClient(uri=cfg["hosts"], user=cfg.get("username", ""), password=cfg.get("password", ""), db_name=cfg.get("db_name") or "default")
-    runtime = SkillSearchRuntime(MilvusSkillStore(reader), ModelRuntime())
 
     @asynccontextmanager
     async def scratch_models() -> AsyncIterator[AsyncSession]:
@@ -92,7 +101,7 @@ def skill_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) 
             yield db
 
     monkeypatch.setattr(model_runtime, "async_db_connection", scratch_models)
-    monkeypatch.setitem(app.dependency_overrides, get_search_runtime, lambda: runtime)
+
     model_ids: list[str] = []
     api_token = "skill-api-" + uuid4().hex
     with Session(env["engine"]) as db:
@@ -109,8 +118,12 @@ def skill_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) 
             model_ids.append(row.id)
         db.add(APIToken(tenant_id=tenant, token=api_token, name="image-http"))
         db.commit()
-    worker = SkillWorker(sessions, SkillStorage(env["storage"]), runtime, cleanup_files)
-    env.update(skill_worker=worker, skill_models=model_ids, skill_runtime=runtime, skill_reader=reader, skill_calls=calls, skill_faults=faults, skill_api_token=api_token)
+    if reader is not None:
+        runtime = SkillSearchRuntime(MilvusSkillStore(reader), ModelRuntime())
+        monkeypatch.setitem(app.dependency_overrides, get_search_runtime, lambda: runtime)
+        worker = SkillWorker(sessions, SkillStorage(env["storage"]), runtime, cleanup_files)
+        env.update(skill_worker=worker, skill_runtime=runtime, skill_reader=reader)
+    env.update(skill_models=model_ids, skill_calls=calls, skill_faults=faults, skill_api_token=api_token)
     try:
         yield env
     finally:
@@ -121,6 +134,7 @@ def skill_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) 
         with Session(env["engine"]) as db:
             names = list(db.scalars(sa.select(SkillIndexGeneration.index_name).where(SkillIndexGeneration.tenant_id == tenant)))
             for name in names:
+                assert reader is not None
                 if reader.has_collection(name):
                     reader.drop_collection(name)
                 assert not reader.has_collection(name)
@@ -130,10 +144,10 @@ def skill_http(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) 
                 db.execute(sa.delete(model).where(model.tenant_id == tenant))
             db.execute(sa.delete(File).where(File.tenant_id == tenant))
             db.execute(sa.delete(TenantModel).where(TenantModel.id.in_(model_ids)))
+            db.execute(sa.delete(APIToken).where(APIToken.tenant_id == tenant, APIToken.token == api_token))
             db.commit()
             for model in (SkillOperation, SkillVersionFile, SkillIndexGeneration, SkillSearchConfig, SkillVersion, Skill, SkillSpace):
                 assert db.scalar(sa.select(sa.func.count()).select_from(model).where(model.tenant_id == tenant)) == 0
-        reader.close()
 
 
 def skill_request(env: dict[str, Any], method: str, path: str, *, token: str | None = None, body: Any = None, files: Any = None, data: Any = None, key: str | None = None, expected: int = 200) -> Any:
