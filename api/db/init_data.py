@@ -80,7 +80,10 @@ def init_superuser(
     if tenant["llm_id"]:
         chat_config = get_model_config_by_type_and_name(db, tenant["tenant_id"], LLMType.CHAT.value, tenant["llm_id"])
         chat_mdl = LLMBundle(db, tenant["tenant_id"], chat_config)
-        msg = asyncio.run(chat_mdl.async_chat(system="", history=[{"role": "user", "content": "Hello!"}], gen_conf={}))
+        # Agent imports can patch asyncio.run to reuse a loop. Give TLS worker
+        # shutdown callbacks a chance to run before startup hands off to Uvicorn.
+        with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
+            msg = runner.run(chat_mdl.async_chat(system="", history=[{"role": "user", "content": "Hello!"}], gen_conf={}))
         if msg.find("ERROR: ") == 0:
             logging.error("Chat model failed initialization probe")
 
