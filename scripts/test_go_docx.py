@@ -70,9 +70,9 @@ def main() -> None:
     with TemporaryDirectory(prefix="multirag-docx-") as folder:
         make_fixtures(Path(folder))
         subprocess.run(
-            ["bash", "build.sh", "--test", "--", "-race", "-v", "./internal/deepdoc/parser/docx"],
+            ["bash", "build.sh", "--test-integration", "--", "-race", "-v", "./internal/deepdoc/parser/docx"],
             cwd=Path(__file__).resolve().parents[1],
-            env={**os.environ, "MULTIRAG_GO_BUILD_TAGS": "office_oxide,manual", "MULTIRAG_DOCX_FIXTURES": folder},
+            env={**os.environ, "MULTIRAG_GO_BUILD_TAGS": "office_oxide", "MULTIRAG_DOCX_FIXTURES": folder},
             check=True,
         )
 

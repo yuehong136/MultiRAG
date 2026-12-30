@@ -3,6 +3,7 @@
 import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,28 @@ def test_optional_office_build_uses_prepared_platform_library(tmp_path: Path, pl
         assert "-loffice_oxide" not in result.stdout
     else:
         assert f"-L{prefix}/lib -loffice_oxide -Wl,-rpath,{prefix}/lib" in result.stdout
+
+
+def test_docx_runner_uses_generated_fixtures_in_the_ci_integration_tier(tmp_path: Path) -> None:
+    """Run the Python generator and build.sh, recording the final Go invocation."""
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "include/office_oxide_c").mkdir(parents=True)
+    (tmp_path / "include/office_oxide_c/office_oxide.h").touch()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/liboffice_oxide.a").write_bytes(b"\x000.1.8\x00")
+    go = tmp_path / "go"
+    go.write_text(
+        '#!/bin/bash\nset -eu\ntest "$CI" = true\ntest "$CGO_ENABLED" = 1\n'
+        'test -s "$MULTIRAG_DOCX_FIXTURES/with_image.docx"\ntest -s "$MULTIRAG_DOCX_FIXTURES/with_table_blocks.json"\n'
+        'echo "args=$*"\necho "fixtures=$MULTIRAG_DOCX_FIXTURES"\n'
+    )
+    go.chmod(0o700)
+    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "CI": "true", "OFFICE_OXIDE_PREFIX": str(tmp_path)}
+    result = subprocess.run([sys.executable, "scripts/test_go_docx.py"], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "args=test -count=1 -tags office_oxide,integration -race -v ./internal/deepdoc/parser/docx" in result.stdout.splitlines()
+    [folder] = [line.removeprefix("fixtures=") for line in result.stdout.splitlines() if line.startswith("fixtures=")]
+    assert not Path(folder).exists()
 
 
 def test_go_test_entrypoint_preserves_arguments_and_failure(tmp_path: Path) -> None:

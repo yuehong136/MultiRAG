@@ -1,4 +1,4 @@
-//go:build cgo && office_oxide && manual
+//go:build cgo && office_oxide && integration
 
 package docx
 

@@ -113,6 +113,8 @@ Go 的标签会增加可见文件，各层都包含同包的无标签用例。�
 
 - 指定分层时用 `MULTIRAG_GO_BUILD_TAGS` 添加原生标签，例如 `office_oxide`。不要额外传 `-tags` 覆盖所选层。
   端到端入口自动启用实际文档测试依赖的 `pdf_native`，缺少静态库会在运行前失败。
+- [原生 DOCX 对照测试](../scripts/test_go_docx.py) 由脚本生成临时 Word 文件和预期内容，使用 `office_oxide` 和 `integration` 标签。
+  准备好 `OFFICE_OXIDE_PREFIX` 后，运行 `uv run --no-project --python 3.13 --script scripts/test_go_docx.py`。
 - [MinIO 集成测试](../internal/storage/minio_integration_test.go) 只读取 `MULTIRAG_GO_TEST_MINIO_CONFIG`
   指向的私有 JSON 文件，须提供专属实例的 `Host`、`User` 和 `Password`，不得设置共享桶或路径前缀。
   CI 单独运行全部真库用例并将结果追加到 Go 报告，漏跑、失败和跳过都会被审计拒绝。
