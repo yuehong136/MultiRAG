@@ -173,6 +173,7 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/dao::TestUserEmailMigration",
         "multirag/internal/handler::TestBuiltinDefaultHTTPAndSQL",
         "multirag/internal/handler::TestChatAudioLiveHTTPAndSQL",
+        "multirag/internal/handler::TestDatasetContractWrites",
         "multirag/internal/handler::TestDatasetUpdateExplicitParserConfig",
         "multirag/internal/handler::TestListDatasetsParsingStatus",
         "multirag/internal/handler::TestModelInventoryFromEnvironment",
