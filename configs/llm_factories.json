@@ -1812,21 +1812,24 @@
                     "tags": "LLM,CHAT,",
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 393216
                 },
                 {
                     "llm_name": "deepseek-v4-flash-vision-exp",
                     "tags": "LLM,CHAT,1.05M,IMAGE2TEXT",
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 393216
                 },
                 {
                     "llm_name": "deepseek-v4-pro",
                     "tags": "LLM,CHAT,",
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
-                    "is_tools": true
+                    "is_tools": true,
+                    "max_completion_tokens": 393216
                 }
             ]
         },
