@@ -70,7 +70,7 @@ def test_serenedb_retrieval_vectors_lexical_and_aggregation() -> None:
                 options.get("offset", 0),
                 options.get("limit", 10),
                 options.get("tables", [table]),
-                ["k"],
+                options.get("datasets", ["k"]),
                 agg_fields=options.get("agg"),
                 include_unavailable=options.get("include", False),
             )
@@ -87,9 +87,13 @@ def test_serenedb_retrieval_vectors_lexical_and_aggregation() -> None:
         ]
         engine.insert(rows, table, "k")
         engine.insert([row("f", "alpha", unit)], table, "wrong")
-        engine.insert([row("z", "zeta", unit)], other, "k")
-        scoped_tables = engine.search(["id"], [], {}, [], OrderByExpr(), 0, 10, [table, other], ["wrong", "k"])
+        engine.insert([row("z", "zeta", unit)], other, "adjacent")
+        engine.insert([row("misplaced", "alpha", unit)], other, "k")
+        with pytest.raises(ValueError):
+            query([], tables=[table, other])
+        scoped_tables = engine.search(["id"], [], {}, [], OrderByExpr(), 0, 10, [table, other], ["wrong", "adjacent"])
         assert engine.get_doc_ids(scoped_tables) == ["f", "z"]
+        assert engine.get_doc_ids(query([], tables=[table, other], datasets=["wrong", "k"])) == ["f", "misplaced"]
         with pytest.raises(ValueError):
             engine.search(["id"], [], {}, [], OrderByExpr(), 0, 10, [table, other], ["wrong", "k", "extra"])
         with pytest.raises(ValueError, match="ownership"):
@@ -97,7 +101,7 @@ def test_serenedb_retrieval_vectors_lexical_and_aggregation() -> None:
         scoped = query([], agg=["tag_kwd"], limit=2)
         assert scoped.total == 4 and engine.get_doc_ids(scoped) == ["a", "b"]
         assert engine.get_aggregation(scoped, "tag_kwd") == [("a", 4), ("b", 4)]
-        assert engine.get_doc_ids(query([], tables=[table, other], offset=2)) == ["c", "d", "z"]
+        assert engine.get_doc_ids(query([], tables=[table, other], datasets=["k", "adjacent"], offset=2)) == ["c", "d", "z"]
         assert not query([], condition={"available_int": 0}).chunks
         assert engine.get_doc_ids(query([], condition={"available_int": 0}, include=True)) == ["e"]
         assert engine.get_highlight(scoped, ["测试"], "content_with_weight")["a"] == "alpha alpha &lt;span&gt;<em>测试</em>&lt;/span&gt;"

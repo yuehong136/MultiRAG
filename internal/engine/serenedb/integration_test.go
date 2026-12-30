@@ -271,10 +271,17 @@ func TestSereneDBSearch(t *testing.T) {
 	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "f", "content_ltks": "alpha", "q_4_vec": unit}}, table, "other"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "z", "content_ltks": "zeta", "q_4_vec": unit}}, other, "k"); err != nil {
+	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "z", "content_ltks": "zeta", "q_4_vec": unit}}, other, "adjacent"); err != nil {
 		t.Fatal(err)
 	}
 	req := &types.SearchRequest{IndexNames: []string{table, other}, KbIDs: []string{"k"}, OrderBy: new(types.OrderByExpr).Asc("id"), Limit: 2, Offset: 2}
+	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "misplaced", "content_ltks": "alpha"}}, other, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Search(ctx, req); err == nil {
+		t.Fatal("accepted two tenants for one dataset")
+	}
+	req.KbIDs = []string{"k", "adjacent"}
 	query := func(exprs ...any) *types.SearchResult {
 		t.Helper()
 		req.MatchExprs = exprs
@@ -289,7 +296,7 @@ func TestSereneDBSearch(t *testing.T) {
 		t.Fatalf("page %+v", r)
 	}
 	req.Offset, req.Limit = 0, 10
-	req.IndexNames = []string{table}
+	req.IndexNames, req.KbIDs = []string{table}, []string{"k"}
 	r = query()
 	if r.Total != 4 || e.GetAggregation(r.Chunks, "tag_kwd")[0]["count"] != 4 || e.GetHighlight(r.Chunks, []string{"测试"}, "content_with_weight")["a"] != "alpha &lt;script&gt;<em>测试</em>" {
 		t.Fatal(r)

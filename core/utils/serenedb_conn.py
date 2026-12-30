@@ -675,7 +675,7 @@ class SereneDBConnection(DocStoreConnection):
         if any(t.startswith(DOC_META_PREFIX) != metadata for t in tables) or (metadata and match_expressions):
             raise ValueError("invalid metadata selection")
         scope = dict.fromkeys(tables, dataset_ids)
-        if dataset_indices is None and len(tables) > 1 and len(dataset_ids) > 1:
+        if dataset_indices is None and len(tables) > 1:
             physical = [index_names] if isinstance(index_names, str) else index_names
             dataset_indices = list(zip(physical, dataset_ids, strict=True))
         if dataset_indices is not None:

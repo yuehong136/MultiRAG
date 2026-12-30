@@ -228,7 +228,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// Retrieval preserves one index per authorized KB, including repeated
 	// owners. A multi-tenant query must not grant every KB to every table.
 	grouped := map[string][]string{}
-	if len(req.IndexNames) > 1 && len(req.KbIDs) > 1 {
+	if slices.ContainsFunc(req.IndexNames[1:], func(name string) bool { return name != req.IndexNames[0] }) {
 		owners := map[string]string{}
 		if len(req.IndexNames) != len(req.KbIDs) {
 			return nil, errors.New("serenedb: ambiguous dataset scope")
