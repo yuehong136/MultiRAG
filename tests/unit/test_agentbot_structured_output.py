@@ -10,6 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.db import CanvasCategory
+from api.db.db_models import UserCanvas
 from api.utils.agent_completion import parse_agent_completion_chunk
 from api.utils.api_utils import async_beta_token_required
 
@@ -23,7 +25,7 @@ def test_sse_multiline_data_and_metadata_are_decoded_without_losing_frames() -> 
     assert parse_agent_completion_chunk(chunk) == [{"event": "message", "data": {"content": "hello"}}, {"event": "message_end", "data": {}}]
 
 
-def _source(client: TestClient, monkeypatch: pytest.MonkeyPatch, chunks: list[Any]) -> dict[str, Any]:
+def _source(client: TestClient, monkeypatch: pytest.MonkeyPatch, chunks: list[Any], *, category: CanvasCategory = CanvasCategory.Agent, dsl: dict[str, Any] | None = None) -> dict[str, Any]:
     state: dict[str, Any] = {"closed": False}
 
     async def completion(**kwargs: Any) -> AsyncGenerator[Any, None]:
@@ -35,9 +37,23 @@ def _source(client: TestClient, monkeypatch: pytest.MonkeyPatch, chunks: list[An
             state["closed"] = True
 
     client.app.dependency_overrides[async_beta_token_required] = lambda: "tenant-unit"
-    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value="tenant-unit"))
+    canvas = UserCanvas(id="agent-1", user_id="tenant-unit", canvas_category=category, dsl=dsl or {})
+    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value=canvas))
     monkeypatch.setattr(sys.modules["api.apps.restful_apis.bot"], "agent_completion", completion)
     return state
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("category", "dsl"),
+    [(CanvasCategory.DataFlow, {}), (CanvasCategory.Agent, {"components": {"Parser:doc": {"obj": {"component_name": "Parser"}}}})],
+    ids=["dataflow", "relabeled-dataflow"],
+)
+def test_beta_rejects_ingestion_before_starting_run(client: TestClient, monkeypatch: pytest.MonkeyPatch, stream: bool, category: CanvasCategory, dsl: dict[str, Any]) -> None:
+    state = _source(client, monkeypatch, [], category=category, dsl=dsl)
+    response = client.post("/api/v1/agentbots/agent-1/completions", json={"stream": stream, "query": "question"})
+    assert response.status_code == 200 and response.json() == {"code": 102, "message": "Agent not found."}
+    assert "request" not in state
 
 
 @pytest.mark.parametrize("batch_frames", [False, True])
