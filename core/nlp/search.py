@@ -298,6 +298,8 @@ class Dealer:
         include_unavailable: bool = False,
     ) -> SearchResult:
         visibility: dict[str, Any] = {}
+        if "dataset_indices" in req and self.dataStore.db_type() == "serenedb":
+            visibility["dataset_indices"] = req["dataset_indices"]
         if include_unavailable:
             if self.dataStore.db_type() != "serenedb" or len(kb_ids) != 1 or len(req.get("doc_ids") or []) != 1:
                 raise ValueError("Management search requires one authorized document")
@@ -999,10 +1001,18 @@ class Dealer:
         if kb_ids is not None:
             if not kb_ids:
                 return ranks
-            if len(idxnms) != len(kb_ids):
+            bindings = idxnms
+            if self.dataStore.db_type() == "serenedb":
+                # index_name deduplicates physical tables. Retain each dataset's
+                # original owner before joining results across those tables.
+                owners = [tenant_id] if isinstance(tenant_id, str) else tenant_id
+                if len(owners) == 1:
+                    owners = owners * len(kb_ids)
+                bindings = [index_name_one(owner, "") for owner in owners]
+            if len(bindings) != len(kb_ids):
                 raise ValueError("Each selected dataset must have one tenant/name index binding")
             req["kb_ids"] = kb_ids
-            req["dataset_indices"] = list(zip(idxnms, kb_ids, strict=True))
+            req["dataset_indices"] = list(zip(bindings, kb_ids, strict=True))
         if not idxnms:
             logging.warning("No valid index names built: tenant_id=%s, kb_names=%s", tenant_id, kb_names)
             return ranks
@@ -1499,7 +1509,18 @@ class Dealer:
                 parents[(kb_id, doc_id, parent_id)].append(child)
 
         for (kb_id, doc_id, parent_id), children in parents.items():
-            parent = self.dataStore.get(parent_id, indices[kb_id], [kb_id])
+            if self.dataStore.db_type() == "serenedb":
+                from core.utils.serenedb_conn import SereneDBConnection
+
+                if not isinstance(self.dataStore, SereneDBConnection):
+                    raise TypeError("SereneDB parent expansion requires the bound document engine")
+                parent = None
+                for child in children:
+                    parent = self.dataStore.source_parent(indices[kb_id], kb_id, doc_id, child["chunk_id"], parent_id)
+                    if parent is not None:
+                        break
+            else:
+                parent = self.dataStore.get(parent_id, indices[kb_id], [kb_id])
             if parent is None or _chunk_scalar(parent.get("kb_id")) != kb_id or _chunk_scalar(parent.get("doc_id")) != doc_id:
                 # Children already passed SQL and retrieval availability filters.
                 # Missing or incorrectly scoped parents must not erase their recall.

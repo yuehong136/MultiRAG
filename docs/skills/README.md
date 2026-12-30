@@ -31,7 +31,7 @@ Web 使用 `VITE_SKILLS_API_PROTOCOL` 明确选择协议。消费者不能根据
    `d6f8a0b2c4e6` 及各自前置迁移。Go 在自己的数据库管理两张 Go 核心私表。
    开发测试不会自动迁移业务库或切换部署协议。
 2. 启动所选后端；Python 正常启动 FastAPI 会启动所需恢复 worker。
-   核对数据库、MinIO 和 Milvus 能力后，由 Web/CLI 创建实际空间。
+   核对数据库、MinIO 和所选检索引擎后，由 Web/CLI 创建实际空间。
 3. 核心通过 Files 创建技能/版本目录、上传正文与附件，再配置 embedding 并索引。
    资产增强接受目录或根含 SKILL.md 的 ZIP，等待 operation 成功后读回版本与活动发布。
 4. 空间删除的 HTTP202 只表示已受理：核心轮询空间至404；资产增强轮询 operation。
@@ -43,8 +43,9 @@ Web 使用 `VITE_SKILLS_API_PROTOCOL` 明确选择协议。消费者不能根据
 避免绕过索引一致性流程。Python 资产扩展的不可变目录继续禁止普通 Files 修改。
 不要直接删 SQL 行、手动置成功或绕过领域服务删除对象。非空核心/资产表禁止破坏性降级。
 
-核心保存 rerank 配置但不执行，Python 资产扩展提供真正的 rerank 能力。当前已实现的
-组合为 PostgreSQL、MinIO、Milvus；其他引擎不能宣称支持。外部模型需部署环境单独验收。
+核心保存 rerank 配置但不执行，Python 资产扩展提供真正的 rerank 能力。核心需要 PostgreSQL 和 MinIO，
+文档引擎可选 Milvus 或 SereneDB。Python 资产扩展仍使用 Milvus。切换引擎前应备份并核对
+各空间的文件和模型配置，切换后从 Files 重建索引。外部模型需部署环境单独验收。
 CLI 完整参数见 [CLI 用法](../../internal/cli/README.md#skills-core)。
 
 ## Python 只读 MCP 分发

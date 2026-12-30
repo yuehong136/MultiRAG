@@ -38,8 +38,8 @@ func AttachSkillCore(r *gin.Engine, docs serverconfig.DocEngineConfig, authentic
 		registerSkillProtocols(r, protocol, false)
 		return func() {}, nil
 	}
-	if docs.Type != serverconfig.EngineMilvus || docs.Milvus == nil {
-		return unavailable(fmt.Errorf("Go Skills core requires the verified Milvus adapter"))
+	if (docs.Type != serverconfig.EngineMilvus || docs.Milvus == nil) && (docs.Type != serverconfig.EngineSereneDB || docs.SereneDB == nil) {
+		return unavailable(fmt.Errorf("Go Skills core requires Milvus or SereneDB"))
 	}
 	if blobs == nil {
 		return unavailable(fmt.Errorf("Go Skills core requires strict MinIO storage"))
@@ -48,10 +48,20 @@ func AttachSkillCore(r *gin.Engine, docs serverconfig.DocEngineConfig, authentic
 		return unavailable(e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := docs.Milvus
-	connect, done := context.WithTimeout(ctx, 10*time.Second)
-	doc, e := engine.NewSkillMilvus(connect, &mc.ClientConfig{Address: m.Hosts, Username: m.Username, Password: m.Password, APIKey: m.Token, DBName: m.DBName})
-	done()
+	var doc engine.SkillDocEngine
+	var closeIndex func()
+	if docs.Type == serverconfig.EngineSereneDB {
+		store, err := engine.NewSkillSereneDB(*docs.SereneDB)
+		doc, e = store, err
+		closeIndex = func() { _ = store.Close() }
+	} else {
+		m := docs.Milvus
+		connect, done := context.WithTimeout(ctx, 10*time.Second)
+		store, err := engine.NewSkillMilvus(connect, &mc.ClientConfig{Address: m.Hosts, Username: m.Username, Password: m.Password, APIKey: m.Token, DBName: m.DBName})
+		done()
+		doc, e = store, err
+		closeIndex = func() { _ = store.Client.Close(context.Background()) }
+	}
 	if e != nil {
 		cancel()
 		return unavailable(e)
@@ -99,7 +109,7 @@ func AttachSkillCore(r *gin.Engine, docs serverconfig.DocEngineConfig, authentic
 	registerSkillProtocols(r, protocol, true)
 
 	go h.spaceService.RecoverDeletes(ctx, doc)
-	return func() { cancel(); _ = doc.Client.Close(context.Background()) }, nil
+	return func() { cancel(); closeIndex() }, nil
 }
 
 // coreBoundary validates ownership and serializes index/config/delete mutations

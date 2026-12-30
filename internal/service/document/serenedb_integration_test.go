@@ -3,7 +3,9 @@
 package document
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -20,6 +22,9 @@ import (
 func TestSereneDBDocumentStatus(t *testing.T) {
 	dsn := os.Getenv("SERENEDB_TEST_DSN")
 	if dsn == "" {
+		if os.Getenv("REQUIRE_SERVICES") == "1" {
+			t.Fatal("requires a dedicated SERENEDB_TEST_DSN")
+		}
 		t.Skip("requires a dedicated SERENEDB_TEST_DSN")
 	}
 	t.Setenv("SERENEDB_DSN", dsn)
@@ -127,6 +132,54 @@ func TestSereneDBDocumentStatus(t *testing.T) {
 	}
 	if err := reader.QueryRow("SELECT available_int FROM " + table + " WHERE id='chunk'").Scan(&enabledCount); err != nil || enabledCount != 1 {
 		t.Fatal(enabledCount, err)
+	}
+	// Rename and retire the source with the production deletion service.
+	// SQL counters can lag the external writes and must never skip cleanup.
+	if err := db.AutoMigrate(&entity.Task{}, &entity.File{}, &entity.File2Document{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.Knowledgebase{}).Where("id=?", "kb").Updates(map[string]any{"name": "renamed", "doc_num": 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.CreateMetadataStore(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := idx.DropMetadataStore(context.Background(), owner); err != nil {
+			t.Error(err)
+		}
+	}()
+	if _, err := idx.InsertMetadata(ctx, []map[string]any{{"id": "published", "kb_id": "kb", "meta_fields": map[string]any{"status": "current"}}, {"id": "neighbor", "kb_id": "next", "meta_fields": map[string]any{"status": "kept"}}}, owner); err != nil {
+		t.Fatal(err)
+	}
+	deleter := NewDocumentDeleteService(db, f.Redis, idx, f.Store, serverconfig.EngineSereneDB)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if n, err := deleter.DeleteDocuments(cancelled, "kb", owner, []string{"published"}, false); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatal(n, err)
+	}
+	if n, err := deleter.DeleteDocuments(ctx, "kb", "outsider", []string{"published"}, false); n != 0 || !errors.Is(err, ErrDocumentDeleteForbidden) {
+		t.Fatal(n, err)
+	}
+	if err := reader.QueryRow("SELECT count(*) FROM " + table + " WHERE kb_id='kb'").Scan(&enabledCount); err != nil || enabledCount != 3 {
+		t.Fatal(enabledCount, err)
+	}
+	if n, err := deleter.DeleteDocuments(ctx, "kb", owner, []string{"published", "published"}, false); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	var count int
+	if err := f.Read.QueryRow("SELECT doc_num FROM t_ai_knowledgebases WHERE id='kb'").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_documents WHERE id='published'").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if err := reader.QueryRow("SELECT count(*) FROM " + table + " WHERE kb_id='kb'").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	var retained string
+	if err := reader.QueryRow("SELECT id FROM multirag_doc_meta_" + owner).Scan(&retained); err != nil || retained != "neighbor" {
+		t.Fatal(retained, err)
 	}
 	if err := idx.DropChunkStore(ctx, table, "kb"); err != nil {
 		t.Fatal(err)

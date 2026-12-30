@@ -72,7 +72,7 @@ def test_serenedb_skill_core_http(management_api: dict[str, Any], monkeypatch: p
     env = management_api
     cfg = CONFIGS["minio"]
     client = Minio(cfg["host"], access_key=cfg["user"], secret_key=cfg["password"], secure=str(cfg.get("secure", False)).lower() in ("true", "1"))
-    storage = copy.copy(settings.STORAGE_IMPL)
+    storage = copy.copy(resources._create_storage())
     if hasattr(storage, "storage_impl"):
         storage.storage_impl = copy.copy(storage.storage_impl)
     adapter = getattr(storage, "storage_impl", storage)
@@ -82,6 +82,7 @@ def test_serenedb_skill_core_http(management_api: dict[str, Any], monkeypatch: p
     client.make_bucket(bucket)
     adapter.conn, adapter.bucket, adapter.prefix_path = client, bucket, "sdb-core"
     monkeypatch.setitem(resources._state, "storage", storage)
+    monkeypatch.setitem(vars(settings), "STORAGE_IMPL", storage)
     monkeypatch.setenv("DOC_ENGINE", "serenedb")
     monkeypatch.setattr(core_runtime, "_search", None)
     connector = resources._create_doc_store("serenedb")

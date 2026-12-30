@@ -4,6 +4,10 @@
 消费者只共享此处的行为合同，不共享数据库或物理索引。实现、实测和剩余限制见
 [PROGRESS](PROGRESS.md)；Python 资产增强见 [CONTRACT](CONTRACT.md)。
 
+核心检索可以使用 Milvus 或 SereneDB，调用方沿用同一组 API。SereneDB 下 Python 使用
+独立的 `skill_pycore_` 版本表，Go 使用独立的 `skgo_` 清单和版本表。两端按各自授权的
+空间和当前已发布版本查询。切换后端或检索引擎时需在目标端由授权用户重建索引。
+
 ## 协议与部署
 
 - `SKILLS_API_PROTOCOL` 选择 `/api/v1/skills` 的别名：`multirag-assets-v1`（默认）或

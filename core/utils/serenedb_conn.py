@@ -388,6 +388,19 @@ class SereneDBConnection(DocStoreConnection):
         rows = self._rows(f"SELECT * FROM {table} WHERE {where}", args)
         return rows[0] if rows else None
 
+    def source_parent(self, table: str, kb: str, doc: str, child: str, parent: str) -> dict[str, Any] | None:
+        """Expand context only while its authorized child is live."""
+        table = _table(table, metadata=False)
+        if not all((kb, doc, child, parent)) or child == parent:
+            raise ValueError("invalid parent scope")
+        rows = self._rows(
+            f"SELECT p.* FROM {table} p JOIN {table} c ON p.id=c.mom_id AND p.doc_id=c.doc_id AND p.kb_id=c.kb_id "
+            "WHERE c.kb_id=%s AND c.doc_id=%s AND c.id=%s AND p.id=%s AND COALESCE(c.available_int,1)=1 "
+            "AND c.compile_kwd IS NULL AND p.compile_kwd IS NULL AND COALESCE(c.removed_kwd,'N')<>'Y' AND COALESCE(p.removed_kwd,'N')<>'Y'",
+            (kb, doc, child, parent),
+        )
+        return rows[0] if rows else None
+
     def _write_rows(self, table: str, rows: list[dict[str, Any]]) -> list[str]:
         groups: dict[tuple[str, ...], list[tuple[Any, ...]]] = {}
         ids: set[str] = set()
@@ -653,6 +666,7 @@ class SereneDBConnection(DocStoreConnection):
         rank_feature: dict | None = None,
         *,
         include_unavailable: bool = False,
+        dataset_indices: list[tuple[str, str]] | None = None,
     ) -> SearchResult:
         tables = list(dict.fromkeys(_table(t) for t in ([index_names] if isinstance(index_names, str) else index_names)))
         if not tables or offset < 0 or limit < 0:
@@ -660,11 +674,19 @@ class SereneDBConnection(DocStoreConnection):
         metadata = tables[0].startswith(DOC_META_PREFIX)
         if any(t.startswith(DOC_META_PREFIX) != metadata for t in tables) or (metadata and match_expressions):
             raise ValueError("invalid metadata selection")
-        where, values = self._get_filters(condition, dataset_ids, metadata=metadata, include_unavailable=include_unavailable)
-        if not metadata and not include_unavailable:
-            where += " AND COALESCE(removed_kwd,'N') <> 'Y'"
-            if "compile_kwd" not in condition:
-                where += " AND compile_kwd IS NULL"
+        scope = dict.fromkeys(tables, dataset_ids)
+        if dataset_indices is None and len(tables) > 1:
+            physical = [index_names] if isinstance(index_names, str) else index_names
+            dataset_indices = list(zip(physical, dataset_ids, strict=True))
+        if dataset_indices is not None:
+            if {index for index, _ in dataset_indices} != set(tables) or [kb for _, kb in dataset_indices] != dataset_ids:
+                raise ValueError("SereneDB index authorization does not match selected datasets")
+            scope = {table: [] for table in tables}
+            owners: dict[str, str] = {}
+            for index, kb in dataset_indices:
+                if owners.setdefault(kb, index) != index:
+                    raise ValueError("Ambiguous SereneDB dataset ownership")
+                scope[index].append(kb)
         sort = []
         if match_expressions:
             sort.append("_score DESC")
@@ -677,6 +699,11 @@ class SereneDBConnection(DocStoreConnection):
         branches = []
         params = []
         for table in tables:
+            where, values = self._get_filters(condition, scope[table], metadata=metadata, include_unavailable=include_unavailable)
+            if not metadata and not include_unavailable:
+                where += " AND COALESCE(removed_kwd,'N') <> 'Y'"
+                if "compile_kwd" not in condition:
+                    where += " AND compile_kwd IS NULL"
             if not self._table_exists(table):
                 continue
             if match_expressions:

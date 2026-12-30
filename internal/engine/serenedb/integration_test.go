@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,9 @@ func liveEngine(t *testing.T) *Engine {
 	t.Helper()
 	dsn := os.Getenv("SERENEDB_TEST_DSN")
 	if dsn == "" {
+		if os.Getenv("REQUIRE_SERVICES") == "1" {
+			t.Fatal("requires a dedicated SERENEDB_TEST_DSN")
+		}
 		t.Skip("requires a dedicated SERENEDB_TEST_DSN")
 	}
 	t.Setenv("SERENEDB_DSN", dsn)
@@ -267,10 +271,17 @@ func TestSereneDBSearch(t *testing.T) {
 	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "f", "content_ltks": "alpha", "q_4_vec": unit}}, table, "other"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "z", "content_ltks": "zeta", "q_4_vec": unit}}, other, "k"); err != nil {
+	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "z", "content_ltks": "zeta", "q_4_vec": unit}}, other, "adjacent"); err != nil {
 		t.Fatal(err)
 	}
 	req := &types.SearchRequest{IndexNames: []string{table, other}, KbIDs: []string{"k"}, OrderBy: new(types.OrderByExpr).Asc("id"), Limit: 2, Offset: 2}
+	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "misplaced", "content_ltks": "alpha"}}, other, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Search(ctx, req); err == nil {
+		t.Fatal("accepted two tenants for one dataset")
+	}
+	req.KbIDs = []string{"k", "adjacent"}
 	query := func(exprs ...any) *types.SearchResult {
 		t.Helper()
 		req.MatchExprs = exprs
@@ -285,7 +296,7 @@ func TestSereneDBSearch(t *testing.T) {
 		t.Fatalf("page %+v", r)
 	}
 	req.Offset, req.Limit = 0, 10
-	req.IndexNames = []string{table}
+	req.IndexNames, req.KbIDs = []string{table}, []string{"k"}
 	r = query()
 	if r.Total != 4 || e.GetAggregation(r.Chunks, "tag_kwd")[0]["count"] != 4 || e.GetHighlight(r.Chunks, []string{"测试"}, "content_with_weight")["a"] != "alpha &lt;script&gt;<em>测试</em>" {
 		t.Fatal(r)
@@ -332,5 +343,117 @@ func TestSereneDBSearch(t *testing.T) {
 	}
 	if r := query(text, dense, fusion); r.Total != 0 {
 		t.Fatal("stale ANN", r)
+	}
+}
+
+func TestSereneDBSkillsPublication(t *testing.T) {
+	e := liveEngine(t)
+	ctx := t.Context()
+	store := e.Skills()
+	name := fmt.Sprintf("skill_tenant_%d", time.Now().UnixNano())
+	defer func() {
+		if err := store.DropTable(ctx, name); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := store.CreateDataset(ctx, "multirag_target", "skill", 4, ""); err == nil {
+		t.Fatal("accepted a document table as a skill index")
+	}
+	if err := store.CreateDataset(ctx, name, "skill", 4, ""); err != nil {
+		t.Fatal(err)
+	}
+	row := map[string]any{"skill_id": "ID", "name": "技能", "_search_text": "Orange 松鼠", "q_4_vec": []float64{1, 0, 0, 0}}
+	if err := store.IndexDocument(ctx, name, "id", row); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.IndexDocument(ctx, name, "id", row); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.IndexDocument(ctx, name, "oversized", map[string]any{"_search_text": strings.Repeat("界", 3<<20), "q_4_vec": []float64{1, 0, 0, 0}}); err == nil {
+		t.Fatal("accepted oversized content")
+	}
+	text := &types.MatchTextExpr{MatchingText: "松鼠", TopN: 10}
+	dense := &types.MatchDenseExpr{VectorColumnName: "q_4_vec", DistanceType: "cosine", EmbeddingData: []float64{1, 0, 0, 0}, TopN: 10}
+	fusion := &types.FusionExpr{Method: "weighted_sum", FusionParams: map[string]any{"weights": "0.5,0.5"}}
+	for _, exprs := range [][]any{nil, {text}, {dense}, {text, dense, fusion}} {
+		got, err := store.Search(ctx, &types.SearchRequest{IndexNames: []string{name}, MatchExprs: exprs, Limit: 10})
+		if err != nil || got.Total != 1 || got.Chunks[0]["name"] != "技能" {
+			t.Fatal(got, err)
+		}
+		if len(exprs) > 0 && got.Chunks[0]["_score"].(float64) <= 0 {
+			t.Fatal(got)
+		}
+	}
+	before, err := store.resolve(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("index verification failed")
+	nextRow := map[string]any{"skill_id": "next", "name": "v2", "_search_text": "Research", "q_3_vec": []float64{0, 0, 1}}
+	build := func(staged *SkillStore) error {
+		if err := staged.IndexDocument(ctx, name, "id", nextRow); err != nil {
+			return err
+		}
+		if _, err := staged.TableExists(ctx, name+"_other"); err == nil {
+			t.Fatal("staging escaped its skill space")
+		}
+		return nil
+	}
+	err = store.Replace(ctx, name, 3, func(staged *SkillStore) error {
+		if err := build(staged); err != nil {
+			return err
+		}
+		return failure
+	})
+	if !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	if got, err := store.resolve(ctx, name); err != nil || got != before {
+		t.Fatal(got, err)
+	}
+	if err := store.Replace(ctx, name, 3, build); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := e.tableExists(ctx, before.relation); err != nil || exists {
+		t.Fatal(exists, err)
+	}
+	if got, err := store.Search(ctx, &types.SearchRequest{IndexNames: []string{name}}); err != nil || got.Total != 1 || got.Chunks[0]["name"] != "v2" {
+		t.Fatal(got, err)
+	}
+	if err := store.DeleteDocument(ctx, name, "id"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Search(ctx, &types.SearchRequest{IndexNames: []string{name}}); err != nil || got.Total != 0 {
+		t.Fatal(got, err)
+	}
+	if err := store.DropTable(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.TableExists(ctx, name); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+}
+
+func TestSereneDBTenantDatasetAssociations(t *testing.T) {
+	e := liveEngine(t)
+	first, second := liveTable(t, e), liveTable(t, e)
+	ctx := t.Context()
+	for _, p := range [][3]string{{first, "a", "one"}, {first, "b", "two"}, {first, "c", "foreign"}, {second, "a", "misplaced"}, {second, "c", "three"}} {
+		if _, err := e.InsertChunks(ctx, []map[string]any{{"id": p[2], "q_4_vec": []float64{1, 0, 0, 0}}}, p[0], p[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := &types.SearchRequest{IndexNames: []string{first, first, second}, KbIDs: []string{"a", "b", "c"}, Limit: 10, SelectFields: []string{"id", "q_4_vec"}}
+	got, err := e.Search(ctx, req)
+	if err != nil || got.Total != 3 || strings.Join(e.GetDocIDs(got.Chunks), ",") != "one,three,two" {
+		t.Fatal(got, err)
+	}
+	req.IndexNames = []string{first, second}
+	if _, err := e.Search(ctx, req); err == nil {
+		t.Fatal("accepted ambiguous scope")
+	}
+	req.KbIDs = []string{"a", "a"}
+	if _, err := e.Search(ctx, req); err == nil {
+		t.Fatal("accepted conflicting owners")
 	}
 }

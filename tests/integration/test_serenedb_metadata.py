@@ -15,6 +15,7 @@ from api.db.services.doc_metadata_service import DocMetadataService
 from common import resources, settings
 from core.utils.serenedb_conn import SereneDBConnection
 from tests.support.dataset_management_http import management_api as management_api
+from tests.support.dataset_management_http import request_api
 
 
 def test_metadata_conflicts_and_paging() -> None:
@@ -65,6 +66,19 @@ def test_production_metadata_service_scoped_to_authorized_kbs(management_api: di
             match = {"key": "status", "op": "in", "value": ["review"]}
             assert DocMetadataService.filter_doc_ids_by_meta_pushdown(db, [kb], [match]) == [doc]
             assert set(DocMetadataService.filter_doc_ids_by_meta_pushdown(db, [kb, other], [match]) or []) == {doc, other_doc}
+            endpoint = f"/datasets/{kb}/documents/metadatas"
+            payload = {"selector": {"document_ids": [doc]}, "updates": [{"key": "author", "value": "张三"}]}
+            denied = request_api(env, "PATCH", endpoint, credential=env["keys"][1], payload=payload)
+            assert denied.status_code == 200 and denied.json()["code"] == 102
+            assert independent.execute(f"SELECT meta_fields FROM {table} WHERE id=%s", (doc,)).fetchone() == ({"status": "review"},)
+            cross = request_api(env, "PATCH", endpoint, credential=env["keys"][0], payload={**payload, "selector": {"document_ids": [doc, other_doc]}})
+            assert cross.status_code == 200 and cross.json()["code"] == 102
+            response = request_api(env, "PATCH", endpoint, credential=env["keys"][0], payload=payload)
+            assert response.status_code == 200 and response.json() == {"code": 0, "data": {"updated": 1, "matched_docs": 1}}, response.text
+            assert dict(independent.execute(f"SELECT id,meta_fields FROM {table}").fetchall()) == {doc: {"status": "review", "author": "张三"}, other_doc: {"status": "review"}}
+            response = request_api(env, "PATCH", endpoint, credential=env["keys"][0], payload={"selector": {"document_ids": [doc]}, "deletes": [{"key": "author"}]})
+            assert response.status_code == 200 and response.json()["code"] == 0
+            assert independent.execute(f"SELECT meta_fields FROM {table} WHERE id=%s", (doc,)).fetchone() == ({"status": "review"},)
             assert DocMetadataService.delete_document_metadata(db, doc, kb, tenant)
             assert independent.execute(f"SELECT id FROM {table}").fetchall() == [(other_doc,)]
     finally:

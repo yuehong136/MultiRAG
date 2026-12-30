@@ -810,6 +810,28 @@ func RetrievalByChildrenChecked(ctx context.Context, chunks []map[string]interfa
 		}
 		var parentMap map[string]interface{}
 		for _, indexName := range indexNames {
+			if reader, ok := docEngine.(interface {
+				GetSourceParent(context.Context, string, string, string, string, string) (map[string]any, error)
+			}); ok {
+				var err error
+				for _, child := range childList {
+					id, _ := child.chunk["chunk_id"].(string)
+					parentMap, err = reader.GetSourceParent(ctx, indexName, key.kbID, key.docID, id, momID)
+					if err != nil {
+						return nil, fmt.Errorf("get source parent: %w", err)
+					}
+					if parentMap != nil {
+						break
+					}
+				}
+				if parentMap == nil {
+					continue
+				}
+				if chunkScalar(parentMap["doc_id"]) != key.docID || chunkScalar(parentMap["kb_id"]) != key.kbID {
+					return nil, fmt.Errorf("parent chunk does not match document and dataset scope")
+				}
+				break
+			}
 			parent, err := docEngine.GetChunk(ctx, indexName, momID, kbIDs)
 			if err != nil {
 				return nil, fmt.Errorf("get parent chunk: %w", err)
@@ -864,6 +886,19 @@ func RetrievalByChildrenChecked(ctx context.Context, chunks []map[string]interfa
 			}
 		}
 
+		// Each component has a different scale. Do not manufacture lexical or
+		// vector scores from a combined rank when a component was not computed.
+		meanComponent := func(field string) any {
+			var total float64
+			for _, item := range childList {
+				value, ok := item.chunk[field].(float64)
+				if !ok {
+					return nil
+				}
+				total += value
+			}
+			return total / float64(len(childList))
+		}
 		// Build aggregated chunk
 		docTypeKwd := parentMap["doc_type_kwd"]
 		if v, ok := docTypeKwd.(string); ok && v == "" {
@@ -879,8 +914,8 @@ func RetrievalByChildrenChecked(ctx context.Context, chunks []map[string]interfa
 			"important_kwd":       allImportantKwd,
 			"image_id":            parentMap["img_id"],
 			"similarity":          avgSim,
-			"vector_similarity":   avgSim,
-			"term_similarity":     avgSim,
+			"vector_similarity":   meanComponent("vector_similarity"),
+			"term_similarity":     meanComponent("term_similarity"),
 			"vector":              []float64{},
 			"positions":           parentMap["position_int"],
 			"doc_type_kwd":        docTypeKwd,
