@@ -7,7 +7,6 @@ No business startup, supervisor or provider connection is launched.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import socket
 import threading
@@ -57,7 +56,8 @@ def channel_provider_http(engine: sa.Engine, evidence: Path, *, configure: Calla
     owners = {name: uuid4().hex for name in ("owner", "other")}
     tokens = {name: "channel-http-" + uuid4().hex for name in owners}
     dialogs = {name: uuid4().hex for name in owners}
-    factory_engine = create_async_engine(engine.url)
+    # Connections close where they were used, so an async test can leave this fixture too.
+    factory_engine = create_async_engine(engine.url, poolclass=sa.NullPool)
     factory = async_sessionmaker(factory_engine, expire_on_commit=False)
     cipher = AESGCMChannelSecretStore(ChannelSecretCipher(os.urandom(32)))
     master = "channel-workload-" + uuid4().hex
@@ -146,7 +146,6 @@ def channel_provider_http(engine: sa.Engine, evidence: Path, *, configure: Calla
             thread.join(timeout=10)
             assert not thread.is_alive()
         listener.close()
-        asyncio.run(factory_engine.dispose())
         from redis import Redis as SyncRedis
 
         with SyncRedis(host=host, port=port, db=config.db, username=config.username or None, password=config.password or None) as writer:
