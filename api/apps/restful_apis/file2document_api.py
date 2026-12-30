@@ -104,10 +104,10 @@ async def link_to_datasets(
             expanded_files = cast(list[File], FileService.get_by_ids(session, expanded_file_ids))
             expanded_files_by_id = {file.id: file for file in expanded_files}
             for file_id in expanded_file_ids:
-                file = expanded_files_by_id.get(file_id)
-                if not file:
+                leaf = expanded_files_by_id.get(file_id)
+                if not leaf:
                     return None, get_json_result(retmsg="File not found!", retcode=RetCode.NOT_FOUND)
-                if not check_file_team_permission(session, file, tenant_id) or is_skill_managed(session, file_id) or is_python_core(session, file_id):
+                if not check_file_team_permission(session, leaf, tenant_id) or is_skill_managed(session, file_id) or is_python_core(session, file_id):
                     return None, get_error_data_result(retmsg="no authorization")
             for knowledgebase in knowledgebases.values():
                 if not check_kb_team_permission(session, knowledgebase, tenant_id):
