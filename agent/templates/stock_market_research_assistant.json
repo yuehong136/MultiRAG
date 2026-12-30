@@ -708,7 +708,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_0"
+                            "name": "Stock lookup tools"
                         },
                         "dragging": false,
                         "id": "Tool:AngryRabbitsPlay",
@@ -1056,7 +1056,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_1"
+                            "name": "Report search tools"
                         },
                         "dragging": false,
                         "id": "Tool:FullIconsStop",
@@ -1121,7 +1121,7 @@
                                 "user_prompt": "This is the order you need to send to the agent."
                             },
                             "label": "Tool",
-                            "name": "flow.tool_2"
+                            "name": "Extraction tools"
                         },
                         "id": "Tool:ClearKiwisRoll",
                         "measured": {

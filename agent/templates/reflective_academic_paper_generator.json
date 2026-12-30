@@ -309,7 +309,7 @@
                             "user_prompt": "This is the order you need to send to the agent."
                         },
                         "label": "Tool",
-                        "name": "flow.tool_10"
+                        "name": "Knowledge search"
                     },
                     "dragging": false,
                     "id": "Tool:AllBirdsNail",

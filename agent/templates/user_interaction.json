@@ -472,7 +472,7 @@
                     "user_prompt": "This is the order you need to send to the agent."
                 },
                 "label": "Tool",
-                "name": "flow.tool_0"
+                "name": "Knowledge search"
                 },
                 "id": "Tool:NastyBatsGo",
                 "measured": {
