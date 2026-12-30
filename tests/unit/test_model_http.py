@@ -12,6 +12,7 @@ import requests
 
 from common import model_http
 from core.llm import ChatModel, EmbeddingModel, ModelMeta
+from tests.support.model_http import admit_model
 
 
 @pytest.mark.parametrize("url", ["https://localhost", "http://127.0.0.1:8000", "http://[::1]:1234", "https://198.18.0.23"])
@@ -159,6 +160,23 @@ async def test_registered_clients_distinguish_vllm_from_hosted_compatible(model_
     finally:
         embed.client.close()
     assert calls == ["/root/v1/models", "/root/v1/chat/completions", "/root/v1/embeddings"]
+
+
+def test_admitted_model_opens_one_exact_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as patch:
+        admit_model(patch.setattr, "http://127.0.0.1:23456/v1")
+        assert model_http._destination("http://127.0.0.1:23456/v1/chat/completions", False) is None
+        for url in ("http://127.0.0.1:23457/v1", "https://127.0.0.1:23456/v1", "http://localhost:23456/v1", "http://10.0.0.1:23456/v1", "http://user@127.0.0.1:23456/v1"):
+            with pytest.raises(ValueError, match="not permitted"):
+                model_http._destination(url, False)
+    with pytest.raises(ValueError, match="not permitted"):
+        model_http._destination("http://127.0.0.1:23456/v1", False)
+
+
+@pytest.mark.parametrize("url", ["http://localhost:23456/v1", "http://10.0.0.1:23456/v1", "https://127.0.0.1:23456/v1", "http://127.0.0.1/v1", "http://user@127.0.0.1:23456/v1"])
+def test_only_a_loopback_model_can_be_admitted(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    with pytest.raises(ValueError, match="exact loopback"):
+        admit_model(monkeypatch.setattr, url)
 
 
 def test_disposable_service_port_is_unavailable_to_owned_provider(owned_model_http: None) -> None:

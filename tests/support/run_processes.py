@@ -220,11 +220,13 @@ def _connect(outside: Outside) -> None:
     from common import safe_mcp_http
     from tests.compat.mcp.loopback_transport import fixture_destinations
     from tests.support.agent_turns import configured_agent
+    from tests.support.model_http import admit_model
 
     def server(key: str) -> Any:
         return SimpleNamespace(id=key, name=key, url=outside.servers[key], server_type=MCPServerType.STREAMABLE_HTTP, headers={}, variables={})
 
     configured_agent(setattr, outside.model, server)
+    admit_model(setattr, outside.model)
     with fixture_destinations([*outside.servers.values()]):
         admitted = safe_mcp_http.assert_url_is_safe
     safe_mcp_http.assert_url_is_safe = admitted

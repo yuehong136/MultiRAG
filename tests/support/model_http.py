@@ -1,13 +1,33 @@
-"""Opt-in registration of loopback HTTP servers owned by one test."""
+"""Opt-in access to loopback model servers owned by one test."""
 
 import errno
 import ipaddress
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import HTTPServer
 from threading import Lock
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+
+
+def admit_model(patch: Callable[[Any, str, Any], None], url: str) -> None:
+    """Let this process reach one model server that its test runs in a process of its own.
+
+    ``owned_model_http`` only sees servers bound in the process of the test.
+    """
+    from common import model_http
+
+    owned = urlsplit(url)
+    if owned.scheme != "http" or owned.hostname != "127.0.0.1" or not owned.port or owned.username is not None:
+        raise ValueError("A model fixture must use an exact loopback URL")
+    resolve = model_http._destination
+
+    def destination(target: str, allow_private: bool) -> tuple[str, str] | None:
+        parsed = urlsplit(target)
+        return resolve(target, allow_private or (parsed.scheme, parsed.hostname, parsed.port) == (owned.scheme, owned.hostname, owned.port))
+
+    patch(model_http, "_destination", destination)
 
 
 @pytest.fixture
