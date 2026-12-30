@@ -98,7 +98,7 @@ type ChatCompletionsRequest struct {
 	AudioOutput       *string         `json:"audio_output,omitempty"`
 	FilterCondition   string          `json:"filter_condition,omitempty"`
 	Knowledge         *string         `json:"knowledge,omitempty"`
-	Thinking          *bool           `json:"thinking,omitempty"`
+	Thinking          *string         `json:"thinking,omitempty"`
 	Internet          any             `json:"internet,omitempty"`
 	MetadataCondition map[string]any  `json:"metadata_condition,omitempty"`
 
@@ -126,6 +126,16 @@ func (r *ChatCompletionsRequest) retrievalConfig() (map[string]any, error) {
 	// The Web client sends an empty placeholder. Real filters use metadata_condition.
 	if r.FilterCondition != "" {
 		return nil, errors.New("use metadata_condition for filters")
+	}
+	if r.Thinking != nil {
+		switch *r.Thinking {
+		case "enabled":
+			config["thinking"] = true
+		case "disabled", "default":
+			config["thinking"] = false
+		default:
+			return nil, errors.New("thinking must be enabled, disabled or default")
+		}
 	}
 	if r.Quote != nil {
 		config["quote"] = *r.Quote
@@ -180,9 +190,6 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	}
 	if req.Internet != nil {
 		config["internet"] = req.Internet
-	}
-	if req.Thinking != nil {
-		config["thinking"] = *req.Thinking
 	}
 	if req.MetadataCondition != nil {
 		config["metadata_condition"] = req.MetadataCondition

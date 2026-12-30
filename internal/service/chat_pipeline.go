@@ -371,13 +371,19 @@ func (s *ChatPipelineService) modelMessages(messages []map[string]interface{}, s
 
 // buildGenConf builds generation config from dialog and request
 func (s *ChatPipelineService) buildGenConf(dialog *entity.Chat, config map[string]interface{}) map[string]interface{} {
-	genConf := make(map[string]interface{})
+	// No saved preference means off. An explicit request takes priority,
+	// including a reset to the current default.
+	genConf := map[string]any{"thinking": false}
 
 	// Start with dialog's LLM setting
 	if dialog.LLMSetting != nil {
 		for k, v := range dialog.LLMSetting {
 			genConf[k] = v
 		}
+	}
+
+	if mode, ok := genConf["thinking"].(string); ok {
+		genConf["thinking"] = mode == "enabled"
 	}
 
 	// Override with request config

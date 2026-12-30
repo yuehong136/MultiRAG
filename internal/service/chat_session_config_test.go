@@ -92,3 +92,24 @@ func TestChatSessionRejectsMalformedJSONGenerationConfig(t *testing.T) {
 		t.Fatal("malformed config reached provider")
 	}
 }
+
+func TestChatThinkingOverridesAreLocal(t *testing.T) {
+	for _, tc := range []struct {
+		saved    any
+		override map[string]any
+		want     bool
+	}{
+		{nil, nil, false}, {"enabled", nil, true}, {"disabled", nil, false}, {"default", nil, false},
+		{true, map[string]any{"thinking": false}, false}, {"enabled", map[string]any{"thinking": false}, false},
+		{false, map[string]any{"thinking": true}, true},
+	} {
+		stored := entity.JSONMap{}
+		if tc.saved != nil {
+			stored["thinking"] = tc.saved
+		}
+		got := (&ChatPipelineService{}).buildGenConf(&entity.Chat{LLMSetting: stored}, tc.override)
+		if got["thinking"] != tc.want || stored["thinking"] != tc.saved {
+			t.Errorf("stored %v and override %v produced %v, want %v", tc.saved, tc.override, got, tc.want)
+		}
+	}
+}

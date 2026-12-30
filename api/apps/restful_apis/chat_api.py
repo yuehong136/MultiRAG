@@ -212,7 +212,9 @@ class SessionCompletionRequest(GenerationParameters):
     conversation_id: str | None = None
     pass_all_history_messages: StrictBool = False
     store_history_messages: StrictBool = Field(True, description="Omit to save history. Temporary comparisons require false and a complete messages array.")
-    thinking: StrictBool | None = None
+    thinking: Literal["enabled", "disabled", "default"] = Field(
+        "default", description="Override model thinking for this turn. Omit to inherit the chat setting. An explicit default disables thinking."
+    )
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
@@ -241,6 +243,8 @@ class SessionCompletionRequest(GenerationParameters):
                 raise ValueError("`messages` must be a non-empty list.")
         if self.session_id and self.conversation_id and self.session_id != self.conversation_id:
             raise ValueError("`session_id` and `conversation_id` must identify the same session.")
+        if {"enable_think", "enable_thinking"}.intersection(self.model_extra or {}):
+            raise ValueError("Use thinking with enabled, disabled or default.")
         if "pass_all_history" in (self.model_extra or {}):
             raise ValueError("Use `pass_all_history_messages`.")
         if "store_history" in (self.model_extra or {}):
@@ -1602,7 +1606,7 @@ async def session_completion(
 
     chat_model_config = pop_generation_config(req)
     if (thinking := req.pop("thinking", None)) is not None:
-        chat_model_config["thinking"] = "enabled" if thinking else "disabled"
+        chat_model_config["thinking"] = "disabled" if thinking == "default" else thinking
 
     if session_id and not chat_id:
         return _error("`chat_id` is required when `session_id` is provided")
@@ -1677,6 +1681,11 @@ async def session_completion(
             default_model = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, dialog.tenant_id, LLMType.CHAT.value))  # TODO(async-phase4)
             dialog.llm_id = dialog.tenant_llm_id = default_model["id"]
         merge_generation_config(dialog, chat_model_config)
+        # merge_generation_config makes a request-local copy of saved settings.
+        # Keep existing native options intact when no override was supplied.
+        mode = dialog.llm_setting.get("thinking")
+        if mode is None or mode == "default" or isinstance(mode, bool):
+            dialog.llm_setting["thinking"] = "enabled" if mode is True else "disabled"
         req["session_id"] = session_id or None
         req["trace_user_id"] = tenant_id
 

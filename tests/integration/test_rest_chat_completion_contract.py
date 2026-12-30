@@ -445,7 +445,7 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
         assert selected[-1] == expected
         assert ctx.read_chat(chat["id"]) == saved
     before = ctx.snapshot()
-    for model, temperature, thinking in (("saved", 0, False), ("override", 0.6, True), ("saved", 0, False)):
+    for model, temperature, thinking in (("saved", 0, "disabled"), ("override", 0.6, "enabled"), ("saved", 0, "disabled")):
         response = ctx.request(
             "POST",
             "/chat/completions",
@@ -752,6 +752,27 @@ def test_final_completion_replaces_partial_citations_and_commits_decorated_answe
     assert reopened["data"]["messages"][-1]["content"] == final["answer"]
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_thinking_override_is_distinct_from_retrieval_and_does_not_mutate_the_chat(rest_chat_contract: RestChatContract, stream: bool) -> None:
+    ctx = rest_chat_contract
+    for settings, inherited in (({}, "disabled"), ({"thinking": "enabled"}, "enabled"), ({"thinking": "disabled"}, "disabled")):
+        chat = ctx.create_chat(llm_setting=settings, prompt_config={"system": "Compare", "parameters": [], "refine_multiturn": False})
+        saved = ctx.read_chat(chat["id"])
+        before = ctx.snapshot()
+        for mode, expected in ((None, inherited), ("enabled", "enabled"), ("disabled", "disabled"), ("default", "disabled"), (None, inherited)):
+            body: dict[str, Any] = {"chat_id": chat["id"], "messages": [{"role": "user", "content": "Question"}], "stream": stream, "store_history_messages": False, "reasoning": 0, "temperature": 0}
+            if mode is not None:
+                body["thinking"] = mode
+            response = ctx.request("POST", "/chat/completions", json=body)
+            if stream:
+                assert sse_frames(response)[-1]["data"] is True, response.text
+            else:
+                assert response.json()["code"] == 0, response.text
+            sent = ctx.provider["calls"][-1]["gen_conf"]
+            assert sent["thinking"] == expected and sent["temperature"] == 0
+            assert ctx.read_chat(chat["id"]) == saved and ctx.snapshot() == before
+
+
 @pytest.mark.parametrize("credential", ["jwt", "api_key"])
 def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_contract: RestChatContract, credential: str) -> None:
     ctx = rest_chat_contract
@@ -769,13 +790,17 @@ def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_
         "messages": messages,
         "llm_id": ctx.model_id("chat", credential=credential),
         "store_history_messages": False,
-        "thinking": False,
+        "thinking": "disabled",
         "reasoning": 0,
         "internet": False,
         "temperature": 0,
         "stream": False,
     }
     assert ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": chat["id"], "store_history_messages": False, "question": "no messages"}).status_code == 422
+    for invalid in (False, True, None, "", "enable", "default ", 0, {"type": "enabled"}):
+        denied = ctx.request("POST", "/chat/completions", credential=credential, json={**request, "thinking": invalid})
+        assert denied.status_code == 422, denied.text
+        assert ctx.provider["calls"] == [] and ctx.snapshot() == before
     for update in (
         {"session_id": original["id"]},
         {"conversation_id": original["id"]},
