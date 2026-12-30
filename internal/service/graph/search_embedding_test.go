@@ -16,6 +16,7 @@ import (
 
 	"multirag/internal/entity/models"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/modelhttp"
 	"multirag/tests/support"
 
 	"multirag/internal/common"
@@ -50,6 +51,7 @@ func kgRecordEmbeddingInput(t *testing.T, journal *testsupport.CaseJournal, endp
 }
 
 func TestKGEmbeddingRealOpenAIHTTPBinding(t *testing.T) {
+	t.Cleanup(modelhttp.RouteFixtures())
 	journal := testsupport.NewCase(t)
 	var calls atomic.Int64
 	fixture := support.RegisteredHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +102,7 @@ func TestKGEmbeddingRealOpenAIHTTPBinding(t *testing.T) {
 }
 
 func TestKGEmbeddingInFlightCancellationDrainsHTTP(t *testing.T) {
+	t.Cleanup(modelhttp.RouteFixtures())
 	journal := testsupport.NewCase(t)
 	entered, handlerDone, callDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var requests atomic.Int64

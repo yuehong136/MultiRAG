@@ -21,9 +21,11 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"multirag/internal/entity"
+	"multirag/internal/testsupport/modelhttp"
 )
 
 func TestLegacyEmbeddingScratchPostgres(t *testing.T) {
+	t.Cleanup(modelhttp.RouteFixtures())
 	dsn := os.Getenv("MULTIRAG_SKILL_EMBEDDING_DSN")
 	if dsn == "" {
 		if os.Getenv("REQUIRE_SERVICES") == "1" {

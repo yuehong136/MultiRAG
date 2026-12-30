@@ -15,6 +15,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity/models"
+	"multirag/internal/testsupport/modelhttp"
 	"multirag/tests/support"
 
 	"multirag/internal/common"
@@ -175,6 +176,7 @@ func TestPipelineFailureCancelsAndDrainsEveryBranch(t *testing.T) {
 }
 
 func TestPipelineRewriteUsesRealBoundOpenAIHTTP(t *testing.T) {
+	t.Cleanup(modelhttp.RouteFixtures())
 	fixture := support.RegisteredHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
 			t.Error(r.Method, r.URL.Path)
