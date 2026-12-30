@@ -28,6 +28,7 @@ from tests.support.database import scratch_database
 from tests.support.document_image_http import image_http_api as image_http_api
 from tests.support.document_image_read_service import _json, _snapshot
 from tests.support.document_image_read_service import image_resources as image_resources
+from tests.support.reflection import physical_database
 
 _EVIDENCE_LOCK = threading.RLock()
 
@@ -299,18 +300,7 @@ def full_readback(env: dict[str, Any]) -> dict[str, Any]:
     reader = sa.create_engine(env["engine"].url, poolclass=NullPool)
     try:
         with reader.connect() as db:
-            inspector = sa.inspect(db)
-            tables = db.execute(sa.text("SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename")).all()
-            result["physical_sql"] = {}
-            for schema, table in tables:
-                quoted = db.dialect.identifier_preparer.quote_schema(schema) + "." + db.dialect.identifier_preparer.quote(table)
-                result["physical_sql"][quoted] = {
-                    "columns": [{**column, "type": str(column["type"])} for column in inspector.get_columns(table, schema=schema)],
-                    "primary_key": inspector.get_pk_constraint(table, schema=schema),
-                    "foreign_keys": inspector.get_foreign_keys(table, schema=schema),
-                    "indexes": inspector.get_indexes(table, schema=schema),
-                    "rows": [dict(row) for row in db.execute(sa.text(f"SELECT t.*, xmin::text AS _xmin FROM {quoted} t ORDER BY to_jsonb(t)::text")).mappings()],
-                }
+            result["physical_sql"] = physical_database(db)
     finally:
         reader.dispose()
     cfg = CONFIGS["milvus"]

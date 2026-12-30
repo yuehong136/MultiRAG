@@ -74,7 +74,6 @@ class Workshop:
         row = {**self.env["rows"]["dataset"][1], "content_with_weight": text}
         collection = self.env["collections"]["dataset"]
         assert settings.docStoreConn.insert([row], collection, self.kb) == []
-        self.env["reader"].flush(collection, timeout=60)
 
     def call(self, path: str, body: Json | None = None, expect: int = 200, *, token: str | None = None) -> Json:
         url = self.env["base"] + "/api/v1" + path

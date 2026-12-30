@@ -33,6 +33,7 @@ from tests.support.database import scratch_database
 from tests.support.document_image_read_service import _image, _json, _raw_object
 from tests.support.document_image_read_service import image_resources as image_resources
 from tests.support.event_loop import UVICORN_LOOP
+from tests.support.reflection import physical_database
 from tests.support.uvicorn_runtime import run_server
 
 
@@ -311,19 +312,7 @@ def _retirement_snapshot(env: dict[str, Any]) -> dict[str, Any]:
     from common.config_utils import CONFIGS
 
     with env["engine"].connect() as db:
-        tables = db.execute(sa.text("SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename")).all()
-        physical = {}
-        inspector = sa.inspect(db)
-        for schema, table in tables:
-            quoted = db.dialect.identifier_preparer.quote_schema(schema) + "." + db.dialect.identifier_preparer.quote(table)
-            rows = db.execute(sa.text(f"SELECT t.*, xmin::text AS _xmin FROM {quoted} t ORDER BY to_jsonb(t)::text")).mappings()
-            physical[quoted] = {
-                "columns": [{**column, "type": str(column["type"])} for column in inspector.get_columns(table, schema=schema)],
-                "primary_key": inspector.get_pk_constraint(table, schema=schema),
-                "foreign_keys": inspector.get_foreign_keys(table, schema=schema),
-                "indexes": inspector.get_indexes(table, schema=schema),
-                "rows": [dict(row) for row in rows],
-            }
+        physical = physical_database(db)
     cfg = CONFIGS["milvus"]
     index = MilvusClient(uri=cfg["hosts"], user=cfg.get("username", ""), password=cfg.get("password", ""), db_name=cfg.get("db_name") or "default")
     try:
