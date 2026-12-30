@@ -15,7 +15,7 @@ import (
 func TestFileMappingTransactionContext(t *testing.T) {
 	s := scratch.New(t)
 	ctx := t.Context()
-	if err := s.DB.AutoMigrate(&entity.File2Document{}, &entity.File{}, &entity.Document{}, &entity.Knowledgebase{}); err != nil {
+	if err := s.DB.AutoMigrate(&entity.File2Document{}, &entity.File{}, &entity.Document{}, &entity.Knowledgebase{}, &entity.UserTenant{}, &entity.Tenant{}); err != nil {
 		t.Fatal(err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
@@ -33,7 +33,12 @@ func TestFileMappingTransactionContext(t *testing.T) {
 	}
 	rollback := errors.New("intentional rollback")
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
-		for _, parent := range []any{file, doc, &entity.Knowledgebase{ID: doc.KbID, TenantID: "owner", CreatedBy: "owner", Name: "Visible"}} {
+		active := "1"
+		for _, parent := range []any{
+			file, doc, &entity.Knowledgebase{ID: doc.KbID, TenantID: "owner", CreatedBy: "owner", Name: "Visible", Status: &active},
+			&entity.Tenant{ID: "owner", Status: &active},
+			&entity.UserTenant{ID: "grant", TenantID: "owner", UserID: "owner", Role: "owner", Status: &active},
+		} {
 			if err := tx.Create(parent).Error; err != nil {
 				return err
 			}
@@ -41,8 +46,17 @@ func TestFileMappingTransactionContext(t *testing.T) {
 		if err := links.CreateInTransaction(ctx, tx, mapping); err != nil {
 			return err
 		}
-		if rows, err := links.GetKBInfoByFileID(ctx, tx, file.ID); err != nil || len(rows) != 1 || rows[0]["document_id"] != doc.ID || rows[0]["kb_id"] != doc.KbID {
+		if rows, err := links.GetKBInfoByFileID(ctx, tx, file.ID, "owner"); err != nil || len(rows) != 1 || rows[0]["kb_name"] != "Visible" || rows[0]["document_id"] != doc.ID || rows[0]["kb_id"] != doc.KbID {
 			t.Fatalf("link details: %v %v", rows, err)
+		}
+		if _, err := links.GetKBInfoByFileID(canceled, tx, file.ID, "owner"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled read masquerading as empty: %v", err)
+		}
+		if err := tx.Model(&entity.UserTenant{}).Where("id = ?", "grant").Update("status", "0").Error; err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := links.GetKBInfoByFileID(ctx, tx, file.ID, "owner"); err != nil || rows == nil || len(rows) != 0 {
+			t.Fatalf("revoked name visible or array missing: %v %v", rows, err)
 		}
 		if err := links.DeleteByFileID(canceled, tx, file.ID); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled removal: %v", err)

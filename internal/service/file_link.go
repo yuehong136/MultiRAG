@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	ErrLinkArgument    = errors.New("provide file_ids, kb_ids and mode replace or add")
+	ErrLinkArgument    = errors.New("provide file_ids and kb_ids with disjoint removals in replace mode")
 	ErrLinkUnavailable = errors.New("source file or dataset is unavailable or unauthorized")
 	ErrLinkChanged     = errors.New("source file or references changed; retry conversion")
 )
@@ -18,6 +18,8 @@ var (
 type LinkToDatasetsRequest struct {
 	FileIDs []string `json:"file_ids"`
 	KBIDs   []string `json:"kb_ids"`
+	// nil selects full replacement. A non-nil empty list explicitly keeps other links.
+	RemoveKBIDs []string `json:"remove_kb_ids,omitzero"`
 }
 
 func AuthorizeLinkTenant(tx *gorm.DB, actor, tenant string) error {

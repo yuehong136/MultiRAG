@@ -33,15 +33,17 @@ func NewFile2DocumentDAO() *File2DocumentDAO {
 }
 
 // GetKBInfoByFileID gets knowledge base info by file ID
-func (dao *File2DocumentDAO) GetKBInfoByFileID(ctx context.Context, db *gorm.DB, fileID string) ([]map[string]interface{}, error) {
-	var results []map[string]interface{}
+func (dao *File2DocumentDAO) GetKBInfoByFileID(ctx context.Context, db *gorm.DB, fileID, actorID string) ([]map[string]interface{}, error) {
+	results := []map[string]interface{}{}
 
 	rows, err := db.WithContext(ctx).Model(&entity.File{}).
 		Select("t_ai_knowledgebases.id, t_ai_knowledgebases.name, t_ai_file2documents.document_id").
 		Joins("JOIN t_ai_file2documents ON t_ai_file2documents.file_id = ?", fileID).
 		Joins("JOIN t_ai_documents ON t_ai_documents.id = t_ai_file2documents.document_id").
 		Joins("JOIN t_ai_knowledgebases ON t_ai_knowledgebases.id = t_ai_documents.kb_id").
-		Where("t_ai_files.id = ?", fileID).
+		Where("t_ai_files.id = ? AND t_ai_files.tenant_id = ?", fileID, actorID).
+		Where("t_ai_knowledgebases.id IN (?)", readableKnowledgebases(ctx, db, actorID).Select("id")).
+		Order("t_ai_knowledgebases.id, t_ai_file2documents.document_id").
 		Rows()
 	if err != nil {
 		return nil, err
