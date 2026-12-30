@@ -14,6 +14,7 @@ from api.db import CanvasCategory
 from api.db.db_models import API4Conversation, PipelineOperationLog, Task, UserCanvas
 from common import settings
 from common.constants import SVR_CONSUMER_GROUP_NAME
+from core.flow.parser.parser import Parser
 from core.svr import task_executor
 from core.utils.redis_conn import REDIS_CONN
 from core.utils.task_runtime import read_binding
@@ -77,6 +78,19 @@ def test_dataflow_response_and_terminal(pipeline_api: dict[str, Any], monkeypatc
         rejected_task = reader.scalars(sa.select(Task).where(Task.doc_id == "dataflow_x")).one()
         assert rejected_task.progress == -1 and read_binding(rejected_task.id)[1]["state"] == "finished"
     assert not redis.exists(env["queue"])
+    # Exercise a vector-bearing final component without requiring a live encoder.
+    invoke = Parser._invoke
+    rows: list[dict[str, Any]] = []
+
+    async def parse_with_vectors(parser: Parser, **kwargs: Any) -> None:
+        await invoke(parser, **kwargs)
+        if parser.error():
+            return
+        row = parser.output("json")[0]
+        row.update(q_4_vec=[0.1, 0.2, 0.3, 0.4], metadata=[{"vector": [1.5], "feature": "label", "person": {"type": "person_data", "value": "private-input"}}])
+        rows.append(row)
+
+    monkeypatch.setattr(Parser, "_invoke", parse_with_vectors)
     for case in ["success", "cancel", "failure"]:
         accepted = submit([] if case == "failure" else [{**file, "name": "wrong.pdf", "created_by": env["owners"][1]}])
         task_id = accepted["data"]["message_id"]
@@ -104,6 +118,10 @@ def test_dataflow_response_and_terminal(pipeline_api: dict[str, Any], monkeypatc
             assert [item["component_id"] for item in trace] == ["File", "Parser:initial", "END"]
             output = json.loads(end["message"])
             assert output["json"][0]["text"] == payload.decode()
+            assert rows[0]["q_4_vec"] == [0.1, 0.2, 0.3, 0.4] and rows[0]["metadata"][0]["vector"] == [1.5]
+            assert "private-input" not in json.dumps(end) and "q_4_vec" not in json.dumps(end)
+            metadata = output["json"][0]["metadata"][0]
+            assert "vector" not in metadata and metadata["feature"] == "label"
             assert end["dsl"]["components"]["Parser:initial"]["obj"]["params"]["outputs"]["json"]["value"] == output["json"]
             assert client.post(f"{base}/tasks/{task_id}/cancel", timeout=30).json()["retcode"] == 0
             assert not redis.exists(task_id + "-cancel")

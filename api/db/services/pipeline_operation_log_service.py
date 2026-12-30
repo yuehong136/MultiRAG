@@ -16,7 +16,6 @@
 import json
 import logging
 import os
-import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -34,6 +33,7 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from common.constants import STRUCTURE_TASKS, VALID_PIPELINE_TASK_TYPES, PipelineTaskType, TaskStatus
 from common.misc_utils import get_uuid
+from common.pipeline_output import remove_embedding_vectors
 from common.time_utils import current_timestamp, datetime_format
 
 _DATASET_TASKS = {
@@ -47,22 +47,6 @@ _DATASET_TASKS = {
 
 # Older Go workers wrote a textual value instead of the wire status.
 _DONE_STATUSES = ("done", "DONE", TaskStatus.DONE.value)
-
-
-_EMBEDDING_VECTOR_FIELD = re.compile(r"q_\d+_vec")
-
-
-def _remove_embedding_vectors(value: Any) -> None:
-    """Discard index fields in a detached definition, including nested custom parameters."""
-    if isinstance(value, dict):
-        for key in list(value):
-            if _EMBEDDING_VECTOR_FIELD.fullmatch(str(key)):
-                del value[key]
-            else:
-                _remove_embedding_vectors(value[key])
-    elif isinstance(value, list):
-        for item in value:
-            _remove_embedding_vectors(item)
 
 
 class PipelineOperationLogService(CommonService):
@@ -111,7 +95,7 @@ class PipelineOperationLogService(CommonService):
             for node in nodes:
                 data = clean(clean(node).get("data"))
                 clean(data.get("form"))
-        _remove_embedding_vectors(definition)
+        remove_embedding_vectors(definition)
         return definition
 
     @classmethod

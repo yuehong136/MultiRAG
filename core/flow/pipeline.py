@@ -27,6 +27,7 @@ from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
 from api.utils.document_pipeline_validation import global_parser_keys, pipeline_with_parameters
 from common.metadata_utils import build_metadata_config
+from common.pipeline_output import remove_embedding_vectors
 from core.flow.checkpoint import FlowCheckpoint
 from core.flow.parser.utils import is_tcadp_method
 from core.utils.redis_conn import REDIS_CONN
@@ -217,7 +218,9 @@ class Pipeline(Graph):
             trace = obj[-1]["trace"]
             trace.append({"progress": progress, "phase": phase, "message": message, "datetime": now, "timestamp": timestamp, "elapsed_time": timestamp - trace[-1]["timestamp"] if trace else 0})
             if component_name == "END" and self._debug:
-                trace[-1]["dsl"] = json.loads(str(self))
+                snapshot = json.loads(str(self))
+                remove_embedding_vectors(snapshot, preview=True)
+                trace[-1]["dsl"] = snapshot
             if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
                 raise ConnectionError("Dataflow preview could not be stored.")
         if has_canceled(self.task_id):
@@ -324,7 +327,12 @@ class Pipeline(Graph):
         message = ""
         if self._debug:
             # Resolve cancellation and commit the task before advertising success.
-            message = self.error or json.dumps(self.redact_sensitive_data(output), ensure_ascii=False)
+            if self.error:
+                message = self.error
+            else:
+                preview = self.redact_sensitive_data(output)
+                remove_embedding_vectors(preview, preview=True)
+                message = json.dumps(preview, ensure_ascii=False)
             await asyncio.to_thread(require_runtime_finish, self.task_id)
             if not self.error:
                 with db_connection() as db:
