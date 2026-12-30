@@ -46,6 +46,10 @@ def test_public_catalog_exposes_pro_models_with_exact_capabilities(client: TestC
     window = "max_tokens" if discovery else "context_length"
     assert embedding[0][window] == 8192
     assert "max_output" not in embedding[0]
+    qwen = [model for model in payload["data"]["items"] if model["model_name"].casefold() == "qwen/qwen3.5-4b"]
+    assert len(qwen) == 1 and qwen[0]["model_name"] == "Qwen/Qwen3.5-4B"
+    assert qwen[0]["model_types"] == ["image2text", "chat"] and qwen[0]["is_tools"] is True
+    assert qwen[0][window] == 262144 and qwen[0]["max_output"] == 32768
     if not discovery:
         assert all(not {"max_tokens", "max_completion_tokens", "content_length"}.intersection(row) for row in payload["data"]["items"])
     for index, name in enumerate(NAMES):

@@ -64,6 +64,20 @@ func TestSiliconFlowProviderConfigLoadsLatestProModels(t *testing.T) {
 		model.MaxDimension == nil || *model.MaxDimension != 1024 || !reflect.DeepEqual(model.Dimensions, []int{}) {
 		t.Fatalf("unexpected bge-m3 definition: %+v", model)
 	}
+	const qwen = "Qwen/Qwen3.5-4B"
+	var ids []string
+	for _, entry := range provider.Models {
+		if strings.EqualFold(entry.Name, qwen) {
+			ids = append(ids, entry.Name)
+		}
+	}
+	if len(ids) != 1 || ids[0] != qwen {
+		t.Fatalf("expected one callable %s ID, got %v", qwen, ids)
+	}
+	model, err = pm.GetModelByName("SILICONFLOW", qwen)
+	if err != nil || !reflect.DeepEqual(model.ModelTypes, []string{"chat", "vision"}) || model.Tools == nil || !model.Tools.Support {
+		t.Fatalf("unexpected Qwen capabilities: %+v, %v", model, err)
+	}
 }
 
 func TestProviderRankSortIsStableAndDoesNotReorderRegistry(t *testing.T) {
@@ -106,6 +120,7 @@ func TestCatalogLimitsDoNotLeakAcrossProvidersOrRequests(t *testing.T) {
 		{"PPIO", "deepseek/deepseek-v4-pro", 1048576, 393216},
 		{"SiliconFlow", "Pro/deepseek-ai/DeepSeek-V4-Pro", 1048576, 393216},
 		{"SiliconFlow", "Pro/zai-org/GLM-5.1", 200000, 128000},
+		{"SiliconFlow", "Qwen/Qwen3.5-4B", 262144, 32768},
 	} {
 		metadata, err := pm.GetModelByName(tc.provider, tc.name)
 		if err != nil {

@@ -2967,13 +2967,14 @@
                 },
                 {
                     "llm_name": "Qwen/Qwen3.5-4B",
-                    "tags": "LLM,CHAT,256k",
-                    "max_tokens": 256000,
+                    "tags": "LLM,IMAGE2TEXT,CHAT,262k",
+                    "max_tokens": 262144,
                     "is_tools": true,
                     "mdl_type": [
                         "image2text",
                         "chat"
-                    ]
+                    ],
+                    "max_completion_tokens": 32768
                 },
                 {
                     "llm_name": "BAAI/bge-reranker-v2-m3",
@@ -3381,14 +3382,6 @@
                     "llm_name": "Qwen/Qwen3-8B",
                     "tags": "LLM,CHAT",
                     "max_tokens": 131072,
-                    "mdl_type": "chat",
-                    "is_tools": true,
-                    "max_completion_tokens": 32768
-                },
-                {
-                    "llm_name": "Qwen/Qwen3.5-4B",
-                    "tags": "LLM,CHAT",
-                    "max_tokens": 262144,
                     "mdl_type": "chat",
                     "is_tools": true,
                     "max_completion_tokens": 32768
