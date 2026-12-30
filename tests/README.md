@@ -132,18 +132,25 @@ Go 的标签会增加可见文件，各层都包含同包的无标签用例。�
 本地验证范围与证据复用以 [AGENTS.md](../AGENTS.md#验证) 为准。CI 入口为
 [ci.yml](../.github/workflows/ci.yml)：PR 使用 GitHub 提供的 merge commit，merge queue
 响应 `merge_group`，main push 与手动 dispatch 也验证各自实际 checkout SHA。
-PR 后续更新取消尚未结束的旧运行；已有同一提交的适用通过证据不要求本地重复全量。
+PR 后续更新取消尚未结束的旧运行；`main` 上正在执行的运行不取消，期间的多次推送只保留最新一次排队，
+中间的提交没有自己的运行。已有同一提交的适用通过证据不要求本地重复全量。
 手动 dispatch 表示明确重验，仍执行完整运行时检查。
 
 - `changes` 仅对明确的纯文档路径省去运行时；未知基线、空差异、workflow/工具链/锁文件及测试语料变化均保守执行。lint/security 始终运行。
-- 运行时 PR 的 Go 格式检查比较基线与实际 checkout，仅在有变更的 Go 文件时准备 Go。同一锁定的 Python setup 为 typecheck、unit 和后端分片各准备本 runner 的环境。Python 测试和 Go 原生任务在收集前运行 [离线词表准备](../docs/development.md#离线词表)，完整执行词元计数和原生并发测试，unit 与 core 另装创作台用例真实调用的 ffmpeg。core、Go、Infinity、Elasticsearch、smoke 和 consumer 在范围、lint 与两版 unit 成功后并行启动。
-- core 按各文件在 CI 的用时切成四片，每片独立 runner 和服务，在片内串行运行。用时记录在
-  [core_durations.json](support/core_durations.json)：从最慢的文件排起，依次放进当前最轻的分片；没有记录的新增文件按平均用时计，
-  最后放入，不改变已有文件的分片。全绿运行会在 `ci-required` 的日志里用一行 JSON 打印各文件的实测用时；
-  各片用时差距变大时，用 `python -m json.tool` 把这一行格式化后写回该文件。汇总检查核对同 SHA、四片完整且不重复、runner/JUnit 成功及零意外 skip（保留既有 xfail 语义）。Infinity 与 Elasticsearch 通过既有集成入口独立启动所需服务、探测实际协议后再收集测试，并各自上传证据。
+- 运行时 PR 的 Go 格式检查比较基线与实际 checkout，仅在有变更的 Go 文件时准备 Go。同一锁定的 Python setup 为 typecheck、unit 和后端分片各准备本 runner 的环境。Python 测试和 Go 原生任务在收集前运行 [离线词表准备](../docs/development.md#离线词表)，完整执行词元计数和原生并发测试，unit 与 core 另装创作台用例真实调用的 ffmpeg。编译 Go 命令行的 core 用例登记在 `integration_suites.py` 的 `GO_TOOLCHAIN_TESTS`，只有含这些用例的分片准备 Go 和原生库。unit、core、Go、Infinity、Elasticsearch、smoke 和 consumer 在范围与 lint 成功后同时启动，互不等待。
+- CI 的 Python 环境由 [ci_python_env.py](../scripts/ci_python_env.py) 安装：包和哈希仍以 `uv.lock` 为准，下载地址换成 PyPI，
+  torch 换成同版本的 CPU 构建并跳过只供 GPU 使用的库。升级 torch 时同步更新
+  [torch-cpu.txt](../.github/requirements/torch-cpu.txt) 的地址和哈希，版本不一致时安装会直接报错。缓存只保存需要从源码编译的包，由 `main` 写入。
+- core 切成八片，consumer 切成两片，每片独立 runner 和服务，在片内串行运行；unit 在两个 Python 版本上各切三片。
+  片数写在 `scripts/ci_checks.py` 的 `SHARDS`，单测核对它与工作流一致。分片依据是各文件的用时，记录在
+  [core](support/core_durations.json)、[consumer](support/consumer_durations.json) 和 [unit](support/unit_durations.json) 三个文件：从最慢的文件排起，依次放进当前最轻的分片；没有记录的新增文件按平均用时计，
+  最后放入，不改变已有文件的分片。全绿运行会打印各文件的实测用时，每组一行 JSON：core 和 consumer 在 `ci-required` 的日志里，unit 在 `unit-coverage` 的日志里；
+  各片用时差距变大时，用 `python -m json.tool` 把对应的一行格式化后写回。单个文件明显超过其他文件时按主题拆开，否则加分片也不会变快。
+  汇总检查核对同 SHA、各片完整且不重复、runner/JUnit 成功及零意外 skip（保留既有 xfail 语义）。Infinity 与 Elasticsearch 通过既有集成入口独立启动所需服务、探测实际协议后再收集测试，并各自上传证据。
+- unit 各片只收集覆盖率，`unit-coverage` 合并 3.12 的三片后按 `pyproject.toml` 的下限判定。单测允许按平台跳过，core 和 consumer 不允许意外跳过。
 - `ci-required` 为唯一汇总入口，拒绝任何适用 job 的失败、取消或跳过；文档 job 的合法跳过由范围判定约束。**仓库保护规则应要求 `ci-required`，启用 merge queue 时也要求此检查。** 远程保护规则属于仓库设置，不会随本地工作流提交自动启用。
 - consumer 使用 [consumer-web.json](../.github/consumer-web.json) 的仓库与完整 SHA，安装真实 npm 依赖并执行现有 Web helper/浏览器合同。调整消费者版本需明确更新该文件，不跟随移动的 master；必须先发布所固定的 Web commit。若固定提交尚未推送，发布依赖后此 job 才能远程 checkout；不能用 skip 或旧客户端代替。
-- Go job 显式准备与 `go.mod` 同系列的 Go patch、CMake 4、编译器、PCRE2/SIMDe、真实 native 静态库，以及固定提交的 `infiniflow/resource` 字典。准备独立 MinIO 后，再跑 build/vet、四个独立 cmd 和默认 race 套件。需要真实外部服务的 Go opt-in 由 `scripts/ci_checks.py` 明确列出；JSON 审计拒绝其他 skip、失败、空报告或未完成的包，不将这些 opt-in skip 称为已验收。
+- Go job 显式准备与 `go.mod` 同系列的 Go patch、CMake 4、编译器、PCRE2/SIMDe、真实 native 静态库，以及固定提交的 `infiniflow/resource` 字典。原生 PDF、DOCX 对照和 build/vet 在 `go-build`，与 `go` 同时运行；`go` 准备独立 MinIO 后跑独立 cmd 和默认 race 套件，两者各用自己的编译缓存。需要真实外部服务的 Go opt-in 由 `scripts/ci_checks.py` 明确列出；JSON 审计拒绝其他 skip、失败、空报告或未完成的包，不将这些 opt-in skip 称为已验收。
 - Go job 的 legacy Skill embedding SQL 回归使用 job 独占的 PostgreSQL 服务，动态发布端口并以 tmpfs 保存数据；DSN 只供该步，服务随 job 清理。该测试实际运行，不通过增加 skip 例外绕过；其他显式 live opt-in 仍按各自私有配置运行。
 - Go CI 在私有 PostgreSQL 上运行连接器游标、即时调度、知识库重名和租户模型迁移测试。
   内置模型绑定与聊天音频分别使用专用数据库，音频请求发送到测试进程内的 HTTP 服务。
@@ -227,7 +234,7 @@ connector controls、prune worker、TTS cache、Manual filter 与 REST chat 用�
 | `handler.TestAfter410GoHTTPCLIAndSQL` | PostgreSQL scratch（数据库必须为 `multirag_after410_a_20261024`）、私有 `MULTIRAG_AFTER410_CONFIG` 与同源码构建的 `MULTIRAG_AFTER410_CLI`，另需独占 Infinity 0.7.0 的 `MULTIRAG_AFTER410_INFINITY_URI`（仅用自有 `multirag_after410_a` 数据库）；真实 CLI、注册 JWT 路由与 SQL，外部模型供应商由用例控制。 |
 
 `test_agent_file_authorization.py` 与 `test_legacy_document_counters.py` 明确登记在
-`SERIAL_STORAGE_TESTS`，由 core 四分片完整分配；准备 PostgreSQL、Redis、MinIO 和 Milvus，
+`SERIAL_STORAGE_TESTS`，由 core 各分片完整分配；准备 PostgreSQL、Redis、MinIO 和 Milvus，
 使用 scratch SQL、独占对象桶和队列。前者覆盖真实鉴权及附件运行，后者覆盖原子计数和实际
 Graph/RAPTOR worker 分支；涉及进程级运行时接缝，不加入并行白名单，也不归入仅数据库套件。
 
@@ -296,6 +303,15 @@ ID 合同仅需要 ES，用独立索引验证 keyword 映射、缺失字段排�
 Testcontainers 启动，镜像从 Compose 读取；本机 Docker 的端点记为 `127.0.0.1`，避免
 `localhost` 先解析到未被转发的 `::1`。Milvus 必须预先提供，当前不自动创建整套
 Milvus 依赖。`INTEGRATION_NO_TESTCONTAINERS=1` 禁用自动启动。
+
+准备数据按下面的约定走，新增用例不要绕开：
+
+- 需要模型表的临时库用 [database.py](support/database.py) 的 `scratch_database()` 或 `create_model_database()`。每个 pytest 进程只建一次表，
+  其余临时库从这份模板复制，会话结束时删除模板。迁移用例继续用 `bootstrap=False` 从空库开始。
+- 核对整库结构和内容用 [reflection.py](support/reflection.py) 的 `physical_database()`，每个 schema 一次读完，不逐表反射。
+- 写入 Milvus 后不要为了读到数据而调用 `flush`：集合按 Strong 一致性读取，写入后立即可见，而同一集合每 10 秒只允许落盘一次。
+  只有检查落盘后的数据、统计行数或已建索引的用例才调用。
+- 建索引仍等到完成才返回，只是集成测试会立即查询索引状态，不用客户端每个索引先睡 0.5 秒的做法，见 [milvus_polling.py](support/milvus_polling.py)。
 
 临时端点通过进程内配置和 0600 外部覆盖文件同步给应用及子进程，不修改共享配置。
 测试使用随机 scratch 库、桶、集合和 key。注册清理后再创建资源；初始化失败也执行清理。

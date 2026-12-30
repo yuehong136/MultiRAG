@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 import yaml
 
-from scripts.ci_checks import CORE_DURATIONS, CORE_SHARDS, ROOT, RUNTIME_JOBS, audit_core, audit_go, changed_scope, core_durations, core_partition, required_gate, requires_runtime
-from tests.support.integration_suites import PARALLEL_TESTS, required_services, suite_paths
+from scripts.ci_checks import ROOT, RUNTIME_JOBS, SHARDS, audit, audit_go, changed_scope, durations, lane_paths, main, partition, recorded_seconds, required_gate, requires_runtime, run_shard
+from tests.support.integration_suites import GO_TOOLCHAIN_TESTS, PARALLEL_TESTS, required_services, suite_paths
 
 
 @pytest.mark.parametrize("paths", [["AGENTS.md"], ["docs/development.md", "tests/README.md"]])
@@ -26,29 +26,92 @@ def test_executable_contracts_and_fixtures_keep_full_ci(path: str) -> None:
     assert requires_runtime([])
 
 
-def test_new_core_files_are_never_omitted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    paths = [*suite_paths("core"), tmp_path / "test_new_contract.py"]
-    monkeypatch.setattr("tests.support.integration_suites.suite_paths", lambda suite: paths)
-    assert Counter(path for i in range(CORE_SHARDS) for path in core_partition(i)) == Counter(paths)
+def measured_shards(lane: str) -> list[list[Path]]:
+    measured = recorded_seconds(lane)
+    return [[path for path in partition(lane, index) if path.name in measured] for index in range(SHARDS[lane])]
+
+
+@pytest.mark.parametrize("lane", sorted(SHARDS))
+def test_new_files_are_never_omitted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lane: str) -> None:
+    paths = [*lane_paths(lane), tmp_path / "test_new_contract.py"]
+    monkeypatch.setattr("scripts.ci_checks.lane_paths", lambda lane: paths)
+    assert Counter(path for i in range(SHARDS[lane]) for path in partition(lane, i)) == Counter(paths)
     with pytest.raises(ValueError):
-        core_partition(CORE_SHARDS)
+        partition(lane, SHARDS[lane])
 
 
-def test_core_shards_take_about_the_same_time() -> None:
-    seconds = json.loads(CORE_DURATIONS.read_text(encoding="utf-8"))
-    loads = [sum(seconds.get(path.name, 0) for path in core_partition(index)) for index in range(CORE_SHARDS)]
+@pytest.mark.parametrize("lane", sorted(SHARDS))
+def test_shards_of_a_lane_take_about_the_same_time(lane: str) -> None:
+    seconds = recorded_seconds(lane)
+    loads = [sum(seconds[path.name] for path in paths) for paths in measured_shards(lane)]
     assert max(loads) - min(loads) < 60
 
 
-def test_a_new_core_file_never_moves_a_measured_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    measured = set(json.loads(CORE_DURATIONS.read_text(encoding="utf-8")))
-    before = [[path for path in core_partition(index) if path.name in measured] for index in range(CORE_SHARDS)]
-    paths = [tmp_path / "test_a_new_contract.py", *suite_paths("core")]
-    monkeypatch.setattr("tests.support.integration_suites.suite_paths", lambda suite: paths)
-    assert [[path for path in core_partition(index) if path.name in measured] for index in range(CORE_SHARDS)] == before
+@pytest.mark.parametrize("lane", sorted(SHARDS))
+def test_a_new_file_never_moves_a_measured_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lane: str) -> None:
+    before = measured_shards(lane)
+    paths = [tmp_path / "test_a_new_contract.py", *lane_paths(lane)]
+    monkeypatch.setattr("scripts.ci_checks.lane_paths", lambda lane: paths)
+    assert measured_shards(lane) == before
 
 
-def test_core_durations_sum_every_case_of_a_file(tmp_path: Path) -> None:
+def test_unit_lane_is_every_unit_file() -> None:
+    assert set(lane_paths("unit")) == {path for path in (ROOT / "tests/unit").rglob("*.py") if path.name.startswith("test_")}
+
+
+def test_the_workflow_runs_every_shard_and_waits_for_every_job() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    for job, lane in {"unit": "unit", "integration": "core", "consumer": "consumer"}.items():
+        assert jobs[job]["strategy"]["matrix"]["shard"] == list(range(SHARDS[lane]))
+        assert jobs[job]["strategy"]["fail-fast"] is False
+    assert set(jobs["required"]["needs"]) == {"changes", "lint", "security"} | RUNTIME_JOBS
+
+
+def test_the_shard_that_builds_the_go_cli_prepares_go(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    support = {path.stem: path.read_text(encoding="utf-8") for path in (ROOT / "tests/support").glob("*.py")}
+    builders = {name for name, text in support.items() if re.search(r"_GO\"", text) and name != "integration_suites"}
+    while more := {name for name, text in support.items() if name not in builders and builders & set(re.findall(r"tests\.support\.(\w+)", text))}:
+        builders |= more
+    found = set()
+    for path in suite_paths("core"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"_GO\"", text) or builders & set(re.findall(r"tests\.support\.(\w+)", text)):
+            found.add(path.name)
+    assert found == GO_TOOLCHAIN_TESTS
+
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    for index in range(SHARDS["core"]):
+        monkeypatch.setattr(sys, "argv", ["ci_checks.py", "toolchains", "--lane", "core", "--index", str(index)])
+        assert main() == 0
+    holders = [any(path.name in GO_TOOLCHAIN_TESTS for path in partition("core", index)) for index in range(SHARDS["core"])]
+    assert output.read_text().split() == [f"go={str(holder).lower()}" for holder in holders]
+    steps = yaml.safe_load((ROOT / ".github/workflows/python-integration.yml").read_text(encoding="utf-8"))["jobs"]["run"]["steps"]
+    prepared = next(index for index, step in enumerate(steps) if step.get("uses") == "./.github/actions/setup-go-native")
+    assert steps[prepared]["if"] == "steps.toolchains.outputs.go == 'true'"
+    assert prepared < next(index for index, step in enumerate(steps) if "shard --lane core" in step.get("run", ""))
+
+
+def test_a_unit_shard_reports_its_files_and_its_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs["env"]["COVERAGE_FILE"] == str(tmp_path / "unit-1" / "coverage.data")
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr("scripts.ci_checks.subprocess.run", run)
+    monkeypatch.setattr("scripts.ci_checks.subprocess.check_output", lambda *args, **kwargs: "a" * 40)
+    assert run_shard("unit", 1, tmp_path, ["--cov"]) == 1
+    paths = [path.relative_to(ROOT).as_posix() for path in partition("unit", 1)]
+    assert commands[0][3 : 3 + len(paths)] == paths
+    assert commands[0][-1] == "--cov"
+    assert json.loads((tmp_path / "unit-1/run.json").read_text()) == {"suite": "unit", "exit_code": 1, "paths": paths}
+    assert json.loads((tmp_path / "unit-1/partition.json").read_text()) == {"sha": "a" * 40, "index": 1, "count": SHARDS["unit"], "paths": paths}
+
+
+def test_durations_sum_every_case_of_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setitem(SHARDS, "core", 4)
     shards = {
         0: (["test_slow.py"], '<testcase classname="tests.integration.test_slow" name="a" time="70.25"/><testcase classname="tests.integration.test_slow.TestGroup" name="b" time="1.5"/>'),
         1: (["test_fast.py"], '<testcase classname="tests.integration.test_fast" name="c" time="0.5"/>'),
@@ -60,14 +123,14 @@ def test_core_durations_sum_every_case_of_a_file(tmp_path: Path) -> None:
         root.mkdir()
         (root / "run.json").write_text(json.dumps({"paths": [f"tests/integration/{name}" for name in names]}))
         (root / "junit.xml").write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
-    assert core_durations(tmp_path) == {"test_fast.py": 0.5, "test_other_lane.py": 0.0, "test_slow.py": 71.8}
+    assert durations("core", tmp_path) == {"test_fast.py": 0.5, "test_other_lane.py": 0.0, "test_slow.py": 71.8}
 
 
 @pytest.mark.parametrize("name", ["test_agent_file_authorization.py", "test_legacy_document_counters.py"])
 def test_agent_files_and_worker_counters_keep_serial_storage_contract(name: str) -> None:
     path = ROOT / "tests/integration" / name
     assert path.is_file()
-    assert sum(path in core_partition(index) for index in range(CORE_SHARDS)) == 1
+    assert sum(path in partition("core", index) for index in range(SHARDS["core"])) == 1
     assert path not in suite_paths("db")
     assert name not in PARALLEL_TESTS
     assert required_services([path]) == {"postgresql", "redis", "minio", "milvus"}
@@ -132,35 +195,51 @@ def test_required_gate_accepts_only_the_expected_jobs(runtime: bool) -> None:
         required_gate(incomplete)
 
 
-def test_core_audit_rejects_stale_partial_and_skipped_reports(tmp_path: Path) -> None:
-    sha = "a" * 40
-    for i in range(CORE_SHARDS):
-        root = tmp_path / f"core-{i}"
+def write_reports(directory: Path, lane: str, sha: str) -> None:
+    for i in range(SHARDS[lane]):
+        root = directory / f"{lane}-{i}"
         root.mkdir()
-        paths = [str(p.relative_to(ROOT)) for p in core_partition(i)]
-        (root / "partition.json").write_text(json.dumps({"sha": sha, "index": i, "count": CORE_SHARDS, "paths": paths}))
-        (root / "run.json").write_text(json.dumps({"suite": "core", "exit_code": 0, "paths": paths}))
+        paths = [p.relative_to(ROOT).as_posix() for p in partition(lane, i)]
+        (root / "partition.json").write_text(json.dumps({"sha": sha, "index": i, "count": SHARDS[lane], "paths": paths}))
+        (root / "run.json").write_text(json.dumps({"suite": lane, "exit_code": 0, "paths": paths}))
         (root / "junit.xml").write_text('<testsuites><testsuite tests="1" failures="0" errors="0" skipped="0"/></testsuites>')
-    audit_core(tmp_path, sha)
+
+
+def test_audit_rejects_stale_partial_and_skipped_reports(tmp_path: Path) -> None:
+    sha = "a" * 40
+    write_reports(tmp_path, "core", sha)
+    audit("core", tmp_path, sha)
     with pytest.raises(ValueError):
-        audit_core(tmp_path, "b" * 40)
+        audit("core", tmp_path, "b" * 40)
     run = tmp_path / "core-0/run.json"
     saved = run.read_text()
     run.write_text(json.dumps({"suite": "core", "exit_code": 0, "paths": []}))
     with pytest.raises(ValueError):
-        audit_core(tmp_path, sha)
+        audit("core", tmp_path, sha)
     run.write_text(saved)
     (tmp_path / "core-0/junit.xml").write_text('<testsuites><testsuite tests="0"/></testsuites>')
     with pytest.raises(ValueError):
-        audit_core(tmp_path, sha)
+        audit("core", tmp_path, sha)
     (tmp_path / "core-0/junit.xml").unlink()
     with pytest.raises(FileNotFoundError):
-        audit_core(tmp_path, sha)
+        audit("core", tmp_path, sha)
     (tmp_path / "core-0/junit.xml").write_text('<testsuites><testsuite tests="1" skipped="1"/></testsuites>')
     with pytest.raises(ValueError):
-        audit_core(tmp_path, sha)
+        audit("core", tmp_path, sha)
     (tmp_path / "core-0/junit.xml").write_text('<testsuites><testsuite tests="2" skipped="1"><testcase><skipped type="pytest.xfail"/></testcase></testsuite></testsuites>')
-    audit_core(tmp_path, sha)
+    audit("core", tmp_path, sha)
+
+
+@pytest.mark.parametrize("lane,accepted", [("unit", True), ("consumer", False)])
+def test_only_unit_tests_may_skip_by_platform(tmp_path: Path, lane: str, accepted: bool) -> None:
+    sha = "a" * 40
+    write_reports(tmp_path, lane, sha)
+    (tmp_path / f"{lane}-0/junit.xml").write_text('<testsuites><testsuite tests="2" skipped="1"><testcase><skipped type="pytest.skip"/></testcase></testsuite></testsuites>')
+    if accepted:
+        audit(lane, tmp_path, sha)
+    else:
+        with pytest.raises(ValueError, match="Unsuccessful consumer shard 0"):
+            audit(lane, tmp_path, sha)
 
 
 def test_go_reports_reject_unexpected_skips_failures_and_truncation(tmp_path: Path) -> None:

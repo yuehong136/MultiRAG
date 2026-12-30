@@ -293,6 +293,10 @@ def suite_paths(suite: str) -> list[Path]:
     return files
 
 
+# These build the Go CLI. The CI shard that holds one prepares Go and the native library.
+GO_TOOLCHAIN_TESTS = frozenset({"test_skill_core.py"})
+
+
 def required_services(paths: list[Path]) -> set[str]:
     required: set[str] = set()
     for path in paths:

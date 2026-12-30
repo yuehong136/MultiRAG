@@ -2,7 +2,7 @@
 #   lint      = make lint      (Tier 0)
 #   security  = gitleaks + osv-scanner（版本无关，独立执行一次）
 #   typecheck = make typecheck (Tier 1)
-#   unit      = make coverage  (Tier 2)
+#   unit      = make coverage  (Tier 2)，分片运行，覆盖率由 unit-coverage 合并后判定
 #   core shards / consumers / Go / smoke are independent required jobs; quality is separate.
 name: ci
 
@@ -20,7 +20,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A push to main waits for the run before it. Only the newest waiting one is kept.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -140,6 +141,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-python
@@ -154,51 +156,89 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: uv run --no-sync pytest tests/unit -q --cov --cov-branch --cov-report=xml:coverage-unit.xml
-      - name: Export the Python Channel schema for the Go DAO test
-        if: matrix.python-version == '3.12'
-        run: uv run --no-sync python -m scripts.ci_go_channel_schema "$RUNNER_TEMP/channel.sql"
+      - name: Unit partition
+        env:
+          SHARD: ${{ matrix.shard }}
+          # The floor applies to the combined shards, in unit-coverage.
+          COVERAGE: ${{ matrix.python-version == '3.12' && '--cov --cov-branch --cov-report= --cov-fail-under=0' || '' }}
+        run: uv run --no-sync python scripts/ci_checks.py shard --lane unit --index "$SHARD" $COVERAGE
       - uses: actions/upload-artifact@v4
-        if: matrix.python-version == '3.12'
-        with:
-          name: go-channel-schema
-          path: ${{ runner.temp }}/channel.sql
-          if-no-files-found: error
-      - uses: codecov/codecov-action@v5
         if: ${{ !cancelled() && matrix.python-version == '3.12' }}
         with:
+          name: unit-${{ matrix.shard }}
+          path: .test-results/
+          include-hidden-files: true
+          retention-days: 14
+
+  unit-coverage:
+    needs: [changes, unit]
+    if: needs.changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.10'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --python 3.12 --only-group dev --frozen
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unit-*
+          merge-multiple: true
+          path: .unit-reports
+      - name: Verify complete same-SHA unit coverage
+        run: |
+          set -euo pipefail
+          uv run --no-sync python scripts/ci_checks.py audit --lane unit --reports .unit-reports
+          uv run --no-sync coverage combine --keep .unit-reports/unit-*/coverage.data
+          uv run --no-sync coverage xml -o coverage-unit.xml
+          uv run --no-sync coverage report --format=total
+      - uses: codecov/codecov-action@v5
+        if: ${{ !cancelled() }}
+        with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage-unit.xml
           fail_ci_if_error: false
 
-  # Start jobs that provision infrastructure only after scope, lint and unit pass.
+  # Lint takes seconds and stops the expensive jobs early. They do not wait for unit.
   integration:
-    needs: [changes, lint, unit]
+    needs: [changes, lint]
     if: needs.changes.outputs.runtime == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     uses: ./.github/workflows/python-integration.yml
     with:
       lane: core
       shard: ${{ matrix.shard }}
 
   consumer:
-    needs: [changes, lint, unit]
+    needs: [changes, lint]
     if: needs.changes.outputs.runtime == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     uses: ./.github/workflows/python-integration.yml
     with:
       lane: consumer
+      shard: ${{ matrix.shard }}
 
   smoke:
-    needs: [changes, lint, unit]
+    needs: [changes, lint]
     if: needs.changes.outputs.runtime == 'true'
     uses: ./.github/workflows/python-integration.yml
     with:
       lane: smoke
 
   integration-infinity:
-    needs: [changes, lint, unit]
+    needs: [changes, lint]
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -218,7 +258,7 @@ jobs:
           retention-days: 14
 
   integration-elasticsearch:
-    needs: [changes, lint, unit]
+    needs: [changes, lint]
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -239,8 +279,54 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
+  go-build:
+    needs: [changes, lint]
+    if: needs.changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # The DOCX scripts need 3.13. Without it uv downloads one from the mirror
+      # in pyproject.toml, which hosted runners cannot rely on.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.10'
+      - uses: ./.github/actions/setup-go-native
+        id: native
+        with:
+          cache: build
+      - name: Native PDF rendering, extraction and Python comparison
+        run: uv run --no-project --python 3.12 --script scripts/test_go_pdf.py
+      - name: Native DOCX extraction with generated Word documents
+        env:
+          OFFICE_OXIDE_PREFIX: ${{ runner.temp }}/native/office_oxide
+        run: |
+          uv run --no-project --python 3.13 --script ragflow_deps/download_deps.py --go-native-linux-amd64 "$RUNNER_TEMP/native" --go-native-component office_oxide
+          uv run --no-project --python 3.13 --script scripts/test_go_docx.py
+      - name: Build and vet
+        run: |
+          set -euo pipefail
+          go build ./internal/...
+          go vet ./internal/...
+      - name: Save the Go build cache of main
+        if: github.ref == 'refs/heads/main' && steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.native.outputs.cache-key }}
+
   go:
-    needs: [changes, lint, unit]
+    needs: [changes, lint]
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -271,15 +357,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The DOCX scripts need 3.13. Without it uv downloads one from the mirror
-      # in pyproject.toml, which hosted runners cannot rely on.
-      - uses: actions/setup-python@v6
+      - uses: ./.github/actions/setup-python
         with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: '0.13.10'
+          tokenizer: 'true'
+      - name: Export the Python Channel schema for the Go DAO test
+        run: |
+          uv run --no-sync python -m scripts.ci_go_channel_schema "$RUNNER_TEMP/channel.sql"
+          test -s "$RUNNER_TEMP/channel.sql"
       - uses: ./.github/actions/setup-go-native
+        id: native
+        with:
+          cache: race
       - name: Private configuration for owned MinIO test buckets
         run: |
           set -euo pipefail
@@ -303,15 +391,7 @@ jobs:
           done
           docker logs --tail 100 ci-go-minio
           exit 1
-      - name: Native PDF rendering, extraction and Python comparison
-        run: uv run --no-project --python 3.12 --script scripts/test_go_pdf.py
-      - name: Native DOCX extraction with generated Word documents
-        env:
-          OFFICE_OXIDE_PREFIX: ${{ runner.temp }}/native/office_oxide
-        run: |
-          uv run --no-project --python 3.13 --script ragflow_deps/download_deps.py --go-native-linux-amd64 "$RUNNER_TEMP/native" --go-native-component office_oxide
-          uv run --no-project --python 3.13 --script scripts/test_go_docx.py
-      - name: Build, vet and separate command binaries
+      - name: Separate command binaries and their race tests
         run: |
           set -euo pipefail
           mkdir -p .test-results/go/bin
@@ -320,8 +400,6 @@ jobs:
           go version | tee .test-results/go/toolchain.txt
           cmake --version >> .test-results/go/toolchain.txt
           git -C resource rev-parse HEAD >> .test-results/go/toolchain.txt
-          go build ./internal/...
-          go vet ./internal/...
           for command in multirag-cli multirag_server; do
             go build -o ".test-results/go/bin/$command" "./cmd/$command.go"
           done
@@ -472,10 +550,6 @@ jobs:
           journal.event('ci-services-ready', identity=identity, ports=ports)
           journal.close()
           PY
-      - uses: actions/download-artifact@v4
-        with:
-          name: go-channel-schema
-          path: ${{ runner.temp }}/go-channel-schema
       - name: Go race regression (live opt-ins remain explicit)
         env:
           MULTIRAG_SKILL_EMBEDDING_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_go_models_a_skills_ci?sslmode=disable
@@ -562,7 +636,7 @@ jobs:
           PGUSER: ci_go
           PGPASSWORD: '123456'
           MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
-          GO_CHANNEL_SCHEMA: ${{ runner.temp }}/go-channel-schema/channel.sql
+          GO_CHANNEL_SCHEMA: ${{ runner.temp }}/channel.sql
           REST_DOCUMENT_RESOURCE_DIR: ${{ github.workspace }}/.test-results/go/owned-cases
         run: |
           set -euo pipefail
@@ -577,6 +651,14 @@ jobs:
           go test -race -count=1 -json -tags harness_nats_integration ./internal/harness/graph/checkpoint \
             -run '^TestNATSSaverJetStream$' | tee -a .test-results/go/tests.jsonl
           python3 scripts/ci_checks.py go-audit --reports .test-results/go
+      - name: Save the Go build cache of main
+        if: github.ref == 'refs/heads/main' && steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.native.outputs.cache-key }}
       - name: Go memory service diagnostics and precise cleanup
         if: always()
         run: |
@@ -663,7 +745,7 @@ jobs:
   required:
     name: ci-required
     if: always()
-    needs: [changes, lint, security, typecheck, unit, integration, integration-infinity, integration-elasticsearch, consumer, go, smoke]
+    needs: [changes, lint, security, typecheck, unit, unit-coverage, integration, integration-infinity, integration-elasticsearch, consumer, go-build, go, smoke]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -674,9 +756,9 @@ jobs:
       - if: needs.changes.outputs.runtime == 'true'
         uses: actions/download-artifact@v4
         with:
-          pattern: integration-core-*
+          pattern: integration-{core,consumer}-*
           merge-multiple: true
           path: .ci-reports
-      - name: Verify complete same-SHA core coverage
+      - name: Verify complete same-SHA core and consumer partitions
         if: needs.changes.outputs.runtime == 'true'
-        run: python3 scripts/ci_checks.py audit --reports .ci-reports
+        run: python3 scripts/ci_checks.py audit --lane core --lane consumer --reports .ci-reports
