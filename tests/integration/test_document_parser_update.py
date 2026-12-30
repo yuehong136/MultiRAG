@@ -2205,7 +2205,8 @@ def test_chunk_writers_reject_other_document_before_any_mutation(parser_api: dic
     class Embedding(LLMBundle):
         def __init__(self, db: Session, *args: Any) -> None:
             self.db, self.langfuse, self.max_length = db, None, 8192
-            self.model_config, self.mdl = {"llm_factory": "Builtin"}, Provider()
+            self.llm_name = "controlled-local-embedding"
+            self.model_config, self.mdl = {"llm_factory": "Builtin", "llm_name": self.llm_name}, Provider()
 
     monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "LLMBundle", Embedding)
     monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "get_tenant_default_model_by_type", lambda *args: {"llm_factory": "Builtin"})
