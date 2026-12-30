@@ -3,6 +3,12 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-30 · 第三十一批本地组合验收
+
+[第三十一批](batch-after-b59d6e8b.md)从 `6d05facb814fd0503a8e79d4e9615bc9d47888b6` 到 `0f04f4c3b97067c6f2b16947a2829bc0ef92515e`，共 20 项、57 个子项。累计连续本地验收 620 项、1594 个子项，432 项核对固定 Web。受验后端 `3609aea6b9dd9ca97b2757b1719867f2f7e08065`，固定 Web `a64a300c4bb4b2abbf982aabc353c89c992c0693`。
+
+新增可选 SereneDB，收紧表格查询与引用的授权范围，更新 Agent 模板、输入区、会话日志、模型配置和用量。组合回归、配置迁移边界和已知失败见批次记录。
+
 ## 2026-12-30 · 第三十批本地组合验收
 
 [第三十批](batch-after-e290a0d4.md)从 `3e7cfbe052555fe751dfb4dc4cfee00640dd57ac` 到 `b59d6e8ba10fff5d47cb0fd2ca8724e974444ac6`，共 20 项、74 个子项。累计连续本地验收 600 项、1537 个子项，421 项核对固定 Web。受验后端 `08b384e8c3eb7e88008c631890728d4afef68b56`，固定 Web `d3e015695f79d8989e2cb3486dc3477baac8c67c`。
