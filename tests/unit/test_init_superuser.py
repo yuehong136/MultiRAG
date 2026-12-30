@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 from unittest.mock import Mock
 
@@ -21,6 +22,7 @@ def test_superuser_model_probes_use_serialized_tenant_identity(monkeypatch: pyte
     monkeypatch.setattr(user_account_service, "initialize_user_tenant", Mock(return_value=tenant))
     resolved: list[tuple[str, str, str]] = []
     probes: list[str] = []
+    probe_loops: list[asyncio.AbstractEventLoop] = []
 
     def resolve(session: Session, tenant_id: str, model_type: str, model_name: str) -> dict[str, Any]:
         assert session is db
@@ -35,6 +37,7 @@ def test_superuser_model_probes_use_serialized_tenant_identity(monkeypatch: pyte
             self.model = str(config["model_name"])
 
         async def async_chat(self, **kwargs: Any) -> str:
+            probe_loops.append(asyncio.get_running_loop())
             assert kwargs["history"] == [{"role": "user", "content": "Hello!"}]
             probes.append(self.model)
             return "ERROR: private provider detail" if fail else "ready"
@@ -54,6 +57,7 @@ def test_superuser_model_probes_use_serialized_tenant_identity(monkeypatch: pyte
         expected.append((tenant.id, LLMType.EMBEDDING.value, embedding_model))
     assert resolved == expected
     assert probes == [item[2] for item in expected]
+    assert all(loop.is_closed() for loop in probe_loops)
     assert save.call_args.kwargs["commit"] is False
     db.commit.assert_called_once_with()
     db.rollback.assert_not_called()
