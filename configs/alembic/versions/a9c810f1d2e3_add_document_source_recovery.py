@@ -65,6 +65,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
+    if not sa.inspect(bind).has_table("t_document_source_recovery", schema="usr_ai"):
+        return  # The models no longer declare it, so a database built from them never had it.
     bind.execute(sa.text("LOCK TABLE usr_ai.t_document_source_recovery IN ACCESS EXCLUSIVE MODE"))
     if bind.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM usr_ai.t_document_source_recovery)")):
         raise RuntimeError("Cannot downgrade while source recovery material exists.")
