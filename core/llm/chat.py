@@ -2156,7 +2156,9 @@ class LiteLLMBase(_AsyncToolChat):
                 async def apply_query(request: httpx2.Request) -> None:
                     request.url = request.url.copy_merge_params(query)
 
-                http_client = MiniMaxClient(event_hooks={"request": [apply_query]}, transport=model_http.AsyncSDKTransport(), trust_env=False, follow_redirects=False)
+                http_client = MiniMaxClient(
+                    event_hooks={"request": [apply_query]}, transport=model_http.AsyncSDKTransport(provider=self.provider, base_url=self.base_url), trust_env=False, follow_redirects=False
+                )
                 stack.enter_context(http_client.provider_errors())
                 client = AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=0)
                 options["client"] = await stack.enter_async_context(client)
@@ -2173,7 +2175,11 @@ class LiteLLMBase(_AsyncToolChat):
             elif self.prefix in {"gemini/", "anthropic/", "cohere_chat/", "ollama_chat/"} and options.get("api_base"):
                 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
-                handler = AsyncHTTPHandler(timeout=self.timeout, transport=model_http.AsyncModelTransport(allow_private=model_http.local_driver(self.provider, self.base_url)), follow_redirects=False)
+                handler = AsyncHTTPHandler(
+                    timeout=self.timeout,
+                    transport=model_http.AsyncModelTransport(allow_private=model_http.local_driver(self.provider, self.base_url), provider=self.provider, base_url=self.base_url),
+                    follow_redirects=False,
+                )
                 stack.push_async_callback(handler.client.aclose)
                 options["client"] = handler
 

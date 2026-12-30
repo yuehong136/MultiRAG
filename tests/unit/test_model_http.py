@@ -14,7 +14,7 @@ from common import model_http
 from core.llm import ChatModel, EmbeddingModel, ModelMeta
 
 
-@pytest.mark.parametrize("url", ["https://localhost", "http://127.0.0.1:8000", "http://[::1]:1234"])
+@pytest.mark.parametrize("url", ["https://localhost", "http://127.0.0.1:8000", "http://[::1]:1234", "https://198.18.0.23"])
 def test_hosted_and_self_hosted_services_use_separate_rules(url: str) -> None:
     assert model_http._destination(url, True) is None
     with pytest.raises(ValueError, match="not permitted"):
@@ -51,11 +51,15 @@ async def test_sdk_pins_host_and_sni_for_both_client_versions(monkeypatch: pytes
         return "model.example", "8.8.8.8"
 
     def send(_transport: Any, request: Any) -> Any:
+        # The transport iterates the stream even when .content is cached.
+        assert b"".join(request.stream) == request.content
         wire.append(request)
         return module.Response(200, json={"ok": True})
 
-    async def async_send(transport: Any, request: Any) -> Any:
-        return send(transport, request)
+    async def async_send(_transport: Any, request: Any) -> Any:
+        assert b"".join([chunk async for chunk in request.stream]) == request.content
+        wire.append(request)
+        return module.Response(200, json={"ok": True})
 
     monkeypatch.setattr(model_http, "assert_url_is_safe", resolve)
     monkeypatch.setattr(module.HTTPTransport, "handle_request", send)

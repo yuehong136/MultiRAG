@@ -222,7 +222,9 @@ class Base(ABC):
             raise DiscoveryError("Model discovery transport or response failed") from None
 
     def _client(self) -> httpx.AsyncClient:
-        transport = model_http.AsyncModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME, self.base_url), limits=httpx.Limits(max_connections=CONCURRENCY))
+        transport = model_http.AsyncModelTransport(
+            allow_private=model_http.local_driver(self._FACTORY_NAME, self.base_url), provider=self._FACTORY_NAME, base_url=self.base_url, limits=httpx.Limits(max_connections=CONCURRENCY)
+        )
         return httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), transport=transport, follow_redirects=False, trust_env=False)
 
     @asynccontextmanager
