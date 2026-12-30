@@ -91,24 +91,33 @@ func (j *agentLogJournal) DialHook(next redis.DialHook) redis.DialHook          
 func (j *agentLogJournal) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
 func (j *agentLogJournal) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
-		j.Lock()
-		defer j.Unlock()
-		for _, cmd := range cmds {
-			if cmd.Name() != "set" {
-				continue
-			}
-			key, _ := cmd.Args()[1].(string)
-			if j.keys[key] || (!strings.HasPrefix(key, "agent-log-task:") && !strings.HasSuffix(key, "-logs")) {
-				continue
-			}
-			j.f.journal.Event("reserve-tool-log", map[string]any{"key": key})
-			if count, err := j.f.redisRead.Exists(ctx, key).Result(); err != nil || count != 0 {
-				return errors.New("agent tool log key already occupied")
-			}
-			j.keys[key] = true
+		if err := j.reserveLogKeys(ctx, cmds); err != nil {
+			return err
 		}
+		// A fresh connection may run its own initialization pipeline via
+		// this hook. Never hold the journal mutex across that round trip.
 		return next(ctx, cmds)
 	}
+}
+
+func (j *agentLogJournal) reserveLogKeys(ctx context.Context, cmds []redis.Cmder) error {
+	j.Lock()
+	defer j.Unlock()
+	for _, cmd := range cmds {
+		if cmd.Name() != "set" {
+			continue
+		}
+		key, _ := cmd.Args()[1].(string)
+		if j.keys[key] || (!strings.HasPrefix(key, "agent-log-task:") && !strings.HasSuffix(key, "-logs")) {
+			continue
+		}
+		j.f.journal.Event("reserve-tool-log", map[string]any{"key": key})
+		if count, err := j.f.redisRead.Exists(ctx, key).Result(); err != nil || count != 0 {
+			return errors.New("agent tool log key already occupied")
+		}
+		j.keys[key] = true
+	}
+	return nil
 }
 
 func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
