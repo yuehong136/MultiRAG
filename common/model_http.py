@@ -48,6 +48,9 @@ def _pinned(request: _Request, allow_private: bool) -> _Request:
     # Keep the original Host, certificate name and SDK request intact. The
     # transport dials only the checked address, with no environment proxy.
     wire = copy(request)
+    # Both HTTPX versions detach the stream on copy. Forward it without
+    # reading or buffering single-use uploads before the transport runs.
+    wire.stream = request.stream
     wire.url = request.url.copy_with(host=address)
     wire.extensions = {**request.extensions, "sni_hostname": host}
     return wire

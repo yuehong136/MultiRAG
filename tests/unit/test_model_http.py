@@ -1,6 +1,6 @@
 """Check endpoint policy at the actual HTTP and SDK boundaries."""
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from typing import Any
@@ -111,8 +111,10 @@ def model_service() -> Iterator[tuple[str, list[str]]]:
             self.respond(b'{"data":[{"id":"sample"}]}')
 
         def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path.endswith("/audio/speech"):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("/echo"):
+                self.respond(body)
+            elif self.path.endswith("/audio/speech"):
                 self.respond(b"sample audio")
             elif self.path.endswith("/embeddings"):
                 self.respond(b'{"object":"list","data":[{"index":0,"embedding":[1.0,2.0],"object":"embedding"}],"usage":{"prompt_tokens":2,"total_tokens":2}}')
@@ -128,6 +130,36 @@ def model_service() -> Iterator[tuple[str, list[str]]]:
             server.shutdown()
             worker.join(timeout=5)
     assert not worker.is_alive()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_pinned_transport_sends_the_request_body(model_service: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch, version: int, asynchronous: bool) -> None:
+    base, calls = model_service
+    endpoint = base.replace("127.0.0.1", "model.example") + "/echo"
+    payload = b'{"model":"sample","input":"hello"}'
+    headers = {"Content-Length": str(len(payload))}
+
+    def resolve(url: str) -> tuple[str, str]:
+        assert url == endpoint.removesuffix("/root/echo")
+        return "model.example", "127.0.0.1"
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield payload[:10]
+        yield payload[10:]
+
+    monkeypatch.setattr(model_http, "assert_url_is_safe", resolve)
+    if asynchronous:
+        async_client = httpx.AsyncClient(transport=model_http.AsyncModelTransport()) if version == 1 else model_http.async_sdk_client()
+        async with async_client:
+            response = await async_client.post(endpoint, content=chunks(), headers=headers)
+    else:
+        sync_client = httpx.Client(transport=model_http.ModelTransport()) if version == 1 else model_http.sdk_client()
+        with sync_client:
+            response = sync_client.post(endpoint, content=payload, headers=headers)
+    assert response.content == payload
+    assert str(response.request.url) == endpoint
+    assert calls == ["/root/echo"]
 
 
 async def test_registered_clients_distinguish_vllm_from_hosted_compatible(model_service: tuple[str, list[str]]) -> None:
