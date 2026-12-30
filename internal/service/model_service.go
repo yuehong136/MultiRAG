@@ -651,7 +651,7 @@ func (m *ModelProviderService) CheckInstanceConnection(ctx context.Context, prov
 		}
 		query = query.Where("model_name IN ?", names)
 	} else {
-		query = query.Order("create_time, id").Limit(1)
+		query = query.Where("model_type <> 0").Order("create_time, id").Limit(1)
 	}
 	var saved []entity.TenantModel
 	if err := query.Find(&saved).Error; err != nil || len(saved) == 0 || len(req.ModelInfo) > 0 && len(saved) != len(req.ModelInfo) {
@@ -1240,15 +1240,13 @@ func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerN
 	allModels := make([]map[string]any, 0, len(storedModels))
 	seen := map[string]bool{}
 	for _, stored := range storedModels {
-		if stored.ModelType == 0 {
-			seen[stored.ModelName] = true
-			continue
-		}
 		item, err := m.registeredModelProjection(provider, instance, stored)
 		if err != nil {
 			return nil, err
 		}
-		item["model_type"] = item["model_types"].([]string)[0]
+		if types := item["model_types"].([]string); len(types) > 0 {
+			item["model_type"] = types[0]
+		}
 		allModels = append(allModels, item)
 		seen[stored.ModelName] = true
 	}
@@ -2094,6 +2092,7 @@ type AddModelRequest struct {
 	ProviderName string         `json:"provider_name"`
 	InstanceName string         `json:"instance_name"`
 	Models       []ModelRequest `json:"models"`
+	Single       bool           `json:"-"` // Only for the single model_type registration endpoint.
 }
 
 type ModelRequest struct {
@@ -2140,8 +2139,16 @@ func (r *ModelRequest) UnmarshalJSON(data []byte) error {
 	decoded.MaxTokens = *payload.MaxTokens
 	if raw := payload.ModelType; raw != nil {
 		if json.Unmarshal(raw, &decoded.ModelType) != nil {
-			if decoded.ModelTypes != nil || json.Unmarshal(raw, &decoded.ModelTypes) != nil || len(decoded.ModelTypes) == 0 {
+			var types []*string
+			if decoded.ModelTypes != nil || json.Unmarshal(raw, &types) != nil || types == nil {
 				return errInvalidModelChange
+			}
+			decoded.ModelTypes = make([]string, len(types))
+			for i, kind := range types {
+				if kind == nil {
+					return errInvalidModelChange
+				}
+				decoded.ModelTypes[i] = *kind
 			}
 		}
 	}
@@ -2172,15 +2179,22 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 	if providerName == "" || providerName != strings.TrimSpace(providerName) || instanceName == "" || instanceName != strings.TrimSpace(instanceName) || strings.Contains(instanceName, "@") || len(requests) == 0 || len(requests) > 100 {
 		return nil, common.CodeBadRequest, fmt.Errorf("valid provider, instance and 1 to 100 models are required")
 	}
+	single := request.Single
+	if single && len(requests) != 1 {
+		return nil, common.CodeBadRequest, errInvalidModelChange
+	}
 	modelsToCreate := make([]entity.TenantModel, 0, len(requests))
 	seen := make(map[string]bool, len(requests))
 	for _, request := range requests {
 		if request.ProviderName != "" && request.ProviderName != providerName || request.InstanceName != "" && request.InstanceName != instanceName {
 			return nil, common.CodeBadRequest, fmt.Errorf("model declaration does not match route")
 		}
-		types, err := normalizeCustomModelTypes(request.ModelType, request.ModelTypes)
+		types, err := registrationTypes(request, single)
 		if err != nil || request.MaxTokens < 0 || request.MaxTokens > math.MaxInt32 || strings.TrimSpace(request.ModelName) == "" || request.ModelName != strings.TrimSpace(request.ModelName) || seen[request.ModelName] {
 			return nil, common.CodeBadRequest, fmt.Errorf("valid unique model names, types and nonnegative max_tokens are required")
+		}
+		if single && len(types) == 0 && (request.Tools != nil && *request.Tools || request.MaxDimension != 0 || len(request.Dimensions) > 0) {
+			return nil, common.CodeBadRequest, errInvalidModelChange
 		}
 		if request.Thinking != nil && !slices.Contains(types, entity.ModelTypeChat.String()) && !slices.Contains(types, entity.ModelTypeImage2Text.String()) {
 			return nil, common.CodeBadRequest, fmt.Errorf("thinking requires chat or image2text")
@@ -2219,6 +2233,9 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		for i := range modelsToCreate {
 			model := &modelsToCreate[i]
 			entry := requests[i]
+			if single && model.ModelType == 0 {
+				model.ModelType = int(m.catalogRepairMask(provider.ProviderName, model.ModelName, instance.Extra))
+			}
 			options := instanceModelOptions{Tools: entry.Tools, Thinking: entry.Thinking, parser: entry.parser}
 			if !options.valid(provider.ProviderName, entity.ModelType(model.ModelType).StoredNames()) {
 				return errInvalidModelChange

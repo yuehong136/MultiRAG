@@ -301,8 +301,30 @@ func (m *ModelProviderService) userInstanceChatModel(ctx context.Context, provid
 	return bound, common.CodeSuccess, nil
 }
 
-// Keep the first capability in ModelType for existing single-type consumers.
-// Older rows without Extra.model_types retain their original capability.
+// A single registration accepts a partial capability hint. Batch declarations,
+// replacements, and edits require a complete, valid set.
+func registrationTypes(request ModelRequest, single bool) ([]string, error) {
+	if !single {
+		return normalizeCustomModelTypes(request.ModelType, request.ModelTypes)
+	}
+	declared := request.ModelTypes
+	if declared == nil {
+		declared = []string{request.ModelType}
+	}
+	types := make([]string, 0, len(declared))
+	for _, value := range declared {
+		kind, err := normalizeCustomModelType(value)
+		if err != nil {
+			continue
+		}
+		if slices.Contains(types, kind.String()) {
+			return nil, fmt.Errorf("duplicate model capability")
+		}
+		types = append(types, kind.String())
+	}
+	return types, nil
+}
+
 func normalizeCustomModelTypes(primary string, declared []string) ([]string, error) {
 	if declared == nil {
 		typ, err := normalizeCustomModelType(primary)

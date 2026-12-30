@@ -448,9 +448,15 @@ func (m *ModelProviderService) registeredModelProjection(provider *entity.Tenant
 	if instance.ProviderID != provider.ID || model.ProviderID != provider.ID || model.InstanceID != instance.ID {
 		return nil, errModelSelectorMismatch
 	}
-	types, err := storedModelTypes(model)
-	if err != nil {
-		return nil, err
+	// Zero is a manageable, unclassified registration. Execution still uses
+	// storedModelTypes, which rejects both zero and unsupported nonzero bits.
+	types := []string{}
+	if model.ModelType != 0 {
+		var err error
+		types, err = storedModelTypes(model)
+		if err != nil {
+			return nil, err
+		}
 	}
 	maxTokens, tools, rank := 0, false, 500
 	if m.providerManager != nil {
@@ -495,7 +501,7 @@ func (m *ModelProviderService) registeredModelProjection(provider *entity.Tenant
 		features = append(features, "thinking")
 	}
 	effective := "inactive"
-	if instance.Status == "active" && model.Status == "active" {
+	if len(types) > 0 && instance.Status == "active" && model.Status == "active" {
 		effective = "active"
 	}
 	maps.Copy(properties, map[string]any{
