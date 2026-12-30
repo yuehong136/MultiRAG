@@ -1,4 +1,4 @@
-"""Inspect an offline tenant and upgrade only equivalent RAPTOR tree options.
+"""Inspect an offline tenant and upgrade reviewed RAPTOR settings.
 
 No database defaults are read. See docs/database-migration.md for the
 review, apply, and rollback protocol.
@@ -33,6 +33,45 @@ def _check_parser(config: Any) -> None:
         ParserRaptorSettings.from_stored(config["raptor"])
     except ValueError as exc:
         raise Blocked("reselect parser RAPTOR options and rebuild summaries") from exc
+
+
+def _parser_changes(db: Database, original: str) -> str:
+    """Promote only the known extension field, without rewriting unrelated JSON."""
+    config = json.loads(original)
+    options = config.get("raptor") if isinstance(config, dict) else None
+    if not isinstance(options, dict):
+        _check_parser(config)
+        return original
+    promote = "ext" in options
+    if promote:
+        ext = options["ext"]
+        if not isinstance(ext, dict) or set(ext) - {"clustering_threshold"}:
+            raise Blocked("review unknown RAPTOR extensions")
+    budget = options.get("max_token")
+    raise_budget = type(budget) is int and 0 <= budget < 512
+    if not promote and not raise_budget:
+        _check_parser(config)
+        return original
+    # Compare and copy the original jsonb values in PostgreSQL. A Python
+    # float round trip can discard precision or mask a threshold conflict.
+    result = db.execute(
+        """
+        WITH source AS (SELECT %s::jsonb AS body),
+        options AS (SELECT body, body->'raptor' AS opts FROM source)
+        SELECT jsonb_set(body,'{raptor}',(opts - 'ext')
+                    || coalesce(opts->'ext','{}'::jsonb)
+                    || CASE WHEN %s THEN '{"max_token":512}'::jsonb ELSE '{}'::jsonb END)::text AS body,
+               (opts ? 'clustering_threshold' AND (opts->'ext') ? 'clustering_threshold'
+                  AND opts->'clustering_threshold' IS DISTINCT FROM opts#>'{ext,clustering_threshold}') AS conflict
+          FROM options
+        """,
+        (original, raise_budget),
+    ).fetchone()
+    if not result or result["conflict"]:
+        raise Blocked("review conflicting RAPTOR thresholds")
+    changed = str(result["body"])
+    _check_parser(json.loads(changed))
+    return changed
 
 
 def _template_changes(db: Database, original: str) -> str:
@@ -98,9 +137,12 @@ def _inventory(db: Database, target: Row, tenant: str, lock: bool) -> Plan:
             if r.get("run") == "1":
                 plan.record(table, r["id"], "active ingestion")
             try:
-                _check_parser(json.loads(r["body"] or "null"))
+                changed = _parser_changes(db, r["body"] or "null")
             except Blocked as exc:
                 plan.record(table, r["id"], str(exc))
+            else:
+                if changed != r["body"]:
+                    plan.changes.append(Change(table, r["id"], r["xmin"], r["body"], changed))
     for r in read(GROUP, sql.SQL("SELECT id,xmin::text,templates::text AS body FROM t_ai_compilation_template_groups WHERE tenant_id=%s"), (tenant,)):
         try:
             changed = _template_changes(db, r["body"] or "null")

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -9,7 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Base, CompilationTemplateGroup, Document, Knowledgebase, Task
-from scripts.migrate_raptor_settings import DSN, GROUP, run
+from scripts.migrate_raptor_settings import DATASET, DOCUMENT, DSN, GROUP, run
 from scripts.offline_json_migration import Blocked
 
 pytestmark = pytest.mark.integration
@@ -105,3 +106,49 @@ def test_review_and_restore_raptor_settings(pg_scratch_engine: sa.Engine, tmp_pa
     with pytest.raises(Blocked, match="concurrent edit"):
         run(*args, rollback=applied["rollback_digest"], backup=next_backup, writers_stopped=True)
     verify(True)
+
+
+def test_offline_parser_promotion_preserves_zero_and_rolls_back(pg_scratch_engine: sa.Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = pg_scratch_engine
+    Base.metadata.create_all(engine, tables=[model.__table__ for model in (CompilationTemplateGroup, Knowledgebase, Document, Task)])
+    tenant, other, kb, foreign, doc = (uuid4().hex for _ in range(5))
+    database = engine.url.database
+    assert database
+    args = database, tenant
+    monkeypatch.setenv(DSN, engine.url.set(drivername="postgresql").render_as_string(hide_password=False))
+    tmp_path.chmod(0o700)
+    backup = tmp_path / "verified.json"
+    old = {"raptor": {"ext": {"clustering_threshold": 0}, "clustering_ratio": 0, "max_token": 128, "prompt": "private-template", "extension": {"keep": True}}, "chunk_token_num": 768}
+    current = {"raptor": {**old["raptor"], "clustering_threshold": 0, "max_token": 512}, "chunk_token_num": 768}
+    del current["raptor"]["ext"]
+    with Session(engine) as db:
+        db.add_all([Knowledgebase(id=key, tenant_id=user, created_by=user, name="Research", embd_id="controlled", parser_config=old) for key, user in [(kb, tenant), (foreign, other)]])
+        db.add(Document(id=doc, kb_id=kb, name="notes.txt", type="txt", parser_id="naive", parser_config=old, created_by=tenant))
+        db.commit()
+
+    def verify(expected: dict[str, Any]) -> None:
+        with Session(engine) as db:
+            assert db.get(Knowledgebase, kb).parser_config == db.get(Document, doc).parser_config == expected
+            assert db.get(Knowledgebase, foreign).parser_config == old
+
+    first = run(*args)
+    assert not first["blocked"] and [change["table"] for change in first["changes"]] == [DATASET, DOCUMENT]
+    assert "private-template" not in json.dumps(first)
+    verify(old)
+    executed = run(*args, apply=first["digest"], backup=backup, writers_stopped=True)
+    assert executed["verified"] == 2 and not run(*args)["changes"]
+    verify(current)
+    assert run(*args, rollback=executed["rollback_digest"], backup=backup, writers_stopped=True)["verified"] == 2
+    verify(old)
+    for patch in ({"clustering_threshold": 0.1}, {"ext": {"unknown": False}}, {"max_token": True}, {"max_token": -1}, {"tree_builder": "psi"}, {"threshold": 0.4}):
+        with Session(engine) as db:
+            db.get(Document, doc).parser_config = {"raptor": {**old["raptor"], **patch}}
+            db.commit()
+        report = run(*args)
+        assert len(report["blocked"]) == 1 and report["blocked"][0]["table"] == DOCUMENT
+        refused = tmp_path / "refused.json"
+        with pytest.raises(Blocked, match="ambiguous"):
+            run(*args, apply=report["digest"], backup=refused, writers_stopped=True)
+        assert not refused.exists()
+        with Session(engine) as db:
+            assert db.get(Knowledgebase, kb).parser_config == old

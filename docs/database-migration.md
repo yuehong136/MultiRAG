@@ -391,7 +391,13 @@ python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT"
 python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT"
 ```
 
-脚本检查知识库、文档和编译模板组。只自动替换树模板中能准确表达的分组设置。
+脚本检查知识库、文档和编译模板组。知识库和文档中，只有离线脚本会提取
+`parser_config.raptor.ext.clustering_threshold` 到同名平铺字段，保留显式的 0，并将
+0–511 的整数 `max_token` 提到 512。预览时核对这些记录，预算提高可能增加模型用量。
+空 `ext` 或两处阈值相同可以删除旧容器。两处值不一致、`ext` 中还有其他配置、
+负数、非整数和已退役算法参数会阻止写入。线上请求与 Web 表单只使用现行字段。
+
+树模板只自动替换能准确表达的分组设置。
 原有 `tree_order` 为 2、4、5、10 时，`clustering_threshold` 分别为 0.5、0.25、0.2、0.1，
 `clustering_ratio` 为 1。其他模板和用户提示词原样保留。聚类算法和摘要格式已更新，
 升级参数不保证重建后产生相同的分组和文本。
