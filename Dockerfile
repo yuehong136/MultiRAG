@@ -134,8 +134,9 @@ RUN mkdir -p /mirror && \
     sed -i 's/daemonize no/daemonize yes/' /etc/redis/redis.conf && \
     sed -i 's/# supervised no/supervised systemd/' /etc/redis/redis.conf && \
     echo "pidfile /var/run/redis.pid" >> /etc/redis/redis.conf
-#将本地/mirror下的所有文件复制到容器中/mirror
-COPY mirror/ /mirror/
+# 解释器从 mirror/ 的离线包安装，系列由 .python-version 决定。补丁版本取自 UV_VERSION 内置的下载表，
+# 升级 uv 或换系列时要同步更换离线包，否则下面的安装会找不到文件而失败。
+COPY mirror/ .python-version /mirror/
 
 ENV PYTHONDONTWRITEBYTECODE=1 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 ENV PATH=/root/.local/bin:$PATH
@@ -167,7 +168,7 @@ RUN --mount=type=bind,from=multirag_deps,source=/,target=/deps \
         echo "Expected uv $UV_VERSION from $MULTIRAG_DEPS_IMAGE, got $actual_uv_version" >&2; \
         exit 1; \
     fi; \
-    uv python install 3.12.10 && \
+    uv --directory /mirror python install && \
     rm -rf /mirror
 
 # 只复制镜像构建期必需的 DeepDoc 资源。运行时 embedding/rerank
@@ -221,7 +222,7 @@ RUN --mount=type=cache,id=multirag_apt,target=/var/cache/apt,sharing=locked \
     rm -rf /var/lib/apt/lists/*
 
 # install dependencies from uv.lock file
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock .python-version ./
 
 # https://github.com/astral-sh/uv/issues/10462
 # uv records index url into uv.lock but doesn't failover among multiple indexes
@@ -238,7 +239,7 @@ RUN --mount=type=cache,id=multirag_uv,target=/root/.cache/uv,sharing=locked \
             -e 's|https://gitee.com/infiniflow/graspologic.git|https://github.com/infiniflow/graspologic.git|g' \
             pyproject.toml uv.lock; \
     fi; \
-    uv sync --python 3.12 --frozen --all-extras && \
+    uv sync --frozen --all-extras && \
     # Ensure pip is available in the venv for runtime package installation (fixes #12651)
     .venv/bin/python3 -m ensurepip --upgrade
 

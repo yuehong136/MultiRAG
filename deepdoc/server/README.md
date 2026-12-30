@@ -29,8 +29,8 @@ HF_HUB_OFFLINE=1 MULTIRAG_DEEPDOC__DLA_URL='' uv run --no-sync python -m uvicorn
 普通构建支持注入 PDFEngine 和 DocAnalyzer。真实 PDF 引擎使用 CGO 与 `pdf_native` 标签。下列脚本按 go.mod 对应版本安装 pdf_oxide 原生库，通过 pypdfium2 查找 PDFium，在临时目录生成多页、中文、旋转裁剪、扫描件和表格样本，计算 pdfplumber 对照，再用 race 检查执行测试。首次运行需能访问包源与原生库发布包。脚本不覆盖已有的 `testdata/pdfs`。
 
 ```sh
-uv run --no-project --python 3.12 --script scripts/test_go_pdf.py
-OSSDEEPDOC_URL=http://127.0.0.1:9390 uv run --no-project --python 3.12 --script scripts/test_go_pdf.py --integration
+uv run --no-project --script scripts/test_go_pdf.py
+OSSDEEPDOC_URL=http://127.0.0.1:9390 uv run --no-project --script scripts/test_go_pdf.py --integration
 ```
 
 调用方以 `NewEngine(data)` 打开 PDF 并负责 Close，使用 `inference.NewInferenceClient(baseURL)` 显式指定受信任的 OSS 服务，交给 `parser.NewParser(pdftype.DefaultParserConfig(), client).Parse(ctx, engine)`。其中 `parser`、`inference` 和 `pdftype` 依次来自 `internal/deepdoc/parser/pdf`、其 `inference` 和 `type` 子包。书签按原始顺序写入 `ParseResult.Outlines`，层级从 0 开始，页码从 1 开始，无目标的分组书签回退至第 1 页。调用方需同时检查返回错误和 `ParseResult.PageErrors`。部分页面识别失败时，可读取成功页面和失败诊断。服务不可用时，含文字层的页面仍能用嵌入文字。此库不自动修改上传服务或切换生产任务执行器。

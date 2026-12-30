@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="./pyproject.toml"><img src="https://img.shields.io/badge/version-0.9.9-176B52?style=flat-square&amp;labelColor=202D29" alt="Project version 0.9.9"></a>
-  <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.12%20%7C%203.13-176B52?style=flat-square&amp;labelColor=202D29" alt="Python 3.12 / 3.13"></a>
+  <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.13-176B52?style=flat-square&amp;labelColor=202D29" alt="Python 3.13"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-176B52?style=flat-square&amp;labelColor=202D29" alt="Apache 2.0 license"></a>
 </p>
 
@@ -253,10 +253,10 @@ The [API](./api) handles requests. [Workers](./core/svr/README.md) parse and ind
 
 ## Develop from source
 
-Use Python 3.12 or 3.13 and a uv version in the range specified by [`pyproject.toml`](./pyproject.toml). Run these commands from the repository root to prepare OCR assets and start only the supporting services with Compose. Before reusing existing volumes, read the [migration warning](#self-hosting).
+Use a uv version in the range specified by [`pyproject.toml`](./pyproject.toml); it selects Python 3.13 from [`.python-version`](./.python-version). Run these commands from the repository root to prepare OCR assets and start only the supporting services with Compose. Before reusing existing volumes, read the [migration warning](#self-hosting).
 
 ```bash
-uv sync --python 3.12 --group dev --frozen
+uv sync --group dev --frozen
 uv run --no-sync python scripts/provision_test_assets.py
 export DOC_ENGINE=milvus
 docker compose -f docker/docker-compose-base.yml --profile milvus up -d

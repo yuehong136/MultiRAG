@@ -15,7 +15,7 @@ MultiRAG 的 MCP 运行时于 2026-12-22 UTC 复核。其它组件及 of_mcp 仍
 
 | 组件 | 当前仓库 | 最近核验的官方最新 | 本项目目标 | 处理方式 |
 |---|---|---|---|---|
-| Python | MultiRAG `>=3.12,<3.14`；of_mcp `>=3.12` | — | 保持各仓声明范围 | 不降级 |
+| Python | MultiRAG `>=3.13,<3.14`（2026-12-30 起不再支持 3.12）；of_mcp `>=3.12` | — | 保持各仓声明范围 | 不降级 |
 | `lark-oapi` | 声明 `>=1.7.2,<2`，lock 为 **1.7.2** | **1.7.3**（2026-08-23 PyPI） | 保持已验证 1.7.2；1.7.3 另立版本任务 | EIM-F1/I4.1 已完成 1.7.2 契约；U15 不升级依赖，继续使用现有 WS/IM/CardKit typed OpenAPI；2026-12-08 起只有 Channel worker 使用，I4 改为 httpx 直连（EIM-ADR-30） |
 | `lark-channel-sdk` | 未安装 | **1.2.0** | `>=1.2.0,<2` | 本轮只作 U15 参考；EIM-C5 PoC 通过后才引入 |
 | MCP Python SDK `mcp` | MultiRAG `>=2.4.0,<3` | [2.4.0](https://pypi.org/project/mcp/2.4.0/) | 出站用官方 Client | 更新后复跑协议矩阵 |

@@ -3,8 +3,8 @@ name = "multirag"
 version = "0.9.9"
 description = "基于RAG、Agent、Workflow体系赋能LLM应用"
 readme = "README.md"
-# CI 矩阵 3.12/3.13、Docker 3.12.10；将解析限制在已有消费者的解释器系列内。
-requires-python = ">=3.12,<3.14"
+# 只支持一个解释器系列。换版本时改 .python-version 和这里；CI、镜像、ruff 与 mypy 都跟随这两处。
+requires-python = ">=3.13,<3.14"
 dependencies = [
     "aiohttp>=3.14.3,<4.0.0",
     "akshare>=1.15.78,<2.0.0",
@@ -14,8 +14,7 @@ dependencies = [
     "asana>=5.2.2",
     "atlassian-python-api==4.0.7",
     # Discord voice support uses audioop, removed from the Python 3.13 stdlib.
-    # Keep its explicit 3.13+ backfill; Python 3.12 retains the stdlib module.
-    "audioop-lts>=0.2.1; python_version >= '3.13'",
+    "audioop-lts>=0.2.1",
     # Speech of a model that answers in raw sound, as MP3, Opus, AAC or FLAC. The wheel brings FFmpeg along.
     "av>=19.1.0",
     "azure-identity>=1.25.3",
@@ -262,7 +261,7 @@ required-version = ">=0.13.10,<0.14"
 # Crawl4AI's fork installs the same litellm namespace as our direct dependency.
 # Keep one owner of those modules so install order cannot change the runtime.
 # scholarly declares its documentation theme as a runtime requirement and never imports it.
-# The theme brings Sphinx, whose releases for Python 3.12 hold docutils below the fixed 0.23.1
+# The theme brings Sphinx, which would again bound docutils, fixed only from 0.23.1 on
 # (GHSA-c3cf-rq9c-2hg9, GHSA-v94f-35v7-v735).
 exclude-dependencies = ["unclecode-litellm", "sphinx-rtd-theme"]
 override-dependencies = [
@@ -275,10 +274,9 @@ override-dependencies = [
     # override 是唯一出路；日落点 = 弃用或内联 moodlepy 连接器
     "attrs>=23.1.0",
     "cattrs>=23.1.0",
-    # NumPy 1.26 has no CPython 3.13 wheels. Infinity/graspologic still declare
-    # numpy<2; use NumPy 2 only on 3.13 and retain numba 0.61's <2.2 bound.
-    "numpy>=1.26.4,<2; python_version < '3.13'",
-    "numpy>=2.1,<2.2; python_version >= '3.13'",
+    # Infinity/graspologic still declare numpy<2, which has no CPython 3.13 wheels.
+    # Retain numba 0.61's <2.2 bound.
+    "numpy>=2.1,<2.2",
 ]
 constraint-dependencies = [
     # Exact public upstream PR #4214 patch, pending an equivalent fixed release.
@@ -508,7 +506,7 @@ forbidden_modules = [
 
 [tool.ruff]
 line-length = 200
-target-version = "py312"
+# target-version 由 requires-python 推断
 # 仅排除根目录的 server/、internal/（停滞的并行实现）；
 # 用 dir/** 形式锚定仓库根，避免误伤 admin/server、mcp/server 等活代码
 extend-exclude = ["server/**", "internal/**", "core/svr/discord_svr.py", "temp/**", "tmp/**"]
@@ -521,7 +519,7 @@ select = [
     "F",               # pyflakes
     "W",               # pycodestyle warnings
     "I",               # isort
-    "UP",              # pyupgrade（py3.12 语法现代化）
+    "UP",              # pyupgrade（按 requires-python 做语法现代化）
     "B",               # flake8-bugbear
     "C4",              # flake8-comprehensions
     "RUF",             # ruff 专有规则
@@ -586,8 +584,8 @@ known-first-party = ["api", "common", "core", "agent", "deepdoc", "workflow", "w
 # 禁止为换绿而扩 exclude 或降低严格度。
 # ============================================================
 [tool.mypy]
-python_version = "3.12"
-# 检查目标平台与 python_version 一样固定，不随主机变化：CI typecheck（ubuntu-latest）
+# 语言版本取运行 mypy 的解释器，即 .python-version 固定的系列。
+# 检查目标平台固定，不随主机变化：CI typecheck（ubuntu-latest）
 # 与生产均为 Linux。Windows 上 `uv run --no-sync mypy` 由此与 CI 同范围、同结果，
 # 仅限 POSIX 的 scripts/secure_leave_e2e.py（fcntl、os.getpgid 等）照常受检；CI 不受影响。
 # 代价同 CI 现状：`sys.platform == "win32"` 分支视为不可达而不检查，可临时加 --platform win32。

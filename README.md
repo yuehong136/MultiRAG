@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="./pyproject.toml"><img src="https://img.shields.io/badge/version-0.9.9-176B52?style=flat-square&amp;labelColor=202D29" alt="项目版本 0.9.9"></a>
-  <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.12%20%7C%203.13-176B52?style=flat-square&amp;labelColor=202D29" alt="Python 3.12 / 3.13"></a>
+  <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.13-176B52?style=flat-square&amp;labelColor=202D29" alt="Python 3.13"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-176B52?style=flat-square&amp;labelColor=202D29" alt="Apache 2.0 许可证"></a>
 </p>
 
@@ -254,10 +254,10 @@ flowchart TB
 
 ## 从源码开发
 
-使用 Python 3.12 或 3.13 和 [`pyproject.toml`](./pyproject.toml) 指定范围内的 uv。以下命令在仓库根目录执行，准备 OCR 启动资源，仅用 Compose 启动基础服务。复用旧数据卷前先查看[迁移提醒](#self-hosting)。
+使用 [`pyproject.toml`](./pyproject.toml) 指定范围内的 uv，它会按 [`.python-version`](./.python-version) 选用 Python 3.13。以下命令在仓库根目录执行，准备 OCR 启动资源，仅用 Compose 启动基础服务。复用旧数据卷前先查看[迁移提醒](#self-hosting)。
 
 ```bash
-uv sync --python 3.12 --group dev --frozen
+uv sync --group dev --frozen
 uv run --no-sync python scripts/provision_test_assets.py
 export DOC_ENGINE=milvus
 docker compose -f docker/docker-compose-base.yml --profile milvus up -d

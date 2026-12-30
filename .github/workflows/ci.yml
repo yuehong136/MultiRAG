@@ -68,17 +68,11 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # dev 工具组（ruff/import-linter/门禁脚本）已验证 3.13 可跑，两版本均必过；
-    # 版本无关的锁文件一致性检查只在 3.12 跑一次省时避噪。
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version-file: .python-version
       - uses: astral-sh/setup-uv@v7
         with:
           # 与本地工具链、uv.lock 产出版本对齐（pyproject [tool.uv] required-version
@@ -87,10 +81,9 @@ jobs:
           version: "0.13.10"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - run: uv sync --python ${{ matrix.python-version }} --only-group dev --frozen
+      - run: uv sync --only-group dev --frozen
       # 锁文件一致性：pyproject 改了但 uv.lock 未更新即失败
       - run: uv lock --check
-        if: matrix.python-version == '3.12'
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync ruff check --output-format=github .
       # 分层依赖契约（grimp 静态解析，无需项目运行时依赖）
@@ -134,17 +127,10 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    # 3.12/3.13 双版本均必过（3.13 已于 2026-07-09 首次 CI 全绿后转正）；
-    # 3.14 待评估主开发版本切换时一并考虑。
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-python
         with:
-          python-version: ${{ matrix.python-version }}
           tokenizer: 'true'
       # rag_tokenizer/synonym 运行时需要 NLTK 语料（与 download_deps.py 清单一致）
       - name: Provision NLTK corpora
@@ -156,16 +142,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
       - run: uv run --no-sync pytest tests/unit -q --cov --cov-branch --cov-report=xml:coverage-unit.xml
       - name: Export the Python Channel schema for the Go DAO test
-        if: matrix.python-version == '3.12'
         run: uv run --no-sync python -m scripts.ci_go_channel_schema "$RUNNER_TEMP/channel.sql"
       - uses: actions/upload-artifact@v4
-        if: matrix.python-version == '3.12'
         with:
           name: go-channel-schema
           path: ${{ runner.temp }}/channel.sql
           if-no-files-found: error
       - uses: codecov/codecov-action@v5
-        if: ${{ !cancelled() && matrix.python-version == '3.12' }}
+        if: ${{ !cancelled() }}
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
@@ -271,11 +255,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The DOCX scripts need 3.13. Without it uv downloads one from the mirror
-      # in pyproject.toml, which hosted runners cannot rely on.
+      # Without this interpreter uv downloads one from the mirror in pyproject.toml,
+      # which hosted runners cannot rely on.
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
+          python-version-file: .python-version
       - uses: astral-sh/setup-uv@v7
         with:
           version: '0.13.10'
@@ -304,13 +288,13 @@ jobs:
           docker logs --tail 100 ci-go-minio
           exit 1
       - name: Native PDF rendering, extraction and Python comparison
-        run: uv run --no-project --python 3.12 --script scripts/test_go_pdf.py
+        run: uv run --no-project --script scripts/test_go_pdf.py
       - name: Native DOCX extraction with generated Word documents
         env:
           OFFICE_OXIDE_PREFIX: ${{ runner.temp }}/native/office_oxide
         run: |
-          uv run --no-project --python 3.13 --script ragflow_deps/download_deps.py --go-native-linux-amd64 "$RUNNER_TEMP/native" --go-native-component office_oxide
-          uv run --no-project --python 3.13 --script scripts/test_go_docx.py
+          uv run --no-project --script ragflow_deps/download_deps.py --go-native-linux-amd64 "$RUNNER_TEMP/native" --go-native-component office_oxide
+          uv run --no-project --script scripts/test_go_docx.py
       - name: Build, vet and separate command binaries
         run: |
           set -euo pipefail

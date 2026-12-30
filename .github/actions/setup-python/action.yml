@@ -1,9 +1,6 @@
 name: Locked Python test environment
 description: Sync frozen dependencies and prepare test assets on request.
 inputs:
-  python-version:
-    default: '3.12'
-    description: Python interpreter
   eval:
     default: 'false'
     description: Include the optional local quality dependencies
@@ -18,7 +15,7 @@ runs:
   steps:
     - uses: actions/setup-python@v6
       with:
-        python-version: ${{ inputs.python-version }}
+        python-version-file: .python-version
     - uses: astral-sh/setup-uv@v7
       with:
         version: '0.13.10'
@@ -26,14 +23,13 @@ runs:
         cache-dependency-glob: uv.lock
     - shell: bash
       env:
-        PYTHON_VERSION: ${{ inputs.python-version }}
         INCLUDE_EVAL: ${{ inputs.eval }}
       run: |
         set -euo pipefail
         groups=(--group dev)
         if [[ "$INCLUDE_EVAL" == true ]]; then groups+=(--group eval); fi
         for attempt in 1 2 3; do
-          if uv sync --python "$PYTHON_VERSION" "${groups[@]}" --frozen; then exit 0; fi
+          if uv sync "${groups[@]}" --frozen; then exit 0; fi
           echo "Dependency sync failed (attempt $attempt)" >&2
           sleep 15
         done

@@ -194,7 +194,7 @@ Linux 也支持已有的 `.so` 安装。macOS 的 0.1.2 动态库带有构建机
 `PDFIUM_STATIC_PREFIX` 下需有 `lib/libpdfium.a`，Linux 另需同目录的 `libc++.a`、
 `libc++abi.a` 和 PATH 中的 `ld.lld`。`PDF_OXIDE_PREFIX` 下需有
 `lib/<GOOS>_<GOARCH>/libpdf_oxide.a`。两个构建标签可用逗号组合。
-Linux x86-64 可在仓库根目录用 Python 3.12 及以上运行
+Linux x86-64 可在仓库根目录用 Python 3.13 运行
 `python3 ragflow_deps/download_go_deps.py`，同时准备两种 Linux 架构的 Stagehand 服务程序和
 三份 x86-64 原生库。加 `--china-mirrors` 可改走镜像。文件缓存在 `ragflow_deps/`，
 校验通过后将原生库解包到 `~/multirag-native-libs/`。仅需静态库时可运行
@@ -208,7 +208,7 @@ Linux x86-64 可在仓库根目录用 Python 3.12 及以上运行
 DeepDoc 的 `internal/deepdoc/parser/docx.Parse` 将 Word 标题、段落、表格和图片按顺序转成共享 Section。
 该接口要求 CGO 和 `office_oxide` 标签，缺少原生支持时返回错误。独立 ingestion CLI 的 OOXML 解析路径保持原有输出。
 Linux amd64 只准备 DOCX 依赖时，在上述下载命令末尾加 `--go-native-component office_oxide`。
-将 `OFFICE_OXIDE_PREFIX` 指向包含 `include` 和 `lib` 的 `office_oxide` 目录后可运行 `uv run --no-project --python 3.13 --script scripts/test_go_docx.py`。
+将 `OFFICE_OXIDE_PREFIX` 指向包含 `include` 和 `lib` 的 `office_oxide` 目录后可运行 `uv run --no-project --script scripts/test_go_docx.py`。
 脚本在临时目录创建 Word 文档，用 python-docx 生成对照结果并执行 Go 原生竞态测试。
 
 ### 构建 Go 入口
