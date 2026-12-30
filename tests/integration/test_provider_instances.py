@@ -2640,13 +2640,16 @@ def test_instance_catalog_is_additive_scoped_and_atomic(http: tuple[Any, ...], m
     presets = [
         {"llm_name": "catalog-chat", "mdl_type": "chat", "max_tokens": 42},
         {"llm_name": "org/voice", "mdl_type": "tts", "max_tokens": 0},
-        {"llm_name": "new-chat", "mdl_type": "chat", "max_tokens": 100000, "features": ["is_tools", "thinking"]},
+        {"llm_name": "new-chat", "mdl_type": "chat", "max_tokens": 100000, "max_completion_tokens": 12000, "features": ["is_tools", "thinking"]},
     ]
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": presets}])
     refreshed = client.get(path + "/model-catalog")
     assert refreshed.status_code == 200 and refreshed.headers["cache-control"] == "no-store"
     catalog = refreshed.json()["data"]
     assert catalog["total"] == 3 and catalog["version"] != original["version"]
+    (imported,) = (item for item in catalog["items"] if item["model_name"] == "new-chat")
+    assert (imported["max_tokens"], imported["max_output"]) == (100000, 12000)
+    assert "context_length" not in imported
     models = [
         {"model_name": "org/voice", "model_types": ["tts"], "max_tokens": 0},
         {"model_name": "catalog-chat", "model_types": ["embedding"], "max_tokens": 42},
@@ -2655,6 +2658,7 @@ def test_instance_catalog_is_additive_scoped_and_atomic(http: tuple[Any, ...], m
     names = [model["model_name"] for model in models]
     selection = {"models": models, "version": catalog["version"], "remote": False}
     url = path + "/model-imports"
+    assert client.post(url, json={**selection, "models": [{**models[2], "max_output": 999999}]}).status_code == 422
     assert client.post(url, json={**selection, "version": original["version"]}).status_code == 409
     assert client.post(url.replace(first["id"], second["id"]), json=selection).status_code == 409
     assert client.post(url, json={"model_names": names, "version": catalog["version"], "remote": False}).status_code == 422
@@ -2680,6 +2684,8 @@ def test_instance_catalog_is_additive_scoped_and_atomic(http: tuple[Any, ...], m
         rows = {row.model_name: row for row in db.scalars(select(TenantModel).where(TenantModel.instance_id == first["id"]))}
         assert set(rows) == set(names)
         assert rows["org/voice"].max_tokens == 0 and rows["org/voice"].model_types == ["tts"]
+        assert rows["new-chat"].extra["max_output"] == 12000
+        assert "max_output" not in rows["org/voice"].extra
         assert rows["new-chat"].max_tokens == 65536 and not rows["new-chat"].is_tools
         assert set(rows["new-chat"].model_types) == {"chat", "image2text"} and rows["new-chat"].extra["thinking"] is True
         assert rows["catalog-chat"].id == existing["id"] and rows["catalog-chat"].status == "inactive"

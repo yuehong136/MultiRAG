@@ -44,6 +44,7 @@ class ModelMetadata:
     max_tokens: int = 8192
     features: list[str] = field(default_factory=list)
     display_name: str = ""
+    max_output: int | None = None
 
 
 def fish_access_token(key: str) -> str:
@@ -148,6 +149,14 @@ def context_length(*values: Any) -> int:
             raise DiscoveryError("Invalid model context length")
         return value
     return 8192
+
+
+def output_limit(value: Any) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or not 0 <= value <= 2147483647:
+        raise DiscoveryError("Invalid model output limit")
+    return value
 
 
 def _string_list(value: Any) -> list[str]:
@@ -408,8 +417,9 @@ class OpenAIAPICompatible(Base):
                 return None
             supported = supported | {"speech2text", "tts"}
         types = [value for value in inferred if value in supported]
-        context = context_length(*(model.get(key) for key in ("max_tokens", "max_completion_tokens", "context_length", "max_model_len")))
-        return ModelMetadata(name, types, context, [], name) if types else None
+        context = context_length(model.get("context_length"), model.get("max_model_len"), model.get("max_tokens"))
+        output = output_limit(model.get("max_completion_tokens")) if {"chat", "image2text"}.intersection(types) else None
+        return ModelMetadata(name, types, context, [], name, output) if types else None
 
     async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
         base = endpoint(self.base_url)
@@ -684,8 +694,8 @@ class OpenRouter(OpenAIAPICompatible):
         if types == ["embedding"]:
             return ModelMetadata(name, types, context_length(model.get("context_length"), top.get("context_length")), [], name)
         features = (["is_tools"] if "tools" in parameters else []) + (["thinking"] if {"reasoning", "include_reasoning"} & set(parameters) else [])
-        context = context_length(top.get("max_completion_tokens"), model.get("context_length"), top.get("context_length"))
-        return ModelMetadata(name, types, context, features, name)
+        context = context_length(model.get("context_length"), top.get("context_length"))
+        return ModelMetadata(name, types, context, features, name, output_limit(top.get("max_completion_tokens")))
 
     async def get_model_list(self) -> list[ModelMetadata]:
         base = endpoint(self.base_url or "https://openrouter.ai/api/v1")

@@ -27,7 +27,7 @@ from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.langfuse_service import TenantLangfuseService
-from api.db.services.llm_service import LLMBundle, bundle_trace_scope, llm_bundle_scope
+from api.db.services.llm_service import LLMBundle, bound_chat_output, bundle_trace_scope, llm_bundle_scope
 from api.db.services.tenant_llm_service import start_langfuse_observation
 from api.identity.run_context import RunContext
 from api.utils.dataset_search import normalize_search_mode, saved_search_mode, validate_search_config
@@ -1227,8 +1227,7 @@ def chat(
     prompt = msg[0]["content"]
 
     # 调整生成配置中的最大token数
-    if "max_tokens" in gen_conf:
-        gen_conf["max_tokens"] = min(gen_conf["max_tokens"], max_tokens - used_token_count)
+    gen_conf = bound_chat_output(gen_conf, llm_model_config, max_tokens - used_token_count)
 
     def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal embd_mdl, prompt_config, knowledges, kwargs, kbinfos, prompt, retrieval_ts, questions, langfuse_generation
@@ -1651,8 +1650,7 @@ async def async_chat(
     assert len(msg) >= 2, f"message_fit_in has bug: {msg}"
     prompt = msg[0]["content"]
 
-    if "max_tokens" in gen_conf:
-        gen_conf["max_tokens"] = min(gen_conf["max_tokens"], max_tokens - used_token_count)
+    gen_conf = bound_chat_output(gen_conf, llm_model_config, max_tokens - used_token_count)
 
     async def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal embd_mdl, prompt_config, knowledges, kwargs, kbinfos, prompt, retrieval_ts, questions, langfuse_generation

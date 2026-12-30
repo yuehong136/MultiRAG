@@ -122,7 +122,11 @@ async def import_models(db: AsyncSession, owner: str, provider_name: str, instan
         service.validate_video_model(provider.provider_name, name, model.model_types)
         service.validate_options(provider.provider_name, model.model_types, {**model.extra, "is_tools": model.is_tools})
         thinking = "chat" in model.model_types and "thinking" in candidates[name].features
-        added.append(service.registered_model(provider, instance, model, extra={"thinking": thinking}))
+        extra: dict[str, bool | int] = {"thinking": thinking}
+        output = candidates[name].max_output
+        if output is not None and {"chat", "image2text"}.intersection(model.model_types):
+            extra["max_output"] = output
+        added.append(service.registered_model(provider, instance, model, extra=extra))
     db.add_all(added)
     await db.flush()
     return {"instance_id": instance.id, "added": [service.model_projection(model, instance, provider) for model in added], "skipped": skipped}

@@ -109,7 +109,7 @@ def page(items: list[Any], request: Request) -> dict[str, Any]:
 
 def catalog_page(provider: str, declarations: Sequence[ModelRegistration], request: Request) -> dict[str, Any]:
     ranks = model_ranks()
-    items = [{**model.model_dump(), "rank": ranks.get((provider, model.model_name), 500)} for model in declarations]
+    items = [{**model.model_dump(by_alias=True), "rank": ranks.get((provider, model.model_name), 500)} for model in declarations]
     return page(sorted(items, key=lambda item: (-item["rank"], item["model_name"])), request)
 
 

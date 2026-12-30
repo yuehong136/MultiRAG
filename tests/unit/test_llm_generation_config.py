@@ -242,3 +242,29 @@ def test_sync_vision_cleaning_preserves_callers_config() -> None:
     model.client = SimpleNamespace(messages=SimpleNamespace(create=complete))
     assert model.chat("", [], config) == ("answer", 3)
     assert config == before
+
+
+@pytest.mark.parametrize(
+    ("requested", "limit", "remaining", "expected"),
+    [
+        (128, 64000, 196000, 128),
+        (90000, 64000, 196000, 64000),
+        (90000, 64000, 31, 31),
+        (None, 64000, 196000, 64000),
+        (None, None, 196000, None),
+        (None, 0, 196000, None),
+    ],
+)
+def test_generation_budgets_use_only_output_and_available_context(requested: int | None, limit: int | None, remaining: int, expected: int | None) -> None:
+    from api.db.services.llm_service import bound_chat_output
+
+    config = {"max_tokens": requested} if requested is not None else {}
+    model = {"max_tokens": 200000, "max_output": limit}
+    original = dict(config)
+    assert bound_chat_output(config, model, remaining).get("max_tokens") == expected
+    assert config == original
+    with pytest.raises(ValueError):
+        bound_chat_output(config, model, 0)
+    with pytest.raises(ValueError):
+        bound_chat_output({"max_tokens": -1}, model, remaining)
+    assert bound_chat_output({"max_tokens": 0}, model, remaining)["max_tokens"] == 0

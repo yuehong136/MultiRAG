@@ -201,6 +201,23 @@ class _TraceObservation:
                 logging.warning("Langfuse model observation end failed")
 
 
+def bound_chat_output(gen_conf: dict[str, Any] | None, model_config: dict[str, Any], remaining: int | None = None) -> dict[str, Any]:
+    """Clamp a request without forwarding the context size as a generation default."""
+    if remaining is not None and remaining <= 0:
+        raise ValueError("Chat input exceeds the model context length")
+    config = dict(gen_conf or {})
+    limit = model_config.get("max_output")
+    if type(limit) is not int or limit <= 0:
+        limit = None
+    requested = config.get("max_tokens")
+    if requested is None and limit is None:
+        return config
+    if requested is not None and (type(requested) is not int or requested < 0):
+        raise ValueError("max_tokens must be a non-negative integer")
+    config["max_tokens"] = min(value for value in (requested, limit, remaining) if value is not None)
+    return config
+
+
 class LLMBundle(LLM4Tenant):
     # The home-page Agent uses CanvasMock without entering a Canvas run.
     agent_component: bool = False
@@ -768,9 +785,10 @@ class LLMBundle(LLM4Tenant):
 
     def _chat_request(self, gen_conf: dict[str, Any] | None, kwargs: dict[str, Any]) -> tuple[bool, dict[str, Any], dict[str, Any]]:
         """Tool use is a per-request choice. Never unbind a shared provider for a helper call."""
+        generation = bound_chat_output(gen_conf, getattr(self, "model_config", {}))
         if not kwargs.pop("allow_tools", True):
-            return False, without_tool_options(gen_conf or {}), without_tool_options(kwargs)
-        return self.is_tools and getattr(self.mdl, "is_tools", False), gen_conf or {}, kwargs
+            return False, without_tool_options(generation), without_tool_options(kwargs)
+        return self.is_tools and getattr(self.mdl, "is_tools", False), generation, kwargs
 
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> str:
         with self._using_provider():
