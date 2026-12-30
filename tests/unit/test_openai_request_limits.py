@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from core.llm import SupportedLiteLLMProvider as Provider
@@ -46,7 +46,7 @@ def test_other_model_and_backend_policies_do_not_reinterpret_legacy_limits(backe
 async def test_real_litellm_sdk_wire_uses_modern_cap(monkeypatch: pytest.MonkeyPatch, stream: bool, provider: Provider) -> None:
     sent: list[dict[str, Any]] = []
 
-    async def send(client: httpx.AsyncClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+    async def send(client: httpx2.AsyncClient, request: httpx2.Request, **kwargs: Any) -> httpx2.Response:
         assert request.url.host == "fixture.invalid"
         payload = json.loads(request.content)
         sent.append(payload)
@@ -62,7 +62,7 @@ async def test_real_litellm_sdk_wire_uses_modern_cap(monkeypatch: pytest.MonkeyP
                 "choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}],
                 "usage": usage,
             }
-            return httpx.Response(200, content="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"}, request=request)
+            return httpx2.Response(200, content="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"}, request=request)
         body = {
             "id": "owned-chat",
             "object": "chat.completion",
@@ -71,9 +71,9 @@ async def test_real_litellm_sdk_wire_uses_modern_cap(monkeypatch: pytest.MonkeyP
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
             "usage": usage,
         }
-        return httpx.Response(200, json=body, request=request)
+        return httpx2.Response(200, json=body, request=request)
 
-    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
     key = json.dumps({"api_key": "owned-fake", "api_version": "2025-04-01-preview"}) if provider == Provider.Azure_OpenAI else "owned-fake"
     model = chat.LiteLLMBase(key, "gpt-6.1-terra", "https://fixture.invalid/v1", provider=provider, max_retries=0)
     config = {"max_tokens": 53, "temperature": 0.1, "top_p": 0.9}

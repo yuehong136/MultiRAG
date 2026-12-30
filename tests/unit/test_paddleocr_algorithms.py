@@ -148,12 +148,12 @@ def test_parse_model_posts_selected_algorithm_and_honors_timeout(algorithm: Algo
         calls.append({"url": url, **kwargs})
         return Response()
 
-    monkeypatch.setattr(paddle_module.requests, "post", post)
+    monkeypatch.setattr(paddle_module.model_http, "post", post)
     sections, tables = model.parse_pdf("sample.pdf", binary=b"pdf", parse_method="pipeline", request_timeout=19)
     assert len(sections) == 2
     assert tables == []
     assert calls[0]["url"] == "http://ocr.local/service"
-    assert calls[0]["timeout"] == 19
+    assert calls[0]["timeout"] == 19 and calls[0]["allow_redirects"] is False
     assert calls[0]["headers"]["Authorization"] == "token test-token"
     assert base64.b64decode(calls[0]["json"]["file"]) == b"pdf"
 
@@ -169,7 +169,7 @@ def test_send_request_rejects_invalid_envelopes(body: Any, monkeypatch: pytest.M
         def json(self) -> Any:
             return body
 
-    monkeypatch.setattr(paddle_module.requests, "post", lambda *_args, **_kwargs: Response())
+    monkeypatch.setattr(paddle_module.model_http, "post", lambda *_args, **_kwargs: Response())
     with pytest.raises(RuntimeError, match="invalid response format"):
         PaddleOCRParser()._send_request(b"pdf", PaddleOCRConfig(api_url="http://ocr.local/service"), None)
 

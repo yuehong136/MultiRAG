@@ -51,7 +51,7 @@ def test_mistral_ocr_does_not_substitute_process_credentials(key: str | dict[str
 
 @pytest.mark.parametrize(("lang", "prompt"), [("Chinese", "请用中文"), ("English", "Please describe")])
 @pytest.mark.asyncio
-async def test_mistral_vision_isolated_from_pdf(lang: str, prompt: str) -> None:
+async def test_mistral_vision_isolated_from_pdf(lang: str, prompt: str, owned_model_http: None) -> None:
     calls: list[tuple[str, bool, dict[str, Any]]] = []
 
     class Provider(BaseHTTPRequestHandler):
