@@ -24,6 +24,7 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.utils.db_utils import bulk_insert_into_db
 from api.utils.document_parser_mode import resolve_pipeline_id
 from common import settings
+from common.asyncio_utils import finish_owned_work
 from common.constants import (
     MAXIMUM_PAGE_NUMBER,
     MAXIMUM_TASK_PAGE_NUMBER,
@@ -35,7 +36,7 @@ from common.constants import (
     TaskStatus,
 )
 from common.doc_store.doc_store_base import OrderByExpr
-from common.misc_utils import get_uuid
+from common.misc_utils import get_uuid, thread_pool_exec
 from common.time_utils import current_timestamp, get_format_time
 from core.nlp import search
 from core.utils.redis_conn import REDIS_CONN
@@ -1282,12 +1283,15 @@ class DocumentService(CommonService):
 
             else:
                 # ===== 非PDF文档：原有逻辑 =====
-                all_chunks = cls.preview_document_chunks(
-                    db,
-                    doc_id=doc_id,
-                    parser_config_override=parser_config_override,
-                    limit=None,
-                    override_parser_id=override_parser_id,
+                all_chunks = await finish_owned_work(
+                    thread_pool_exec(
+                        cls.preview_document_chunks,
+                        db,
+                        doc_id=doc_id,
+                        parser_config_override=parser_config_override,
+                        limit=None,
+                        override_parser_id=override_parser_id,
+                    )
                 )
                 session = {
                     "digest": digest,
@@ -1959,14 +1963,17 @@ class DocumentService(CommonService):
 
             else:
                 # ===== 非PDF文件：原有逻辑（一次性解析） =====
-                all_chunks = cls.preview_file_chunks(
-                    db,
-                    filename,
-                    file_bytes,
-                    parser_config_override=base_cfg,
-                    override_parser_id=override_parser_id,
-                    language=language,
-                    tenant_id=tenant_id,
+                all_chunks = await finish_owned_work(
+                    thread_pool_exec(
+                        cls.preview_file_chunks,
+                        db,
+                        filename,
+                        file_bytes,
+                        parser_config_override=base_cfg,
+                        override_parser_id=override_parser_id,
+                        language=language,
+                        tenant_id=tenant_id,
+                    )
                 )
                 session = {
                     "digest": digest,
