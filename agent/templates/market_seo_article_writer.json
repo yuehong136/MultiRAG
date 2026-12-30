@@ -55,6 +55,7 @@
                             "tools": [
                                 {
                                     "component_name": "TavilySearch",
+                                    "id": "TavilySearch:BetterSitesSend",
                                     "name": "TavilySearch",
                                     "params": {
                                         "api_key": "",
@@ -186,6 +187,7 @@
                             "tools": [
                                 {
                                     "component_name": "TavilySearch",
+                                    "id": "TavilySearch:EagerNailsRemain",
                                     "name": "TavilySearch",
                                     "params": {
                                         "api_key": "",
@@ -505,6 +507,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:BetterSitesSend",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",
@@ -618,6 +621,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:EagerNailsRemain",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",

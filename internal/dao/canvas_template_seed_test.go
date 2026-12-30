@@ -78,11 +78,26 @@ func TestCanvasBuiltinsDoNotBindModels(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("Missing built-in templates: %v", err)
 	}
-	slots, retrievals := 0, 0
+	slots, retrievals, tools := 0, 0, 0
+	var toolIDs map[string]int
 	var inspect func(any, string)
 	inspect = func(value any, file string) {
 		switch v := value.(type) {
 		case map[string]any:
+			if list, ok := v["tools"].([]any); ok {
+				for _, entry := range list {
+					tool, ok := entry.(map[string]any)
+					if !ok || tool["component_name"] == "Agent" {
+						continue
+					}
+					id, _ := tool["id"].(string)
+					if id == "" {
+						t.Errorf("%s contains a tool without an ID", file)
+					}
+					tools++
+					toolIDs[id]++
+				}
+			}
 			if v["component_name"] == "Retrieval" || v["label"] == "Retrieval" {
 				retrievals++
 				params, ok := v["params"].(map[string]any)
@@ -118,7 +133,16 @@ func TestCanvasBuiltinsDoNotBindModels(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
+		toolIDs = make(map[string]int)
 		inspect(map[string]any(row.DSL), file)
+		for id, count := range toolIDs {
+			if count != 2 {
+				t.Errorf("%s: tool %q occurs %d times, want once in the graph and once in the component", file, id, count)
+			}
+		}
+	}
+	if tools < 42 {
+		t.Fatalf("Only %d tool entries across the graph and runtime", tools)
 	}
 	if retrievals < 22 {
 		t.Fatalf("Only %d built-in retrieval slots across the graph and runtime", retrievals)

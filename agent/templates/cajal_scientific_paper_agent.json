@@ -60,6 +60,7 @@
             "tools": [
               {
                 "component_name": "Retrieval",
+                "id": "Retrieval:GrandLionsJump",
                 "name": "Retrieval",
                 "params": {
                   "cross_languages": [],
@@ -249,6 +250,7 @@
               "tools": [
                 {
                   "component_name": "Retrieval",
+                  "id": "Retrieval:GrandLionsJump",
                   "name": "Retrieval",
                   "params": {
                     "cross_languages": [],
