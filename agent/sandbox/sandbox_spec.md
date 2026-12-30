@@ -127,10 +127,10 @@ Wraps the existing executor_manager implementation. The implementation file is l
   ```
   Or download from: https://github.com/google/gvisor/releases
 - Docker: Docker runtime with gVisor support.
-- Base Images: Pull sandbox base images:
+- Base Images: Pull the Python base image and build the Node.js one (from `agent/sandbox`):
   ```bash
   docker pull infiniflow/sandbox-base-python:latest
-  docker pull infiniflow/sandbox-base-nodejs:latest
+  docker build -t sandbox-base-nodejs:latest ./sandbox_base_image/nodejs
   ```
 
 **Configuration**: Docker API endpoint, pool size, resource limits:

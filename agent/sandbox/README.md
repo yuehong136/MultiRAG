@@ -305,14 +305,21 @@ Then, build the executor manager image:
 docker build -t sandbox-executor-manager:latest ./executor_manager
 ```
 
-For published runtime images, tag them with the names used by standalone Compose:
+To use the published Python image, tag it with the name used by standalone Compose:
 
 ```bash
 docker pull infiniflow/sandbox-base-python:latest
-docker pull infiniflow/sandbox-base-nodejs:latest
 docker tag infiniflow/sandbox-base-python:latest sandbox-base-python:latest
-docker tag infiniflow/sandbox-base-nodejs:latest sandbox-base-nodejs:latest
 ```
+
+> ⚠️ **Build the Node.js image yourself**
+>
+> The Dockerfile behind the published `infiniflow/sandbox-base-nodejs` image stayed on Node.js 24.13
+> until RAGFlow removed it on 2026-09-29. Node.js fixed the Brotli decoder flaw CVE-2026-111497 in
+> 24.22.1, and axios decodes Brotli responses by default, so do not use the published image.
+> For the main Docker Compose deployment, build the image on the executor's Docker host, set
+> `SANDBOX_BASE_NODEJS_IMAGE=sandbox-base-nodejs:latest` in `docker/.env`, and recreate
+> `sandbox-executor-manager`. It replaces its runner containers when it starts.
 
 The main Docker Compose deployment instead reads the image names from
 `docker/.env`; keep `SANDBOX_BASE_PYTHON_IMAGE` and `SANDBOX_BASE_NODEJS_IMAGE`
@@ -652,11 +659,11 @@ Follow this checklist to troubleshoot:
 
   **Fix:**
 
-  Pull the necessary base images:
+  Pull or build the necessary base images (see [Build Docker Base Images](#-build-docker-base-images)):
 
   ```bash
-  docker pull infiniflow/sandbox-base-nodejs:latest
   docker pull infiniflow/sandbox-base-python:latest
+  docker build -t sandbox-base-nodejs:latest ./sandbox_base_image/nodejs
   ```
 
 - [ ] **Did you restart the service after making changes?**
