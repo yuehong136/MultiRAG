@@ -74,3 +74,42 @@ def test_scoped_chunk_writes_and_rollback() -> None:
     finally:
         store._run(f"DROP TABLE IF EXISTS {table}", fetch=False)
         store.close()
+
+
+def test_serenedb_recovers_partial_schema_and_rejects_unavailable_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    from uuid import uuid4
+
+    import psycopg
+
+    table = "multirag_" + uuid4().hex
+    # Hold the loopback port without accepting connections. No unrelated
+    # listener or credential should be involved in the failure.
+    with socket.socket() as port, monkeypatch.context() as blocked:
+        port.bind(("127.0.0.1", 0))
+        blocked.setenv("SERENEDB_DSN", f"postgresql://fixture:never_log@127.0.0.1:{port.getsockname()[1]}/fixture")
+        with pytest.raises(RuntimeError) as error:
+            SereneDBConnection()
+        assert "never_log" not in str(error.value)
+    engine = SereneDBConnection()
+    try:
+        with psycopg.connect(os.environ["SERENEDB_TEST_DSN"], autocommit=True, prepare_threshold=None) as sql:
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                assert all(workers.map(lambda i: engine.create_idx(table, f"kb{i}", 4), range(4)))
+            assert engine.index_exist(table, "kb1")
+            assert engine.insert([{"id": "one", "doc_id": "d", "q_4_vec": [2.0, 0, 0, 0]}], table, "kb1") == []
+            sql.execute(f"DROP INDEX idx_{table}")
+            assert not engine.index_exist(table, "kb1")
+            assert engine.create_idx(table, "kb1", 0)
+            assert engine.index_exist(table, "kb1")
+            assert sql.execute(f"SELECT q_4_vec,q_4_vec_n FROM {table}").fetchone() == ([2.0, 0, 0, 0], [1.0, 0, 0, 0])
+            with pytest.raises(ValueError):
+                engine.create_idx(table, "kb2", 3)
+            assert sql.execute(f"SELECT id FROM {table}").fetchall() == [("one",)]
+    finally:
+        engine._run(f"DROP TABLE IF EXISTS {table}", fetch=False)
+        engine.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        engine.index_exist(table, "kb1")
+    with pytest.raises(RuntimeError, match="closed"):
+        engine.delete_idx(table, "kb1")
