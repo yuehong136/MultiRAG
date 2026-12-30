@@ -92,9 +92,14 @@ def _normalize_internet_flag(value: object) -> bool | None:
     return None
 
 
+def _web_search_key(prompt_config: Mapping[str, object]) -> str:
+    key = prompt_config.get("tavily_api_key")
+    return key.strip() if isinstance(key, str) else ""
+
+
 def _should_use_web_search(prompt_config: Mapping[str, object], internet: object = None) -> bool:
     """Require both configured Tavily access and an explicit request opt-in."""
-    if not prompt_config.get("tavily_api_key"):
+    if not _web_search_key(prompt_config):
         return False
     return _normalize_internet_flag(internet) is True
 
@@ -988,7 +993,7 @@ def chat(
     logging.debug(
         "web_search kb=%s tavily=%s internet=%r enabled=%s",
         bool(dialog.kb_ids),
-        bool(dialog.prompt_config.get("tavily_api_key")),
+        bool(_web_search_key(dialog.prompt_config)),
         kwargs.get("internet"),
         use_web_search,
     )
@@ -1160,7 +1165,7 @@ def chat(
                         kbinfos["chunks"] = cks
                 kbinfos["chunks"] = retriever.retrieval_by_children(kbinfos["chunks"], tenant_ids)
             if use_web_search:
-                tav = Tavily(prompt_config["tavily_api_key"])
+                tav = Tavily(_web_search_key(prompt_config))
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
@@ -1404,7 +1409,7 @@ async def async_chat(
     logging.debug(
         "web_search kb=%s tavily=%s internet=%r enabled=%s",
         bool(dialog.kb_ids),
-        bool(dialog.prompt_config.get("tavily_api_key")),
+        bool(_web_search_key(dialog.prompt_config)),
         kwargs.get("internet"),
         use_web_search,
     )
@@ -1580,7 +1585,7 @@ async def async_chat(
                         kbinfos["chunks"] = cks
                 kbinfos["chunks"] = retriever.retrieval_by_children(kbinfos["chunks"], tenant_ids)
             if use_web_search:
-                tav = Tavily(prompt_config["tavily_api_key"])
+                tav = Tavily(_web_search_key(prompt_config))
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])

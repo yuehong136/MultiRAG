@@ -677,6 +677,7 @@ def test_chat_normal_retrieval_uses_shared_web_search_decision(
     dialog_pipeline_stubs: _PipelineProbe,
     enabled: bool,
 ) -> None:
+    dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] = " \ttavily-key\n "
     gate_calls = _patch_web_search_decision(monkeypatch, enabled)
 
     with pytest.raises(_GenerationReached):
@@ -694,6 +695,9 @@ def test_chat_normal_retrieval_uses_shared_web_search_decision(
         (dialog_pipeline_stubs.dialog.prompt_config, enabled),
     ]
     assert len(dialog_pipeline_stubs.tavily_calls) == int(enabled)
+    if enabled:
+        assert dialog_pipeline_stubs.tavily_calls[0][0] == "tavily-key"
+    assert dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] == " \ttavily-key\n "
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -703,6 +707,7 @@ async def test_async_chat_normal_retrieval_uses_shared_web_search_decision(
     dialog_pipeline_stubs: _PipelineProbe,
     enabled: bool,
 ) -> None:
+    dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] = " \ttavily-key\n "
     gate_calls = _patch_web_search_decision(monkeypatch, enabled)
 
     with pytest.raises(_GenerationReached):
@@ -719,6 +724,9 @@ async def test_async_chat_normal_retrieval_uses_shared_web_search_decision(
         (dialog_pipeline_stubs.dialog.prompt_config, enabled),
     ]
     assert len(dialog_pipeline_stubs.tavily_calls) == int(enabled)
+    if enabled:
+        assert dialog_pipeline_stubs.tavily_calls[0][0] == "tavily-key"
+    assert dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] == " \ttavily-key\n "
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -1294,3 +1302,8 @@ async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
     assert len(responses) == 1 and responses[0]["answer"] == "No selected document matched."
     assert fetch.await_count == 1 and fetch.call_args.kwargs["doc_ids"] == (["d1", "d2"] if doc_ids else [])
     sql.assert_not_awaited()
+
+
+@pytest.mark.parametrize("key", [" ", "\t\n", None, True, 1, ["key"], {"key": "non-string"}])
+def test_chat_search_requires_a_nonempty_text_key(key: object) -> None:
+    assert not dialog_service._should_use_web_search({"tavily_api_key": key}, True)
