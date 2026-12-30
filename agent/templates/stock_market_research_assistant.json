@@ -55,6 +55,7 @@
                             "tools": [
                                 {
                                     "component_name": "TavilySearch",
+                                    "id": "TavilySearch:TinyRiceTell",
                                     "name": "TavilySearch",
                                     "params": {
                                         "api_key": "",
@@ -177,6 +178,7 @@
                                         "tools": [
                                             {
                                                 "component_name": "Retrieval",
+                                                "id": "Retrieval:BrightHoursRise",
                                                 "name": "Retrieval",
                                                 "params": {
                                                     "cross_languages": [],
@@ -648,6 +650,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:TinyRiceTell",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",
@@ -1000,6 +1003,7 @@
                                 "tools": [
                                     {
                                         "component_name": "Retrieval",
+                                        "id": "Retrieval:BrightHoursRise",
                                         "name": "Retrieval",
                                         "params": {
                                             "cross_languages": [],

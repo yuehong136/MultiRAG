@@ -54,6 +54,7 @@
                             "tools": [
                                 {
                                     "component_name": "Retrieval",
+                                    "id": "Retrieval:WarmWeeksRead",
                                     "name": "Retrieval",
                                     "params": {
                                         "cross_languages": [],
@@ -206,6 +207,7 @@
                                 "tools": [
                                     {
                                         "component_name": "Retrieval",
+                                        "id": "Retrieval:WarmWeeksRead",
                                         "name": "Retrieval",
                                         "params": {
                                             "cross_languages": [],

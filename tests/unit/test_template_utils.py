@@ -1,4 +1,7 @@
-"""canvas 模板分类归一化（canvas_type / canvas_types 合并去重）的纯函数测试。"""
+"""Canvas template category and tool identity contracts."""
+
+from pathlib import Path
+from typing import Any
 
 from api.db.template_utils import normalize_canvas_template_categories
 
@@ -37,3 +40,29 @@ def test_original_payload_not_mutated():
     normalize_canvas_template_categories(payload)
 
     assert payload == {"id": 1, "canvas_type": "Agent"}
+
+
+def _tool_slots(owner: str, form: dict[str, Any]) -> list[tuple[str, str, str]]:
+    slots = []
+    for tool in form.get("tools", []):
+        if tool["component_name"] == "Agent":
+            slots.extend(_tool_slots(tool["id"], tool["params"]))
+        else:
+            slots.append((owner, tool["component_name"], tool["id"]))
+    return slots
+
+
+def test_builtin_tools_keep_the_same_identity_and_owner_in_both_dsl_views() -> None:
+    from api.db.init_data import _read_graph_templates
+
+    count = 0
+    for template in _read_graph_templates(str(Path(__file__).resolve().parents[2] / "agent/templates")):
+        dsl = template["dsl"]
+        graph = [slot for node in dsl["graph"]["nodes"] for slot in _tool_slots(node["id"], node["data"].get("form", {}))]
+        runtime = [slot for owner, component in dsl["components"].items() for slot in _tool_slots(owner, component["obj"]["params"])]
+        assert sorted(graph) == sorted(runtime), template["id"]
+        ids = [identifier for _, _, identifier in graph]
+        assert len(ids) == len(set(ids)), template["id"]
+        assert all(identifier.startswith(f"{kind}:") for _, kind, identifier in graph), template["id"]
+        count += len(ids)
+    assert count >= 21

@@ -94,6 +94,7 @@
                                         "tools": [
                                             {
                                                 "component_name": "TavilySearch",
+                                                "id": "TavilySearch:FairToolsLive",
                                                 "name": "TavilySearch",
                                                 "params": {
                                                     "api_key": "",
@@ -168,6 +169,7 @@
                                         "tools": [
                                             {
                                                 "component_name": "TavilyExtract",
+                                                "id": "TavilyExtract:SlickYearsCough",
                                                 "name": "TavilyExtract",
                                                 "params": {
                                                     "api_key": ""
@@ -487,6 +489,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilySearch",
+                                        "id": "TavilySearch:FairToolsLive",
                                         "name": "TavilySearch",
                                         "params": {
                                             "api_key": "",
@@ -576,6 +579,7 @@
                                 "tools": [
                                     {
                                         "component_name": "TavilyExtract",
+                                        "id": "TavilyExtract:SlickYearsCough",
                                         "name": "TavilyExtract",
                                         "params": {
                                             "api_key": ""

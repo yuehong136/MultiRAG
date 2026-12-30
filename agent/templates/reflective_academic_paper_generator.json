@@ -55,6 +55,7 @@
                         "tools": [
                             {
                                 "component_name": "Retrieval",
+                                "id": "Retrieval:NewPumasLick",
                                 "name": "Retrieval",
                                 "params": {
                                     "cross_languages": [],
@@ -255,6 +256,7 @@
                             "tools": [
                                 {
                                     "component_name": "Retrieval",
+                                    "id": "Retrieval:NewPumasLick",
                                     "name": "Retrieval",
                                     "params": {
                                         "cross_languages": [],
