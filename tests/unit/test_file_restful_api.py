@@ -89,22 +89,53 @@ def test_file_create_folder_json_branch(client, monkeypatch):
     _assert_sync_facade(records)
 
 
-def test_file_list_envelope(client, monkeypatch):
-    records: list[dict] = []
+@pytest.mark.parametrize(
+    "query,page,page_size",
+    [
+        ("", 1, 30),
+        ("page=2", 2, 30),
+        ("page_size=15", 1, 15),
+        ("page=2&page_size=1", 2, 1),
+        (f"page={sys.maxsize // 100}&page_size=100", sys.maxsize // 100, 100),
+    ],
+)
+def test_file_list_envelope(client: TestClient, monkeypatch: pytest.MonkeyPatch, query: str, page: int, page_size: int) -> None:
+    records: list[dict[str, Any]] = []
+    requests: list[tuple[str, dict[str, Any]]] = []
     payload = {"total": 1, "files": [{"id": "f-1"}], "parent_folder": {"id": "root"}}
 
-    def _list(s, tenant_id, args):
+    def _list(s: Session, tenant_id: str, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         _record(records, s)
-        assert args["page"] == 1 and args["page_size"] == 15
+        requests.append((tenant_id, args))
         return True, payload
 
     monkeypatch.setattr(file_api_service, "list_files", _list)
+    response = client.get("/api/v1/files" + ("?" + query if query else ""))
 
-    body = client.get("/api/v1/files").json()
-
+    assert response.status_code == 200
+    assert requests == [("tenant-unit", {"parent_id": None, "keywords": "", "page": page, "page_size": page_size, "orderby": "create_time", "desc": True})]
+    body = response.json()
     assert body["code"] == 0
     assert body["data"] == payload
     _assert_sync_facade(records)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["page=0", "page_size=0", "page_size=101", "page=1&page=2", "page_size=15&page_size=30", "page_size=1.5", f"page={sys.maxsize // 100 + 1}&page_size=100"],
+)
+def test_invalid_file_list_window_never_calls_service(client: TestClient, monkeypatch: pytest.MonkeyPatch, query: str) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def _list(s: Session, tenant_id: str, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        calls.append(args)
+        return True, {}
+
+    monkeypatch.setattr(file_api_service, "list_files", _list)
+    response = client.get(f"/api/v1/files?{query}")
+
+    assert response.status_code == 422
+    assert not calls
 
 
 def test_file_root_folder(client, monkeypatch):
