@@ -1,10 +1,10 @@
 """Tool continuations preserve DeepSeek reasoning across actual SDK response shapes."""
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from openai.types.chat import ChatCompletionMessageToolCall
@@ -12,8 +12,6 @@ from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 
 from common.exceptions import TOOL_FAILED
 from core.llm import ChatModel, chat
-from core.llm.chat_model.base import Base as SyncBase
-from core.llm.chat_model.models.deepseek_chat import DeepSeekChat
 
 
 class _ReasoningBase(chat.Base):
@@ -26,14 +24,11 @@ class _Session:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail = fail
 
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
+    async def tool_call_async(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
         self.calls.append((name, arguments))
         if self.fail and name == "second":
             raise ValueError("tool unavailable")
         return {"content": name}
-
-    async def tool_call_async(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
-        return self.tool_call(name, arguments)
 
 
 class _Stream:
@@ -49,9 +44,6 @@ class _Stream:
     async def __aiter__(self) -> AsyncIterator[Any]:
         for chunk in self.chunks:
             yield chunk
-
-    def __iter__(self) -> Iterator[Any]:
-        return iter(self.chunks)
 
 
 def _call(name: str, call_id: str) -> ChatCompletionMessageToolCall:
@@ -100,42 +92,6 @@ def _check_history(requests: list[list[dict[str, Any]]], *, deepseek: bool, fail
     assert requests[1][2]["content"] == '{"content": "first"}'
     # What a tool raised is not the model's to read, unless the tool wrote it for the model.
     assert requests[1][3]["content"] == (TOOL_FAILED if fail else '{"content": "second"}')
-
-
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("deepseek", [False, True])
-@pytest.mark.parametrize("alias", [False, True])
-@pytest.mark.parametrize("fail", [False, True])
-def test_sync_tool_loop_preserves_round_reasoning_and_protocol(stream: bool, deepseek: bool, alias: bool, fail: bool) -> None:
-    model = (DeepSeekChat if deepseek else SyncBase)("fixture-key", "test-model", "http://fixture.invalid/v1", max_retries=0, max_rounds=2)
-    session = _Session(fail=fail)
-    model.bind_tools(session, [{"type": "function", "function": {"name": name}} for name in ("first", "second", "third")])
-    requests: list[list[dict[str, Any]]] = []
-    responses = iter(
-        [
-            _tool_round("first reason", [_call("first", "a"), _call("second", "b")], stream=stream, alias=alias),
-            _tool_round("second reason", [_call("third", "c")], stream=stream, alias=alias),
-            _Stream([_chunk("final reason", "answer", alias=alias)]) if stream else _response(None, "final reason", alias=alias),
-        ]
-    )
-
-    def complete(**kwargs: Any) -> Any:
-        requests.append(deepcopy(kwargs["messages"]))
-        return next(responses)
-
-    model.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
-    history = [{"role": "user", "content": "hello"}]
-    if stream:
-        parts = list(model.chat_streamly_with_tools("", history, {}))
-        answer = "".join(part for part in parts if isinstance(part, str))
-    else:
-        answer, _tokens = model.chat_with_tools("", history, {})
-    assert "answer" in answer
-    assert "final reason" in answer
-    assert "**ERROR**" not in answer
-    assert [name for name, _args in session.calls] == ["first", "second", "third"]
-    _check_history(requests, deepseek=deepseek, fail=fail)
-    assert history == [{"role": "user", "content": "hello"}]
 
 
 @pytest.mark.parametrize("backend", ["base", "litellm"])
@@ -189,30 +145,10 @@ async def test_registered_deepseek_model_uses_reasoning_history() -> None:
 
 
 @pytest.mark.parametrize("backend", ["base", "litellm"])
-async def test_async_tool_loop_keeps_sync_session_fallback(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
-    if backend == "litellm":
-        model = chat.LiteLLMBase("fixture-key", "test-model", provider="DeepSeek", max_retries=0)
-    else:
-        model = _ReasoningBase("fixture-key", "test-model", "http://fixture.invalid/v1", max_retries=0)
-    session = SimpleNamespace(tool_call=Mock(return_value="tool answer"))
-    model.bind_tools(session, [{"type": "function", "function": {"name": "first"}}])
-    complete = AsyncMock(side_effect=[_response([_call("first", "a")], "reason"), _response(None, "", alias=False)])
-    if backend == "litellm":
-        monkeypatch.setattr(chat.litellm, "acompletion", complete)
-    else:
-        model.async_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
-    answer, _tokens = await model.async_chat_with_tools("", [{"role": "user", "content": "hello"}], {})
-    assert "answer" in answer
-    session.tool_call.assert_called_once_with("first", {"query": "hello"})
-
-
-@pytest.mark.parametrize("backend", ["sync", "base", "litellm"])
 async def test_stream_tool_loop_rejects_nonstream_object_without_index(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
     """The history fix must not relax the required index during delta assembly."""
     model: Any
-    if backend == "sync":
-        model = DeepSeekChat("fixture-key", "test-model", "http://fixture.invalid/v1", max_retries=0)
-    elif backend == "base":
+    if backend == "base":
         model = _ReasoningBase("fixture-key", "test-model", "http://fixture.invalid/v1", max_retries=0)
     else:
         model = chat.LiteLLMBase("fixture-key", "test-model", provider="DeepSeek", max_retries=0)
@@ -222,17 +158,12 @@ async def test_stream_tool_loop_rejects_nonstream_object_without_index(monkeypat
     assert not hasattr(call, "index")
     response = _Stream([_chunk(calls=[call])])
     history = [{"role": "user", "content": "hello"}]
-    if backend == "sync":
-        complete = Mock(return_value=response)
-        model.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
-        parts = list(model.chat_streamly_with_tools("", history, {}))
+    complete = AsyncMock(return_value=response)
+    if backend == "litellm":
+        monkeypatch.setattr(chat.litellm, "acompletion", complete)
     else:
-        complete = AsyncMock(return_value=response)
-        if backend == "litellm":
-            monkeypatch.setattr(chat.litellm, "acompletion", complete)
-        else:
-            model.async_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
-        parts = [part async for part in model.async_chat_streamly_with_tools("", history, {})]
+        model.async_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+    parts = [part async for part in model.async_chat_streamly_with_tools("", history, {})]
     assert any(isinstance(part, str) and "**ERROR**" in part and "index" in part for part in parts)
     assert session.calls == []
     assert complete.call_count == 1

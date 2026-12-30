@@ -55,8 +55,8 @@ def test_get_models_uses_kb_owner_for_shared_embedding(monkeypatch, db):
     assert bundles[1][0] == "member-tenant"
 
 
-@pytest.mark.parametrize("surface", ["ask", "async_ask", "mindmap"])
-async def test_shared_embedding_is_resolved_and_built_for_dataset_owner(db: Session, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, surface: str) -> None:
+@pytest.mark.parametrize("surface", ["async_ask", "mindmap"])
+async def test_shared_embedding_is_resolved_and_built_for_dataset_owner(async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, surface: str) -> None:
     kb = Knowledgebase(id="kb-1", name="Shared", tenant_id="owner-tenant", tenant_embd_id=7, embd_id="bge-m3", parser_id="naive")
     resolved: list[tuple[str, int | None, str, str]] = []
     bundles: list[tuple[str, dict[str, Any]]] = []
@@ -78,9 +78,7 @@ async def test_shared_embedding_is_resolved_and_built_for_dataset_owner(db: Sess
     monkeypatch.setattr(dialog_service, "LLMBundle", build)
     monkeypatch.setattr(dialog_service, "detached_bundle", build)
     with pytest.raises(BundleReached):
-        if surface == "ask":
-            next(dialog_service.ask(db, "question", [kb.id], "member-tenant"))
-        elif surface == "async_ask":
+        if surface == "async_ask":
             await anext(dialog_service.async_ask(async_db, "question", [kb.id], "member-tenant"))
         else:
             await dialog_service.gen_mindmap(async_db, "question", [kb.id], "member-tenant")

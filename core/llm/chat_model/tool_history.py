@@ -1,4 +1,4 @@
-"""OpenAI tool history shared by the synchronous and asynchronous chat backends."""
+"""OpenAI tool history for the chat backends."""
 
 import json
 from typing import Any

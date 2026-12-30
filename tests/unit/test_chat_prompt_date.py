@@ -1,6 +1,6 @@
 """Server-owned dialog dates are bound only in system instructions."""
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -29,9 +29,6 @@ async def test_solo_date_is_server_time_and_leaves_content_untouched(db: Session
             check(system, messages, **opts)
             return "answer"
 
-        def chat_streamly(self, *args: Any, **kwargs: Any) -> Iterator[str]:
-            yield self.chat(*args, **kwargs)
-
         async def async_chat(self, *args: Any, **kwargs: Any) -> str:
             return self.chat(*args, **kwargs)
 
@@ -44,7 +41,6 @@ async def test_solo_date_is_server_time_and_leaves_content_untouched(db: Session
     prompt = "Now {date} / {date} {other}"
     dialog = SimpleNamespace(tenant_id="tenant", llm_setting={}, prompt_config={"system": prompt})
     messages = [{"role": "user", "content": "Ask {date}", "files": [{}]}]
-    assert list(dialog_service.chat_solo(db, dialog, messages, stream))
     assert [row async for row in dialog_service.async_chat_solo(db, dialog, messages, stream)]
-    assert len(records) == 2 and dialog.prompt_config["system"] == prompt
+    assert len(records) == 1 and dialog.prompt_config["system"] == prompt
     assert messages[0]["content"] == "Ask {date}"

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -83,11 +83,6 @@ class _ChatBundle(LLMBundle):
         if self.probe.failure == "model":
             raise ValueError("controlled model failure")
         return self.probe.answer
-
-    def chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> Iterator[str]:
-        answer = self.chat(system, history, gen_conf, **kwargs)
-        if self.probe.failure != "empty-stream":
-            yield answer
 
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> str:
         return self.chat(system, history, gen_conf, **kwargs)
@@ -191,13 +186,6 @@ async def test_async_chat_records_fitted_input_and_decorated_output(tracing_chat
     _assert_usage(tracing_chat)
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_sync_chat_records_same_usage(tracing_chat: _Probe, db: Session, stream: bool) -> None:
-    events = list(dialog_service.chat(tracing_chat.dialog, deepcopy(_MESSAGES), db, stream=stream))
-    assert events[-1]["answer"] == _DECORATED
-    _assert_usage(tracing_chat)
-
-
 @pytest.mark.parametrize("session_id", [None, "fixture-session"])
 async def test_dialog_and_bundle_export_the_same_session(tracing_chat: _Probe, db: Session, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, session_id: str | None) -> None:
     class Model:
@@ -259,20 +247,6 @@ async def test_tracing_failures_preserve_chat_without_exposing_keys(tracing_chat
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("failure", ["init", "trace_id", "start", "update", "end", "disabled"])
-def test_sync_tracing_failures_preserve_chat(tracing_chat: _Probe, db: Session, caplog: pytest.LogCaptureFixture, stream: bool, failure: str) -> None:
-    tracing_chat.failure = failure
-    if failure == "disabled":
-        tracing_chat.keys = None
-    events = list(dialog_service.chat(tracing_chat.dialog, deepcopy(_MESSAGES), db, stream=stream))
-    assert events[-1]["answer"] == _DECORATED
-    assert tracing_chat.ends == (1 if failure in {"update", "end"} else 0)
-    assert len(tracing_chat.updates) == (1 if failure in {"update", "end"} else 0)
-    assert _KEYS.public_key not in str(events) + caplog.text
-    assert _KEYS.secret_key not in str(events) + caplog.text
-
-
-@pytest.mark.parametrize("stream", [False, True])
 async def test_model_failure_ends_observation_without_reporting_zero_usage(tracing_chat: _Probe, async_db: AsyncSession, stream: bool) -> None:
     tracing_chat.failure = "model"
     with pytest.raises(ValueError, match="controlled model failure"):
@@ -296,38 +270,11 @@ async def test_closing_partial_stream_ends_observation_without_usage(tracing_cha
     assert tracing_chat.ends == 1 and tracing_chat.updates == []
 
 
-def test_closing_sync_partial_stream_ends_observation_without_usage(tracing_chat: _Probe, db: Session) -> None:
-    stream = dialog_service.chat(tracing_chat.dialog, deepcopy(_MESSAGES), db)
-    next(stream)
-    assert tracing_chat.ends == 0
-    stream.close()
-    stream.close()
-    assert tracing_chat.ends == 1 and tracing_chat.updates == []
-
-
 async def test_empty_stream_ends_without_fabricated_usage(tracing_chat: _Probe, async_db: AsyncSession) -> None:
     tracing_chat.answer = ""
     events = [event async for event in dialog_service.async_chat(tracing_chat.dialog, deepcopy(_MESSAGES), async_db)]
     assert events == []
     assert tracing_chat.ends == 1 and tracing_chat.updates == []
-
-
-def test_sync_empty_stream_preserves_response_without_fabricated_usage(tracing_chat: _Probe, db: Session) -> None:
-    tracing_chat.failure = "empty-stream"
-    tracing_chat.dialog.prompt_config["quote"] = False
-    events = list(dialog_service.chat(tracing_chat.dialog, deepcopy(_MESSAGES), db))
-    assert len(events) == 1 and events[0]["answer"] == ""
-    assert tracing_chat.ends == 1 and tracing_chat.updates == []
-
-
-def test_sync_explicit_empty_chunk_retains_legal_zero_usage(tracing_chat: _Probe, db: Session) -> None:
-    tracing_chat.answer = ""
-    tracing_chat.dialog.prompt_config["quote"] = False
-    events = list(dialog_service.chat(tracing_chat.dialog, deepcopy(_MESSAGES), db))
-    assert len(events) == 1 and events[0]["answer"] == ""
-    assert tracing_chat.ends == 1 and len(tracing_chat.updates) == 1
-    usage = tracing_chat.updates[0]["usage_details"]
-    assert usage["output"] == 0 and usage["input"] > 0 and usage["total"] == usage["input"]
 
 
 async def test_successful_empty_answer_retains_legal_zero_output_usage(tracing_chat: _Probe, async_db: AsyncSession) -> None:

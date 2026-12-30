@@ -41,7 +41,6 @@ from common import model_http
 from common.aimlapi_utils import model_client_options
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.llm_request_context import current_llm_user
-from common.misc_utils import thread_pool_exec
 from common.token_utils import ChatStreamFailure, ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
@@ -392,11 +391,6 @@ class _ToolRun:
         return batch
 
     async def execute(self, session: Any, batch: list[ToolResult], record: Callable[[int, Callable[[], Awaitable[Any]]], Awaitable[Any]] | None = None) -> list[ToolResult]:
-        async def start(name: str, args: dict[str, Any]) -> Any:
-            if hasattr(session, "tool_call_async"):
-                return await session.tool_call_async(name, args)
-            return await thread_pool_exec(session.tool_call, name, args)
-
         async def invoke(slot: int, item: ToolResult) -> ToolResult:
             call, name, args, _, error = item
             if error is not None:
@@ -404,7 +398,7 @@ class _ToolRun:
             # Some tools mutate arguments. Remember the request as dispatched.
             signature = (name, json.dumps(args, sort_keys=True))
             try:
-                result = await (record(slot, partial(start, name, args)) if record else start(name, args))
+                result = await (record(slot, partial(session.tool_call_async, name, args)) if record else session.tool_call_async(name, args))
                 if isinstance(result, UnknownToolOutcome):
                     self.uncertain.add(signature)
                 return call, name, args, result, None

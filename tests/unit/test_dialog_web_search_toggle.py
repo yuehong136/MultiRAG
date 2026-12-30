@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from functools import partial
 from types import SimpleNamespace
@@ -36,7 +36,7 @@ class _DeepResearchBundle(LLMBundle):
 
 
 class _PipelineBundle(LLMBundle):
-    """Chat-model probe shared by the synchronous and asynchronous pipelines."""
+    """Chat-model probe for the dialog pipeline."""
 
     def __init__(self) -> None:
         self.db = None
@@ -44,15 +44,6 @@ class _PipelineBundle(LLMBundle):
 
     def clone(self) -> _PipelineBundle:
         return _PipelineBundle()
-
-    def chat(
-        self,
-        system: str,
-        history: list[dict[str, Any]],
-        gen_conf: dict[str, Any],
-        **kwargs: Any,
-    ) -> str:
-        raise _GenerationReached
 
     async def async_chat(
         self,
@@ -73,7 +64,7 @@ class _PipelineProbe:
 
 @pytest.fixture
 def dialog_pipeline_stubs(monkeypatch: pytest.MonkeyPatch) -> _PipelineProbe:
-    """Keep both chat pipelines offline while leaving their web gates observable."""
+    """Keep the chat pipeline offline while leaving its web gate observable."""
     bundle = _PipelineBundle()
     kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit", parser_config={})
     tavily_calls: list[tuple[str, str]] = []
@@ -485,77 +476,9 @@ async def test_deep_research_event_bridge_cancels_on_early_close(
     assert cancelled.is_set()
 
 
-def test_sync_event_bridge_cancels_on_early_close(
+async def test_async_chat_reasoning_reaches_generation_after_research(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    reasoner = deep_research_module.RAGTools(
-        _DeepResearchBundle(),
-        {},
-    )
-    cancelled: list[bool] = []
-
-    async def fake_research(
-        chunk_info: dict[str, Any],
-        question: str,
-        query: str,
-        depth: int = 3,
-        callback: Any = None,
-    ) -> None:
-        assert question == query == "question"
-        assert callback is not None
-        await callback("<START_DEEP_RESEARCH>")
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cancelled.append(True)
-
-    monkeypatch.setattr(reasoner, "research", fake_research)
-    events = dialog_service.sync_async_generator(
-        dialog_service._deep_research_events(
-            reasoner,
-            {"total": 0, "chunks": [], "doc_aggs": []},
-            "question",
-        )
-    )
-
-    assert next(events) == "<START_DEEP_RESEARCH><br/>"
-    events.close()
-
-    assert cancelled == [True]
-
-
-def test_chat_without_retrieval_source_continues_to_generation(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Session,
-    dialog_pipeline_stubs: _PipelineProbe,
-) -> None:
-    dialog_pipeline_stubs.dialog.kb_ids = []
-    dialog_pipeline_stubs.dialog.prompt_config["empty_response"] = "no knowledge"
-    dialog_pipeline_stubs.dialog.prompt_config["reasoning"] = True
-    gate_calls = _patch_web_search_decision(monkeypatch, False)
-
-    def fail_reasoner(*args: Any, **kwargs: Any) -> NoReturn:
-        raise AssertionError("RAGTools should not run without a retrieval source")
-
-    monkeypatch.setattr(dialog_service, "RAGTools", fail_reasoner)
-
-    with pytest.raises(_GenerationReached):
-        list(
-            dialog_service.chat(
-                dialog_pipeline_stubs.dialog,
-                dialog_pipeline_stubs.messages,
-                db,
-                stream=False,
-            )
-        )
-
-    assert gate_calls == [(dialog_pipeline_stubs.dialog.prompt_config, None)]
-    assert dialog_pipeline_stubs.tavily_calls == []
-
-
-def test_sync_chat_reasoning_uses_shared_event_bridge(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Session,
+    async_db: AsyncSession,
     dialog_pipeline_stubs: _PipelineProbe,
 ) -> None:
     gate_calls = _patch_web_search_decision(monkeypatch, False)
@@ -580,43 +503,16 @@ def test_sync_chat_reasoning_uses_shared_event_bridge(
     )
 
     with pytest.raises(_GenerationReached):
-        list(
-            dialog_service.chat(
-                dialog_pipeline_stubs.dialog,
-                dialog_pipeline_stubs.messages,
-                db,
-                stream=False,
-                reasoning=True,
-            )
-        )
+        async for _answer in dialog_service.async_chat(
+            dialog_pipeline_stubs.dialog,
+            dialog_pipeline_stubs.messages,
+            async_db,
+            stream=False,
+            reasoning=True,
+        ):
+            pass
 
     assert gate_calls == [(dialog_pipeline_stubs.dialog.prompt_config, None)]
-
-
-def test_chat_separates_extracted_keywords_from_question(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Session,
-    dialog_pipeline_stubs: _PipelineProbe,
-) -> None:
-    dialog_pipeline_stubs.dialog.prompt_config["keyword"] = True
-    _patch_web_search_decision(monkeypatch, True)
-
-    async def fake_keyword_extraction(*_args: Any, **_kwargs: Any) -> str:
-        return "alpha,beta"
-
-    monkeypatch.setattr(dialog_service, "keyword_extraction", fake_keyword_extraction)
-
-    with pytest.raises(_GenerationReached):
-        list(
-            dialog_service.chat(
-                dialog_pipeline_stubs.dialog,
-                dialog_pipeline_stubs.messages,
-                db,
-                stream=False,
-            )
-        )
-
-    assert dialog_pipeline_stubs.tavily_calls == [("tavily-key", "question,alpha,beta")]
 
 
 async def test_async_chat_without_retrieval_source_continues_to_generation(
@@ -673,36 +569,6 @@ async def test_async_chat_separates_extracted_keywords_from_question(
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_chat_normal_retrieval_uses_shared_web_search_decision(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Session,
-    dialog_pipeline_stubs: _PipelineProbe,
-    enabled: bool,
-) -> None:
-    dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] = " \ttavily-key\n "
-    gate_calls = _patch_web_search_decision(monkeypatch, enabled)
-
-    with pytest.raises(_GenerationReached):
-        list(
-            dialog_service.chat(
-                dialog_pipeline_stubs.dialog,
-                dialog_pipeline_stubs.messages,
-                db,
-                stream=False,
-                internet=enabled,
-            )
-        )
-
-    assert gate_calls == [
-        (dialog_pipeline_stubs.dialog.prompt_config, enabled),
-    ]
-    assert len(dialog_pipeline_stubs.tavily_calls) == int(enabled)
-    if enabled:
-        assert dialog_pipeline_stubs.tavily_calls[0][0] == "tavily-key"
-    assert dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] == " \ttavily-key\n "
-
-
-@pytest.mark.parametrize("enabled", [False, True])
 async def test_async_chat_normal_retrieval_uses_shared_web_search_decision(
     monkeypatch: pytest.MonkeyPatch,
     async_db: AsyncSession,
@@ -729,50 +595,6 @@ async def test_async_chat_normal_retrieval_uses_shared_web_search_decision(
     if enabled:
         assert dialog_pipeline_stubs.tavily_calls[0][0] == "tavily-key"
     assert dialog_pipeline_stubs.dialog.prompt_config["tavily_api_key"] == " \ttavily-key\n "
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-def test_chat_reasoner_receives_explicit_web_search_decision(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Session,
-    dialog_pipeline_stubs: _PipelineProbe,
-    enabled: bool,
-) -> None:
-    captured: dict[str, Any] = {}
-    gate_calls = _patch_web_search_decision(monkeypatch, enabled)
-
-    def build_reasoner(
-        _chat_mdl: Any,
-        prompt_config: dict[str, Any],
-        *args: Any,
-        internet_enabled: bool,
-        **kwargs: Any,
-    ) -> NoReturn:
-        captured["internet_enabled"] = internet_enabled
-        captured["tavily_api_key"] = prompt_config.get("tavily_api_key")
-        raise _ReasonerConstructed
-
-    monkeypatch.setattr(dialog_service, "RAGTools", build_reasoner)
-
-    with pytest.raises(_ReasonerConstructed):
-        list(
-            dialog_service.chat(
-                dialog_pipeline_stubs.dialog,
-                dialog_pipeline_stubs.messages,
-                db,
-                stream=False,
-                internet=enabled,
-                reasoning=True,
-            )
-        )
-
-    assert gate_calls == [
-        (dialog_pipeline_stubs.dialog.prompt_config, enabled),
-    ]
-    assert captured == {
-        "internet_enabled": enabled,
-        "tavily_api_key": "tavily-key",
-    }
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -819,7 +641,7 @@ async def test_async_chat_reasoner_receives_explicit_web_search_decision(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_sync_sql_chat_resolves_and_enriches_reference(monkeypatch: pytest.MonkeyPatch, db: Session, dialog_pipeline_stubs: _PipelineProbe, stream: bool) -> None:
+async def test_async_sql_chat_resolves_and_enriches_reference(monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession, dialog_pipeline_stubs: _PipelineProbe, stream: bool) -> None:
     from api.db.services.doc_metadata_service import DocMetadataService
 
     probe = dialog_pipeline_stubs
@@ -830,17 +652,18 @@ def test_sync_sql_chat_resolves_and_enriches_reference(monkeypatch: pytest.Monke
         return {"answer": "SQL answer", "reference": {"chunks": [{"kb_id": "kb-1", "doc_id": "doc"}]}}
 
     monkeypatch.setattr(dialog_service, "use_sql", sql)
-    monkeypatch.setattr(DocMetadataService, "get_metadata_for_documents", lambda *a: {"doc": {"author": "Alice", "secret": "hidden"}})
-    result = list(dialog_service.chat(probe.dialog, probe.messages, db, stream=stream))
+
+    async def metadata(*args: Any) -> dict[str, Any]:
+        return {"doc": {"author": "Alice", "secret": "hidden"}}
+
+    monkeypatch.setattr(DocMetadataService, "get_metadata_for_documents_async", metadata)
+    result = [event async for event in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=stream)]
     assert len(result) == 1 and result[0]["final"] is True
     assert result[0]["reference"]["chunks"][0]["document_metadata"] == {"author": "Alice"}
 
 
 @pytest.mark.parametrize("engine", ["infinity", "elasticsearch", "oceanbase"])
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_sql_chat_rejects_invalid_dataset_scope(
-    dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, db: Session, async_db: AsyncSession, engine: str, asynchronous: bool
-) -> None:
+async def test_sql_chat_rejects_invalid_dataset_scope(dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession, engine: str) -> None:
     from unittest.mock import Mock
 
     from common import resources
@@ -852,15 +675,11 @@ async def test_sql_chat_rejects_invalid_dataset_scope(
     retrieve = Mock()
     monkeypatch.setitem(resources._state, "retriever", SimpleNamespace(sql_retrieval=retrieve))
     with pytest.raises(ValueError, match="Invalid kb_id format"):
-        if asynchronous:
-            _ = [item async for item in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False)]
-        else:
-            await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, probe.messages, db, stream=False)))
+        _ = [item async for item in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False)]
     retrieve.assert_not_called()
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_chat_retrieval_uses_ids_in_loaded_dataset_order(dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, db: Session, async_db: AsyncSession, asynchronous: bool) -> None:
+async def test_chat_retrieval_uses_ids_in_loaded_dataset_order(dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession) -> None:
     from unittest.mock import AsyncMock
 
     probe = dialog_pipeline_stubs
@@ -872,11 +691,8 @@ async def test_chat_retrieval_uses_ids_in_loaded_dataset_order(dialog_pipeline_s
     fetch = AsyncMock(side_effect=_GenerationReached)
     monkeypatch.setattr(dialog_service.settings, "retriever", SimpleNamespace(retrieval=fetch))
     with pytest.raises(_GenerationReached):
-        if asynchronous:
-            async for _ in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False):
-                pass
-        else:
-            await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, probe.messages, db, stream=False)))
+        async for _ in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False):
+            pass
     assert fetch.call_args.args[3:5] == (["owner-b", "owner-a"], ["name-b", "name-a"])
     assert fetch.call_args.kwargs["kb_ids"] == ["b", "a"]
 
@@ -899,13 +715,10 @@ def test_deep_research_uses_retrieval_envelopes(message: str, answer: str) -> No
 
 
 @pytest.mark.parametrize("requested, expected_depth", [(True, 3), (1, 1), (2, 2), (4, 4)])
-@pytest.mark.parametrize("asynchronous", [False, True])
 async def test_deep_research_final_answer_keeps_independent_history(
     monkeypatch: pytest.MonkeyPatch,
-    db: Session,
     async_db: AsyncSession,
     dialog_pipeline_stubs: _PipelineProbe,
-    asynchronous: bool,
     requested: int | bool,
     expected_depth: int,
 ) -> None:
@@ -924,45 +737,26 @@ async def test_deep_research_final_answer_keeps_independent_history(
         await callback("lookup")
         await callback("<END_DEEP_RESEARCH>")
 
-    def chat_streamly(self: Any, *args: Any, **kwargs: Any) -> Iterator[str]:
-        yield "<think>reason</think>Answer [ID:0]"
-
     async def async_streamly(self: Any, *args: Any, **kwargs: Any) -> AsyncIterator[str]:
         yield "<think>reason</think>Answer [ID:0]"
 
     monkeypatch.setattr(deep_research_module.RAGTools, "research", research)
-    monkeypatch.setattr(_PipelineBundle, "chat_streamly", chat_streamly)
     monkeypatch.setattr(_PipelineBundle, "async_chat_streamly_delta", async_streamly)
-    if asynchronous:
-        events = [
-            event
-            async for event in dialog_service.async_chat(
-                dialog_pipeline_stubs.dialog,
-                dialog_pipeline_stubs.messages,
-                async_db,
-                reasoning=requested,
-                stream=True,
-            )
-        ]
-    else:
-        # The legacy bridge owns its event loop; run it outside this async test loop.
-        events = await asyncio.to_thread(
-            lambda: list(
-                dialog_service.chat(
-                    dialog_pipeline_stubs.dialog,
-                    dialog_pipeline_stubs.messages,
-                    db,
-                    reasoning=requested,
-                    stream=True,
-                )
-            )
+    events = [
+        event
+        async for event in dialog_service.async_chat(
+            dialog_pipeline_stubs.dialog,
+            dialog_pipeline_stubs.messages,
+            async_db,
+            reasoning=requested,
+            stream=True,
         )
+    ]
     trace = "<retrieving>lookup<br/></retrieving>"
     assert [event["answer"] for event in events[:3]] == ["<retrieving>", "lookup<br/>", "</retrieving>"]
     assert all(not event.get("start_to_think") and not event.get("end_to_think") for event in events[:3])
     assert events[-1]["answer"] == trace + "<think>reason</think>Answer [ID:0]"
-    if asynchronous:
-        assert events[-1]["final"] is True
+    assert events[-1]["final"] is True
     conv = SimpleNamespace(message=[], reference=[{}])
     for event in events:
         structure_answer(conv, event, "message-1", "session-1")
@@ -1041,11 +835,6 @@ def knowledge_prompt_case(
     return kwargs
 
 
-def test_chat_renders_knowledge(db: Session, dialog_pipeline_stubs: _PipelineProbe, knowledge_prompt_case: dict[str, str]) -> None:
-    with pytest.raises(_GenerationReached):
-        list(dialog_service.chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, db, stream=False, **knowledge_prompt_case))
-
-
 async def test_async_chat_renders_knowledge(async_db: AsyncSession, dialog_pipeline_stubs: _PipelineProbe, knowledge_prompt_case: dict[str, str]) -> None:
     with pytest.raises(_GenerationReached):
         async for _ in dialog_service.async_chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, async_db, stream=False, **knowledge_prompt_case):
@@ -1091,15 +880,10 @@ def knowledge_answer_case(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
     async def generate_async(self: _PipelineBundle, prompt: str, *args: Any, **kwargs: Any) -> str:
         return generate(self, prompt)
 
-    def generate_stream(self: _PipelineBundle, prompt: str, *args: Any, **kwargs: Any) -> Iterator[str]:
-        yield generate(self, prompt)
-
     async def generate_async_stream(self: _PipelineBundle, prompt: str, *args: Any, **kwargs: Any) -> AsyncIterator[str]:
         yield generate(self, prompt)
 
-    monkeypatch.setattr(_PipelineBundle, "chat", generate)
     monkeypatch.setattr(_PipelineBundle, "async_chat", generate_async)
-    monkeypatch.setattr(_PipelineBundle, "chat_streamly", generate_stream)
     monkeypatch.setattr(_PipelineBundle, "async_chat_streamly_delta", generate_async_stream)
     return case, supplied, prompts
 
@@ -1119,18 +903,6 @@ def _assert_knowledge_answer(events: list[dict[str, Any]], case: str, prompts: l
     else:
         assert prompts[0] == ("Use caller" if case == "caller" else "Use ")
         assert last["answer"] == "answer" and last["reference"] == []
-
-
-@pytest.mark.parametrize("stream", [False, True])
-def test_chat_knowledge_answer(db: Session, dialog_pipeline_stubs: _PipelineProbe, knowledge_answer_case: tuple[str, dict[str, str], list[str]], stream: bool) -> None:
-    case, supplied, prompts = knowledge_answer_case
-    events = list(dialog_service.chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, db, stream=stream, **supplied))
-    _assert_knowledge_answer(events, case, prompts)
-    if case == "configured":
-        assert [event["final"] for event in events] == ([False, True] if stream else [True])
-        if stream:
-            assert events[0] == {"answer": '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>', "reference": {}, "final": False}
-        assert "### Query:" in events[-1]["prompt"]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1186,13 +958,10 @@ async def test_research_depth_bounds_real_retrieval_and_planning(monkeypatch: py
     assert len(plans) == len(checks) == expected_plans
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
 async def test_explicit_zero_uses_ordinary_retrieval_without_changing_chat(
     monkeypatch: pytest.MonkeyPatch,
-    db: Session,
     async_db: AsyncSession,
     dialog_pipeline_stubs: _PipelineProbe,
-    asynchronous: bool,
 ) -> None:
     dialog = dialog_pipeline_stubs.dialog
     dialog.prompt_config["reasoning"] = True
@@ -1203,22 +972,16 @@ async def test_explicit_zero_uses_ordinary_retrieval_without_changing_chat(
 
     monkeypatch.setattr(dialog_service, "RAGTools", unexpected)
     with pytest.raises(_GenerationReached):
-        if asynchronous:
-            async for _ in dialog_service.async_chat(dialog, messages, async_db, reasoning=0, stream=False):
-                pass
-        else:
-            await asyncio.to_thread(lambda: list(dialog_service.chat(dialog, messages, db, reasoning=0, stream=False)))
+        async for _ in dialog_service.async_chat(dialog, messages, async_db, reasoning=0, stream=False):
+            pass
     assert dialog.prompt_config["reasoning"] is True
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("selected", [False, True])
-async def test_research_both_entrypoints_plan_and_cite_without_sql_shortcut(
+async def test_research_plans_and_cites_without_sql_shortcut(
     monkeypatch: pytest.MonkeyPatch,
-    db: Session,
     async_db: AsyncSession,
     dialog_pipeline_stubs: _PipelineProbe,
-    asynchronous: bool,
     selected: bool,
 ) -> None:
     from core.prompts.generator import kb_prompt
@@ -1241,7 +1004,7 @@ async def test_research_both_entrypoints_plan_and_cite_without_sql_shortcut(
         chunk = {"kb_id": "kb-1", "doc_id": "source", "docnm_kwd": "source.txt", "chunk_id": "retained", "content_with_weight": "blue notebook", "vector": [0.42]}
         return {"chunks": [chunk], "doc_aggs": [{"doc_id": "source"}], "total": 1}
 
-    def respond(self: Any, system: str, history: list[dict[str, Any]], config: dict[str, Any], **kwargs: Any) -> str:
+    async def respond(self: Any, system: str, history: list[dict[str, Any]], config: dict[str, Any], **kwargs: Any) -> str:
         prompts.append(system)
         assert "obsolete search" not in str(history) and "[ID:9]" not in str(history)
         if "Classify this retrieval" in system:
@@ -1254,17 +1017,10 @@ async def test_research_both_entrypoints_plan_and_cite_without_sql_shortcut(
         assert "blue notebook" in system and "Previous" in str(history) and history[-1]["content"] == "question"
         return "Blue [ID:0]"
 
-    async def respond_async(self: Any, *args: Any, **kwargs: Any) -> str:
-        return respond(self, *args, **kwargs)
-
     monkeypatch.setattr(dialog_service.settings.retriever, "retrieval", retrieve)
     monkeypatch.setattr(dialog_service, "use_sql", reject_sql)
-    monkeypatch.setattr(_PipelineBundle, "chat", respond)
-    monkeypatch.setattr(_PipelineBundle, "async_chat", respond_async)
-    if asynchronous:
-        result = [event async for event in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False, reasoning=2, **scope)]
-    else:
-        result = await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, probe.messages, db, stream=False, reasoning=2, **scope)))
+    monkeypatch.setattr(_PipelineBundle, "async_chat", respond)
+    result = [event async for event in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False, reasoning=2, **scope)]
     assert queries == ["question", "colour"] and len(prompts) == 4
     assert len(result) == 1 and result[0]["answer"] == "Blue [ID:0]"
     assert len(result[0]["reference"]["chunks"]) == 1 and "vector" not in result[0]["reference"]["chunks"][0]
@@ -1278,11 +1034,10 @@ def test_research_citation_pool_matches_the_excerpt_budget() -> None:
     assert len(data["chunks"]) == 1 and data["doc_aggs"] == [{"doc_id": "first"}]
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("on_message", [False, True])
 @pytest.mark.parametrize("doc_ids", ["d1,d2", ""])
 async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
-    dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, db: Session, async_db: AsyncSession, asynchronous: bool, doc_ids: str, on_message: bool
+    dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession, doc_ids: str, on_message: bool
 ) -> None:
     from unittest.mock import AsyncMock
 
@@ -1300,10 +1055,7 @@ async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
     monkeypatch.setattr(dialog_service.KnowledgebaseService, "get_field_map", classmethod(lambda *_: {"raw": "string"}))
     monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
     monkeypatch.setattr(dialog_service.settings, "retriever", SimpleNamespace(retrieval=fetch, retrieval_by_children=lambda chunks, *_: chunks))
-    if asynchronous:
-        responses = [item async for item in dialog_service.async_chat(probe.dialog, messages, async_db, stream=False, internet=False, **scope)]
-    else:
-        responses = await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, messages, db, stream=False, internet=False, **scope)))
+    responses = [item async for item in dialog_service.async_chat(probe.dialog, messages, async_db, stream=False, internet=False, **scope)]
     assert len(responses) == 1 and responses[0]["answer"] == "No selected document matched."
     if selected:
         sql.assert_awaited_once()

@@ -247,7 +247,7 @@ async def test_real_storage_scoring_failure_propagates_without_writes(scored_sto
     assert env["reader"].indices.stats(index=env["index"])["indices"][env["index"]]["total"]["search"]["open_contexts"] == 0
 
 
-@pytest.mark.parametrize("consumer", ["chat-stream", "chat-full", "ask", "sync-chat", "sync-ask", "no-citations"])
+@pytest.mark.parametrize("consumer", ["chat-stream", "chat-full", "ask", "no-citations"])
 async def test_actual_chat_and_ask_finalize_citations_from_real_storage(scored_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, consumer: str) -> None:
     env = scored_store
     dealer = env["dealer"]
@@ -285,21 +285,11 @@ async def test_actual_chat_and_ask_finalize_citations_from_real_storage(scored_s
         search_mode=None,
     )
     messages = [{"role": "user", "content": "rivet"}]
-    if consumer.startswith("sync-"):
-
-        def sync_consumer() -> list[dict[str, Any]]:
-            with Session(env["engine"]) as db:
-                if consumer == "sync-chat":
-                    return list(dialog_service.chat(dialog, messages, db, stream=False))
-                return list(dialog_service.ask(db, "rivet", [env["kb"]], env["owner"]))
-
-        events = await asyncio.to_thread(sync_consumer)
-    else:
-        async with env["sessions"]() as db:
-            if consumer == "ask":
-                events = [event async for event in dialog_service.async_ask(db, "rivet", [env["kb"]], env["owner"])]
-            else:
-                events = [event async for event in dialog_service.async_chat(dialog, messages, db, stream=consumer == "chat-stream")]
+    async with env["sessions"]() as db:
+        if consumer == "ask":
+            events = [event async for event in dialog_service.async_ask(db, "rivet", [env["kb"]], env["owner"])]
+        else:
+            events = [event async for event in dialog_service.async_chat(dialog, messages, db, stream=consumer == "chat-stream")]
     assert events[-1]["answer"]
     if consumer == "no-citations":
         hydrated.assert_not_awaited()

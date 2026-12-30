@@ -53,13 +53,6 @@ def _fake_conv():
     )
 
 
-def _fake_sync_chat(answers):
-    def _chat(dialog, messages, db, stream=True, **kwargs):
-        yield from answers
-
-    return _chat
-
-
 def _fake_async_chat(answers):
     async def _chat(dialog, messages, db, stream=True, **kwargs):
         for answer in answers:
@@ -80,7 +73,6 @@ def completion_stubs(monkeypatch):
     monkeypatch.setattr(ConversationService, "save", classmethod(lambda cls, s, **kw: True))
     monkeypatch.setattr(ConversationService, "update_by_id", classmethod(lambda cls, s, cid, data: updates.append(cid) or True))
     monkeypatch.setattr(API4ConversationService, "save", classmethod(lambda cls, s, **kw: True))
-    monkeypatch.setattr(conversation_service, "chat", _fake_sync_chat(answers))
     monkeypatch.setattr(conversation_service, "async_chat", _fake_async_chat(answers))
     return types.SimpleNamespace(dialog=dia, conv=conv, updates=updates)
 

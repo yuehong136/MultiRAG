@@ -67,20 +67,13 @@ async def test_required_thinking_wins_after_template_overrides(requests_on_wire:
 
 
 @pytest.mark.parametrize("driver_type", [Base, QWenChat])
-@pytest.mark.parametrize("tools", [False, True])
-def test_sync_sdk_uses_the_wire_contract(requests_on_wire: list[dict[str, Any]], driver_type: type[Base], tools: bool) -> None:
+def test_sync_sdk_uses_the_wire_contract(requests_on_wire: list[dict[str, Any]], driver_type: type[Base]) -> None:
     driver = driver_type("fixture", "Qwen3-max-preview", "https://fixture.invalid/v1", max_retries=0)
     config: dict[str, Any] = {"thinking": "disabled", "extra_body": {"seed": 27, "chat_template_kwargs": {"enable_thinking": False, "preserve": True}}}
     original = deepcopy(config)
     messages = [{"role": "user", "content": "Reply OK"}]
-    if tools:
-        driver.tools = [{"type": "function", "function": {"name": "check", "parameters": {"type": "object"}}}]
-        assert driver.chat_with_tools("", messages, config)[0] == "OK"
-        assert "OK" in list(driver.chat_streamly_with_tools("", messages, config))
-        assert all(body["tools"] == driver.tools for body in requests_on_wire)
-    else:
-        assert driver.chat("", messages, config)[0] == "OK"
-        assert "OK" in list(driver.chat_streamly("", messages, config))
+    assert driver.chat("", messages, config)[0] == "OK"
+    assert "OK" in list(driver.chat_streamly("", messages, config))
     assert config == original
     _assert_reasoning(requests_on_wire, native=driver_type is QWenChat)
 

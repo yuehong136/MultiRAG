@@ -62,7 +62,7 @@ class _Rooms:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    def tool_call(self, name: str, arguments: dict[str, Any]) -> str:
+    async def tool_call_async(self, name: str, arguments: dict[str, Any]) -> str:
         self.calls.append((name, arguments))
         return f"The access code is {_SECRET}."
 

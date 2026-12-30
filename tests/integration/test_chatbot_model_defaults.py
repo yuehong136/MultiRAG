@@ -1,8 +1,9 @@
 """Real chatbot authorization, model resolution, SDK requests and SQL readback."""
 
+import asyncio
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
@@ -10,7 +11,7 @@ from uuid import uuid4
 import httpx2
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
 from api.db.db_models import API4Conversation, APIToken, Dialog, Knowledgebase, Search, Tenant, TenantModel, TenantModelInstance, TenantModelProvider
@@ -61,7 +62,8 @@ def chatbot_http(release_api: dict[str, Any], bootstrapped_async_engine: AsyncEn
             yield db
 
     monkeypatch.setattr(tenant_llm_service, "db_connection", scratch_session)
-    monkeypatch.setattr(tenant_llm_service, "async_session_factory", async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False))
+    sessions = async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False)
+    monkeypatch.setattr(tenant_llm_service, "async_session_factory", sessions)
 
     async def send(request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "fixture.invalid"
@@ -109,6 +111,7 @@ def chatbot_http(release_api: dict[str, Any], bootstrapped_async_engine: AsyncEn
             "kb_ids": kb_ids,
             "journal": journal,
             "search_id": search_id,
+            "async_sessions": sessions,
         }
     finally:
         with Session(env["engine"]) as writer:
@@ -174,11 +177,16 @@ def test_chatbot_first_request_only_opens_session(chatbot_http: dict[str, Any], 
     payload = events[0]["data"]
     assert events[0]["code"] == 0 and payload["answer"] == expected and payload["session_id"]
     assert payload["id"] is None and payload["audio_binary"] is None and payload["reference"] == {}
-    with Session(env["engine"]) as writer:
-        sync = list(conversation_service.iframe_completion(writer, dialog_id, "ignored", stream=stream, tenant_id=actor))
-        writer.commit()
-    assert len(sync) == 2
-    direct = sse_events("".join(sync))
+
+    async def open_directly() -> list[str]:
+        async with env["async_sessions"]() as db:
+            frames = [frame async for frame in conversation_service.async_iframe_completion(db, dialog_id, "ignored", stream=stream, tenant_id=actor)]
+            await db.commit()
+            return frames
+
+    opened = asyncio.run(open_directly())
+    assert len(opened) == 2
+    direct = sse_events("".join(opened))
     assert direct[1]["data"] is True
     plain = direct[0]["data"]
     assert plain["session_id"] != payload["session_id"] and plain["answer"] == expected
@@ -302,37 +310,40 @@ def test_searchbot_empty_or_denied_kbs_never_reach_a_model(chatbot_http: dict[st
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
-def test_sync_iframe_snapshot_commits_complete_turn_or_preserves_prior_json(chatbot_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stream: bool, failure: bool) -> None:
+async def test_iframe_commits_complete_turn_or_preserves_prior_json(chatbot_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stream: bool, failure: bool) -> None:
     env = chatbot_http
     identifier = start_session(env)
-    with Session(env["engine"]) as db:
+    async with env["async_sessions"]() as db:
 
-        def generate(dialog: Dialog, messages: list[dict[str, Any]], session: Session, streaming: bool, **kwargs: Any) -> Iterator[dict[str, Any]]:
+        async def generate(dialog: Dialog, messages: list[dict[str, Any]], session: AsyncSession, streaming: bool, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
             assert messages[-1]["content"] == "Question"
             # This SELECT forces the same autoflush as model resolution. The
             # turn must still exist only in the detached runtime snapshot.
-            count = session.scalar(sa.select(sa.func.jsonb_array_length(API4Conversation.message)).where(API4Conversation.id == identifier))
+            count = await session.scalar(sa.select(sa.func.jsonb_array_length(API4Conversation.message)).where(API4Conversation.id == identifier))
             assert count == 1
             if failure:
                 raise RuntimeError("controlled generation failure")
             if streaming:
-                yield {"answer": "<think>private</think>ans"}
-                yield {"answer": "<think>private</think>answer"}
+                yield {"answer": "", "start_to_think": True, "final": False}
+                yield {"answer": "private", "final": False}
+                yield {"answer": "", "end_to_think": True, "final": False}
+                yield {"answer": "ans", "final": False}
+                yield {"answer": "wer", "final": False}
             yield {"answer": "answer", "reference": {}, "final": True}
 
-        monkeypatch.setattr(conversation_service, "chat", generate)
-        answers = conversation_service.iframe_completion(db, env["dialog_id"], "Question", identifier, stream=stream, tenant_id=env["owners"][0])
+        monkeypatch.setattr(conversation_service, "async_chat", generate)
+        answers = conversation_service.async_iframe_completion(db, env["dialog_id"], "Question", identifier, stream=stream, tenant_id=env["owners"][0])
         if failure and not stream:
             with pytest.raises(RuntimeError, match="controlled generation failure"):
-                list(answers)
+                _ = [frame async for frame in answers]
         else:
-            frames = list(answers)
+            frames = [frame async for frame in answers]
             assert frames
             if failure:
                 assert json.loads(frames[0].removeprefix("data:"))["code"] == 500
             elif stream:
                 events = [json.loads(frame.removeprefix("data:"))["data"] for frame in frames]
-                assert events[-1] is True and [event["answer"] for event in events[:-1]] == ["ans", "wer", ""]
+                assert events[-1] is True and [event["answer"] for event in events[:-1]] == ["", "", "ans", "wer", ""]
                 assert "private" not in "".join(frames)
     with Session(env["engine"]) as reader:
         saved = reader.get(API4Conversation, identifier)

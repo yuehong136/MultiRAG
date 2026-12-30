@@ -102,16 +102,6 @@ async def test_async_stays_on_current_loop_sync_runs_off_loop() -> None:
     session = FunctionToolSession([asynchronous, synchronous])
     assert await session.tool_call_async("asynchronous", {})
     assert await session.tool_call_async("synchronous", {})
-    with pytest.raises(RuntimeError, match="tool_call_async"):
-        session.tool_call("asynchronous", {})
-
-
-def test_sync_entry_can_dispatch_async_function() -> None:
-    @tool
-    async def asynchronous(value: str) -> str:
-        return value
-
-    assert FunctionToolSession([asynchronous]).tool_call("asynchronous", {"value": "ok"}) == "ok"
 
 
 @pytest.mark.parametrize("timeout", [0, 0.01])
@@ -208,7 +198,7 @@ def test_registration_replacement_is_atomic_and_empty_clears(backend: type[Any])
         model.bind_tools(object(), [sample.openai_schema, sample.openai_schema])
     model.bind_tools()
     assert model.toolcall_session is original
-    explicit = SimpleNamespace(tool_call=lambda *args: None)
+    explicit = SimpleNamespace(tool_call_async=None)
     model.bind_tools(explicit, [sample.openai_schema])
     assert model.toolcall_session is explicit
     model.bind_tools(tools=[])
