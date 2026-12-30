@@ -18,6 +18,7 @@ from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantMod
 from api.db.model_contract import (
     DEFAULT_MODEL_FIELDS,
     MODEL_TYPE_BITS,
+    AddModelInput,
     ConnectionCandidate,
     DiscoveredModel,
     DiscoveryInput,
@@ -285,8 +286,15 @@ def instance_projection(instance: TenantModelInstance, provider: TenantModelProv
     }
 
 
+class InvalidModelCapabilities(ValueError):
+    """Reject unknown persisted bits instead of displaying a partial declaration."""
+
+
 def model_projection(model: TenantModel, instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
-    active = model.status == "active" and instance.status == "active" and provider.status == "active"
+    capabilities = model.model_types
+    if sum(MODEL_TYPE_BITS[name] for name in capabilities) != model.model_type:
+        raise InvalidModelCapabilities("Unsupported stored model capabilities")
+    active = bool(capabilities) and model.status == "active" and instance.status == "active" and provider.status == "active"
     return {
         "id": model.id,
         "name": model.model_name,
@@ -294,7 +302,7 @@ def model_projection(model: TenantModel, instance: TenantModelInstance, provider
         "provider_name": provider.provider_name,
         "instance_id": instance.id,
         "instance_name": instance.instance_name,
-        "model_types": list(model.model_types),
+        "model_types": capabilities,
         "status": model.status,
         "effective_status": "active" if active else "inactive",
         "max_tokens": model.max_tokens,
@@ -402,9 +410,15 @@ def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) 
         raise ValueError("Unsupported video model for this provider")
 
 
-async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, verified: bool | None = None) -> dict[str, Any]:
+async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration | AddModelInput, *, verified: bool | None = None) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    if isinstance(registration, AddModelInput) and not registration.model_types:
+        mask = _catalog_mask(provider.provider_name, instance.region, registration.model_name)
+        if mask:
+            registration = registration.model_copy(update={"model_types": [name for name, bit in MODEL_TYPE_BITS.items() if mask & bit]})
+        elif registration.is_tools or registration.extra.get("thinking"):
+            raise ValueError("Model options require a known capability")
     validate_video_model(provider.provider_name, registration.model_name, registration.model_types)
     validate_options(provider.provider_name, registration.model_types, {**registration.extra, "is_tools": registration.is_tools})
     if await db.scalar(select(TenantModel.id).where(TenantModel.instance_id == instance.id, TenantModel.model_name == registration.model_name)):
@@ -416,7 +430,7 @@ async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instan
 
 
 def registered_model(
-    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
+    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration | AddModelInput, *, extra: dict[str, bool] | None = None, verified: bool | None = None
 ) -> TenantModel:
     return TenantModel(
         provider_id=provider.id,
@@ -762,6 +776,8 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     query = select(TenantModel).where(TenantModel.instance_id == instance.id, TenantModel.provider_id == provider.id, TenantModel.status == "active")
     if model_id is not None:
         query = query.where(TenantModel.id == model_id)
+    else:
+        query = query.where(TenantModel.model_type != 0)
     model = await db.scalar(query.order_by(TenantModel.registration_order).limit(1))
     if model is None and model_id is not None:
         raise LookupError("Model not found")
