@@ -679,23 +679,50 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			}
 			zeroCalls(t, before)
 		}
-		for _, actor := range []string{"", "s-inactive", "s-member", "s-other-member", "s-foreign"} {
-			before := counts()
-			_, raw := do(t, "/api/v1/chat/completions", completionBody("s-auth-session", false), actor)
-			wantCode := 403
-			if actor == "" || actor == "s-inactive" {
-				wantCode = 401
+		// Active members can see the dialog but not another user's private
+		// conversation. Its response must match a genuinely missing session.
+		for _, tc := range []struct {
+			actor   string
+			status  int
+			code    common.ErrorCode
+			message string
+			data    string
+		}{
+			{"", http.StatusUnauthorized, common.CodeUnauthorized, "Missing Authorization header", "null"},
+			{"s-inactive", http.StatusUnauthorized, common.CodeUnauthorized, "Invalid access token", "null"},
+			{"s-member", http.StatusOK, common.CodeDataError, "Session not found!", "null"},
+			{"s-other-member", http.StatusOK, common.CodeDataError, "Session not found!", "null"},
+			{"s-invite", http.StatusOK, common.CodeAuthenticationError, "no authorization", "false"},
+			{"s-foreign", http.StatusOK, common.CodeAuthenticationError, "no authorization", "false"},
+		} {
+			for _, id := range []string{"s-auth-session", "s-missing-session"} {
+				for _, stream := range []bool{false, true} {
+					before := counts()
+					status, raw := do(t, "/api/v1/chat/completions", completionBody(id, stream), tc.actor)
+					var got struct {
+						Code    common.ErrorCode `json:"code"`
+						Message string           `json:"message"`
+						Data    json.RawMessage  `json:"data"`
+					}
+					if err := json.Unmarshal([]byte(raw), &got); err != nil {
+						t.Fatalf("expected a JSON denial before any SSE output: %v", err)
+					}
+					if status != tc.status || got.Code != tc.code || got.Message != tc.message || string(got.Data) != tc.data {
+						t.Fatalf("conversation denial missed intended boundary: actor=%q session=%s stream=%t status=%d body=%s", tc.actor, id, stream, status, raw)
+					}
+					if finalAnswer(t, raw) != nil {
+						t.Fatal("foreign session succeeded", raw)
+					}
+					zeroCalls(t, before)
+				}
 			}
-			if !strings.Contains(raw, fmt.Sprintf(`"code":%d`, wantCode)) {
-				t.Fatal("conversation denial missed intended boundary", actor, raw)
-			}
-			if finalAnswer(t, raw) != nil {
-				t.Fatal("foreign session succeeded", raw)
-			}
-			zeroCalls(t, before)
 		}
 		if readSession(t, "s-auth-session") != beforeSQL {
 			t.Fatal("denial changed conversation")
+		}
+		var created bool
+		if err := reader.QueryRow("SELECT EXISTS (SELECT 1 FROM t_ai_conversations WHERE id = $1)", "s-missing-session").Scan(&created); err != nil || created {
+			t.Fatal("denial created a conversation", created, err)
 		}
 		j.Event("auth-denials-independent-readback", map[string]any{"conversation": "s-auth-session", "unchanged": true, "model_and_store_calls": 0})
 	})
