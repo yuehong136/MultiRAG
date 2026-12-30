@@ -8,6 +8,14 @@
   // 每周一早晨集中出 PR，避免日常噪音
   schedule: ["before 6am on monday"],
   prConcurrentLimit: 5,
+  // 每个 PR 每次变基都要跑一遍完整 CI。只在冲突时变基，而且只在排定的时间做。
+  rebaseWhen: "conflicted",
+  updateNotScheduled: false,
+  // 漏洞修复默认不受排期限制，又各开一个 PR。合成一个，每天最多更新一次。
+  vulnerabilityAlerts: {
+    groupName: "vulnerability fixes",
+    schedule: ["before 6am"],
+  },
   labels: ["dependencies"],
   // 锁文件生成使用与 CI 相同的 uv 版本。
   constraints: { uv: "0.13.10" },
