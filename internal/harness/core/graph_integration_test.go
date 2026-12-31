@@ -211,22 +211,28 @@ func TestGraphIntegration_StreamingWorkflow(t *testing.T) {
 	}, types.StreamModeValues)
 
 	events := 0
-loop:
-	for {
+	for outCh != nil || errCh != nil {
 		select {
 		case _, ok := <-outCh:
 			if !ok {
-				break loop
+				outCh = nil
+				continue
 			}
 			events++
-		case err := <-errCh:
+		case err, ok := <-errCh:
+			if !ok {
+				errCh = nil
+				continue
+			}
 			if err != nil {
 				t.Logf("stream err: %v", err)
 			}
-			break loop
 		case <-ctx.Done():
-			break loop
+			t.Fatal("stream timeout")
 		}
+	}
+	if events == 0 {
+		t.Error("expected at least one streaming event")
 	}
 	t.Logf("streaming workflow events: %d", events)
 }

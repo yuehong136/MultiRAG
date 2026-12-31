@@ -392,6 +392,8 @@ func (e *Entrypoint) AInvoke(ctx context.Context, input interface{}, config *typ
 
 // Stream streams the output of the graph execution.
 // When a graph is associated, delegates to the compiled graph's Stream method.
+// The channel yields every event and, if the run failed, the error last. Read it
+// until it closes, or cancel ctx to stop early.
 func (e *Entrypoint) Stream(ctx context.Context, input interface{}, config *types.RunnableConfig, mode types.StreamMode) (<-chan interface{}, error) {
 	// Compile once (thread-safe via sync.Once)
 	if err := e.Compile(ctx); err != nil {
@@ -414,16 +416,30 @@ func (e *Entrypoint) Stream(ctx context.Context, input interface{}, config *type
 		ch := make(chan interface{}, 1)
 		go func() {
 			defer close(ch)
-			select {
-			case v, ok := <-outCh:
-				if ok {
-					ch <- v
+			forward := func(v interface{}) bool {
+				select {
+				case ch <- v:
+					return true
+				case <-ctx.Done():
+					return false
 				}
-			case err, ok := <-errCh:
-				if ok && err != nil {
-					ch <- err
+			}
+			for {
+				select {
+				case v, ok := <-outCh:
+					if !ok {
+						// A run settles errCh after it closes outCh.
+						if err := <-errCh; err != nil {
+							forward(err)
+						}
+						return
+					}
+					if !forward(v) {
+						return
+					}
+				case <-ctx.Done():
+					return
 				}
-			case <-ctx.Done():
 			}
 		}()
 		return ch, nil
