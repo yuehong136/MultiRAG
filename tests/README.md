@@ -141,7 +141,7 @@ PR 后续更新取消尚未结束的旧运行；`main` 上正在执行的运行�
 - CI 的 Python 环境由 [ci_python_env.py](../scripts/ci_python_env.py) 安装：包和哈希仍以 `uv.lock` 为准，下载地址换成 PyPI，
   torch 换成同版本的 CPU 构建并跳过只供 GPU 使用的库。升级 torch 时同步更新
   [torch-cpu.txt](../.github/requirements/torch-cpu.txt) 的地址和哈希，版本不一致时安装会直接报错。缓存只保存需要从源码编译的包，由 `main` 写入。
-- core 切成八片，consumer 切成两片，每片独立 runner 和服务，在片内串行运行；unit 在两个 Python 版本上各切三片。
+- core 切成八片，consumer 切成两片，每片独立 runner 和服务，在片内串行运行；unit 切成三片。
   片数写在 `scripts/ci_checks.py` 的 `SHARDS`，单测核对它与工作流一致。分片依据是各文件的用时，记录在
   [core](support/core_durations.json)、[consumer](support/consumer_durations.json) 和 [unit](support/unit_durations.json) 三个文件：从最慢的文件排起，依次放进当前最轻的分片；没有记录的新增文件按平均用时计，
   最后放入，不改变已有文件的分片。全绿运行会打印各文件的实测用时，每组一行 JSON：core 和 consumer 在 `ci-required` 的日志里，unit 在 `unit-coverage` 的日志里；
