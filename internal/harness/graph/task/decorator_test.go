@@ -3,9 +3,13 @@ package task
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"multirag/internal/harness/graph/constants"
+	"multirag/internal/harness/graph/graph"
+	"multirag/internal/harness/graph/pregel"
 	"multirag/internal/harness/graph/types"
 )
 
@@ -271,5 +275,112 @@ func TestEntrypoint(t *testing.T) {
 	}
 	if result != "initialized" {
 		t.Errorf("expected 'initialized', got %v", result)
+	}
+}
+
+// streamGraph compiles to itself and streams whatever its channels hold.
+type streamGraph struct {
+	types.StateGraph
+	run compiledStream
+}
+
+func (g streamGraph) Compile(...interface{}) (types.CompiledGraph, error) { return g.run, nil }
+
+type compiledStream struct {
+	types.CompiledGraph
+	outCh chan interface{}
+	errCh chan error
+}
+
+func (c compiledStream) Stream(context.Context, interface{}, types.StreamMode, ...*types.RunnableConfig) (<-chan interface{}, <-chan error) {
+	return c.outCh, c.errCh
+}
+
+func TestEntrypointStreamForwardsEventsThenError(t *testing.T) {
+	failure := errors.New("node failed")
+	for name, tc := range map[string]struct {
+		events []interface{}
+		err    error
+		want   []interface{}
+	}{
+		"events":           {events: []interface{}{1, 2, 3}, want: []interface{}{1, 2, 3}},
+		"events and error": {events: []interface{}{1, 2, 3}, err: failure, want: []interface{}{1, 2, 3, failure}},
+		"error":            {err: failure, want: []interface{}{failure}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Both channels are settled before the first read, as after a fast run.
+			run := compiledStream{outCh: make(chan interface{}, len(tc.events)), errCh: make(chan error, 1)}
+			for _, event := range tc.events {
+				run.outCh <- event
+			}
+			close(run.outCh)
+			if tc.err != nil {
+				run.errCh <- tc.err
+			}
+			close(run.errCh)
+
+			ch, err := NewEntrypointWithOptions("start", nil, nil, WithEntrypointGraph(streamGraph{run: run})).
+				Stream(t.Context(), nil, nil, types.StreamModeValues)
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			var got []interface{}
+			for v := range ch {
+				got = append(got, v)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEntrypointStreamStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	run := compiledStream{outCh: make(chan interface{}), errCh: make(chan error)}
+	ch, err := NewEntrypointWithOptions("start", nil, nil, WithEntrypointGraph(streamGraph{run: run})).
+		Stream(ctx, nil, nil, types.StreamModeValues)
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	cancel()
+	select {
+	case v, ok := <-ch:
+		if ok {
+			t.Errorf("got %v after cancel, want a closed channel", v)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream stayed open after cancel")
+	}
+}
+
+func TestEntrypointStreamsWholeRun(t *testing.T) {
+	step := func(value string) types.NodeFunc {
+		return func(context.Context, interface{}) (interface{}, error) {
+			return map[string]interface{}{"value": value}, nil
+		}
+	}
+	sg := graph.NewStateGraph(map[string]interface{}{"value": ""})
+	sg.AddNode("n1", step("n1_done"))
+	sg.AddNode("n2", step("n2_done"))
+	for _, edge := range [][2]string{{constants.Start, "n1"}, {"n1", "n2"}, {"n2", constants.End}} {
+		if err := sg.AddEdge(edge[0], edge[1]); err != nil {
+			t.Fatalf("AddEdge: %v", err)
+		}
+	}
+
+	ch, err := NewEntrypointWithOptions("start", nil, nil, WithEntrypointGraph(sg)).
+		Stream(t.Context(), map[string]interface{}{"value": ""}, nil, types.StreamModeValues)
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	var last interface{}
+	events := 0
+	for v := range ch {
+		last = v
+		events++
+	}
+	if event, ok := last.(*pregel.StreamEvent); !ok || event.Type != pregel.EventTypeFinal {
+		t.Errorf("last of %d events is %v, want the final event", events, last)
 	}
 }
